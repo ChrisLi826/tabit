@@ -391,6 +391,32 @@ class AgyChatTest(unittest.TestCase):
             self.assertEqual(scan.call_count, 2)
 
 
+class CodexFallbackTest(unittest.TestCase):
+    """A chat falls back to /proc for codex when notify did not run."""
+
+    def setUp(self):
+        T._codex_looked.clear()
+        T._codex_rollouts.clear()
+        self.addCleanup(T._codex_looked.clear)
+        self.addCleanup(T._codex_rollouts.clear)
+
+    def test_finds_unique_open_rollout_and_caches(self):
+        path = "/tmp/rollout-2026-12-02T16-14-42-%s.jsonl" % B
+        T._codex_rollouts[B] = path
+        with mock.patch.object(T, "_ai_hunt_scan", return_value={"t1": B}) as scan, \
+                mock.patch("os.path.isfile", return_value=True):
+            self.assertEqual(T._codex_tab_transcript("t1", "ai-codex-x", 42), path)
+            self.assertEqual(T._codex_tab_transcript("t1", "ai-codex-x", 42), path)
+            self.assertEqual(scan.call_count, 1)
+            T._codex_looked["t1"] = (time.time() - tabit.AGY_LOOK_SEC - 1, "")
+            self.assertEqual(T._codex_tab_transcript("t1", "ai-codex-x", 42), path)
+            self.assertEqual(scan.call_count, 2)
+
+    def test_returns_empty_when_scan_finds_none(self):
+        with mock.patch.object(T, "_ai_hunt_scan", return_value={}):
+            self.assertEqual(T._codex_tab_transcript("t1", "ai-codex-x", 42), "")
+
+
 class AgentKindTest(unittest.TestCase):
     """Which screen rules a tab gets: its AI program, not a name in its folder."""
 

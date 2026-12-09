@@ -734,7 +734,7 @@ async function api(path, body) {
 }
 
 // --- a little Markdown: what Claude writes, never raw HTML ------------------
-const pathLink = (c) => `<a class="path" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(c)}&amp;render=1"><code>${c}</code></a>`;
+const pathLink = (c, label) => `<a class="path" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(c)}&amp;render=1">${label || `<code>${c}</code>`}</a>`;
 function inline(raw) {
   // `code` is set aside first, so **bold** may hold it; a path in plain text
   // opens the file too (home and /tmp: what the file view shows), without a
@@ -745,6 +745,10 @@ function inline(raw) {
   t = t.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
   t = t.replace(/(^|[^\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])/g, "$1<i>$2</i>");
   t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  t = t.replace(/\[([^\]]+)\]\(file:\/\/(\/[^)#\s]+)(?:#[^)\s]*)?\)/g, (_m, label, p) => {
+    try { p = decodeURIComponent(p); } catch (_e) {}
+    return pathLink(p, label);
+  });
   return t.replace(/\0(\d+)\0/g, (_m, i) => {
     const c = esc(codes[i]);
     return /^(\/|~\/)[\p{L}\p{M}\p{N}_.\-\/~@+]+$/u.test(c) ? pathLink(c) : `<code>${c}</code>`;
