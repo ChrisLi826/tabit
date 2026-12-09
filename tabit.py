@@ -675,6 +675,19 @@ GROK_SESSIONS_DIR = os.path.expanduser("~/.grok/sessions")   # <folder, quoted>/
 AGY_TRANSCRIPT = os.path.expanduser(
     "~/.gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript.jsonl")
 AGY_LOOK_SEC = 5        # an agy tab's open conversation is looked up this often
+_AGY_MEDIA_PATH = re.compile(
+    r"^(?:/|~/)\S+\.(?:jpe?g|png|gif|webp|heic|heif|bmp|avif|tiff?|mp3|wav|m4a|ogg|flac|mp4|mov|webm|mkv)\Z",
+    re.IGNORECASE,
+)
+_AGY_MEDIA_CAPTION = "See attached."
+
+
+def _agy_media_paths_only(text):
+    """True when `text` consists only of local media file paths.
+    agy 1.5 moves pasted media paths into its attachment tray and ignores
+    Enter while its prompt box is empty."""
+    tokens = (text or "").split()
+    return bool(tokens) and all(_AGY_MEDIA_PATH.match(tok) for tok in tokens)
 # +AI "Run inside tmux": per-session options that keep the AI status icons
 # working. Measured, not guessed — without the first two tabit sees an empty
 # window title (the braille spinner rules in agent-detection/*.toml go blind)
@@ -1008,10 +1021,13 @@ def _ai_scopes_on():
 # Memory pressure (PSI "full avg10": % of time every task waited for memory)
 # at which an idle AI tab is put to sleep. systemd-oomd kills a whole scope
 # at 50% for 20 s: this acts at a lower mark held for two looks in a row,
-# then waits for the average to come down before the next one.
+# then waits before sleeping the next one (much shorter at urgent pressure
+# near 50% so old idle tabs clear out before systemd-oomd fires).
 AI_SLEEP_PRESSURE = 20.0
+AI_SLEEP_URGENT_PRESSURE = 35.0
 AI_SLEEP_POLL_SEC = 5
 AI_SLEEP_WAIT_SEC = 30
+AI_SLEEP_URGENT_WAIT_SEC = 10
 
 
 def _mem_pressure():
@@ -2023,12 +2039,21 @@ def _claude_hooks_settings(hook_dir):
             f'&& mv -f {d}/"$k".tmp {d}/"$k" 2>/dev/null; exit 0')}
 
     # each prompt brings the tab's roster (the other AI tabs it can @), as
-    # context: tabit writes <key>.roster ready to print
-    roster = {"type": "command", "command": (
-        'cat >/dev/null; k=$TABIT_AGENT; '
+    # context: tabit writes <key>.roster ready to print; only emit when changed
+    roster_key = (
+        'k=$TABIT_AGENT; '
         'if [ -n "$TMUX_PANE" ]; then '
         'k=$(tmux display-message -p -t "$TMUX_PANE" "#S" 2>/dev/null); fi; '
-        f'[ -n "$k" ] && [ -f {d}/"$k".roster ] && cat {d}/"$k".roster; exit 0')}
+    )
+    roster = {"type": "command", "command": (
+        'cat >/dev/null; ' + roster_key +
+        f'if [ -n "$k" ] && [ -f {d}/"$k".roster ]; then '
+        f'if ! cmp -s {d}/"$k".roster {d}/"$k".roster.sent 2>/dev/null; then '
+        f'cp -f {d}/"$k".roster {d}/"$k".roster.sent 2>/dev/null; '
+        f'cat {d}/"$k".roster; fi; fi; exit 0')}
+    compact_roster = {"type": "command", "command": (
+        'cat >/dev/null; ' + roster_key +
+        f'[ -n "$k" ] && rm -f {d}/"$k".roster.sent 2>/dev/null; exit 0')}
 
     def ev(state, matcher=None):
         e = {"hooks": [put(state)]}
@@ -2082,7 +2107,7 @@ def _claude_hooks_settings(hook_dir):
         # not "compact": claude compacts in the middle of a turn. These two
         # start afresh: no question can be up when a prompt was typed
         # either way the work a past turn left running is no longer known
-        "SessionStart": ev(f'rm -f {d}/"$k".bg 2>/dev/null; s=idle; ', "startup|resume|clear"),
+        "SessionStart": ev(f'rm -f {d}/"$k".bg {d}/"$k".roster.sent 2>/dev/null; s=idle; ', "startup|resume|clear") + [{"matcher": "compact", "hooks": [compact_roster]}],
         "UserPromptSubmit": [{"hooks": [put(f'rm -f {d}/"$k".bg 2>/dev/null; s=working; '), roster]}],
         "PreToolUse": ev(ask, "*"),
         "PostToolUse": ev(done, "*"),
@@ -3337,6 +3362,8 @@ class Tabit(Gtk.Window):
                                           sub, s.get("cwd"),
                                           s.get("track_cwd", False),
                                           asleep=bool(s.get("asleep"))
+                                          and _is_ai_icon(s.get("icon")),
+                                          exited=bool(s.get("exited"))
                                           and _is_ai_icon(s.get("icon")))
                 if r is not None and s.get("tg"):
                     r.tg_id = s["tg"]
@@ -3518,9 +3545,13 @@ class Tabit(Gtk.Window):
             return
         data = []
         for r in self._session_rows():  # skip group-header rows
-            if (getattr(r, "dead", False) and not getattr(r, "_died_young", False)
-                    and not getattr(r, "_asleep", False)):
-                # Exited tabs must not resurrect as live processes on restart
+            is_dead = getattr(r, "dead", False)
+            is_asleep = getattr(r, "_asleep", False)
+            is_died_young = getattr(r, "_died_young", False)
+            keep_exited_ai = (is_dead and not is_asleep and not is_died_young
+                              and _is_ai_icon(getattr(r, "icon_name", None)))
+            if is_dead and not is_died_young and not is_asleep and not keep_exited_ai:
+                # Exited non-AI tabs must not resurrect as live processes on restart
                 continue
             entry = {"label": r.title_text, "sub": r.sub_text,
                      "argv": r.argv, "icon": r.icon_name}
@@ -3551,8 +3582,10 @@ class Tabit(Gtk.Window):
                 entry["hunt"] = True
             if getattr(r, "ai_sessions", None):
                 entry["ai_sessions"] = dict(r.ai_sessions)   # each AI's conversation, for a switch back
-            if getattr(r, "_asleep", False):
+            if is_asleep:
                 entry["asleep"] = True      # restored asleep: it wakes when opened
+            elif keep_exited_ai:
+                entry["exited"] = True      # restored exited: Resume tab brings it back
             data.append(entry)
         # entries the restore could not open stay as they were
         data += getattr(self, "_unrestored", [])
@@ -3806,10 +3839,12 @@ class Tabit(Gtk.Window):
         self._apply_editor_font()
 
     def _add_session(self, label, argv, icon_name, sub=None, cwd=None,
-                     track_cwd=False, launch_argv=None, asleep=False):
+                     track_cwd=False, launch_argv=None, asleep=False,
+                     exited=False):
         """argv is what the tab keeps and runs again after a restart;
         launch_argv, when given, is what runs this first time instead.
-        asleep: an AI tab put to sleep for memory, started when opened."""
+        asleep: an AI tab put to sleep for memory, started when opened.
+        exited: an AI tab that exited before restart, kept until resumed or closed."""
         term = Vte.Terminal()
         term.set_hexpand(True)
         term.set_vexpand(True)
@@ -3924,6 +3959,9 @@ class Tabit(Gtk.Window):
                 launch_argv = self._ai_ensure_codex_notify(self._ai_ensure_grok_minimal(launch_argv))
         if asleep:
             self._ai_mark_asleep(row)
+            return row
+        if exited:
+            self._ai_mark_exited(row)
             return row
         run = launch_argv or argv
         self._spawn_term(row, run, workdir)
@@ -8527,13 +8565,37 @@ if (data !== null) {{
 
     def _tg_paste_now(self, row, text):
         text = self._tg_safe_text(text)
-        if (re.search(r"(?:^|\s)@\S*\Z", text.rstrip("\n"))
-                and self._chat_cli_of(row) in ("grok", "agy")):
+        cli = self._chat_cli_of(row)
+        stripped = text.rstrip("\n")
+        if re.search(r"(?:^|\s)@\S*\Z", stripped) and cli in ("grok", "agy"):
             # an @word last opens Grok's (or agy's) file picker, and the Enter then
             # picks a file instead of sending: a space closes it
-            text = text.rstrip("\n") + " "
+            text = stripped + " "
+        elif cli == "agy" and re.match(r"^/\S+/\S+\Z", stripped):
+            # a bare /dir/file path starts with "/" and has no space, which opens
+            # agy's slash-command picker ("No matches"); a trailing space closes it
+            text = stripped + " "
         row.term.paste_text(text)
-        GLib.timeout_add(self._TG_ENTER_MS, self._tg_enter, row)
+        if cli == "agy" and _agy_media_paths_only(stripped):
+            # agy turns media-only pastes into "media attached" and leaves its
+            # prompt box empty, so Enter does nothing; paste a short caption
+            # after agy attaches them, then press Enter.
+            GLib.timeout_add(self._TG_ENTER_MS, self._tg_agy_caption, row)
+        else:
+            GLib.timeout_add(self._TG_ENTER_MS, self._tg_enter, row)
+
+    def _tg_agy_caption(self, row):
+        """Paste a minimal prompt after agy absorbs a media-only paste."""
+        try:
+            if getattr(row, "dead", False) is True or getattr(row, "_asleep", False) is True:
+                row._tg_typing = None
+                return False
+            row.term.paste_text(" " + _AGY_MEDIA_CAPTION)
+            GLib.timeout_add(self._TG_ENTER_MS, self._tg_enter, row)
+        except Exception as e:
+            row._tg_typing = None
+            print(f"[tabit] paste into a tab: {e!r}", file=sys.stderr)
+        return False
 
     def _tg_enter(self, row):
         waiting, row._tg_typing = row._tg_typing, None
@@ -11602,6 +11664,11 @@ if (data !== null) {{
                             "activate", lambda *_: self._swap_panes())
                         menu.append(swap)
                 if _is_ai_icon(getattr(row, "icon_name", None)):
+                    if getattr(row, "dead", False):
+                        wake_it = Gtk.MenuItem(label="Resume tab")
+                        wake_it.connect("activate",
+                                        lambda *_, r=row: self._ai_wake(r))
+                        menu.append(wake_it)
                     tg_it = Gtk.MenuItem(
                         label="Telegram tasks…"
                         if not getattr(row, "tg_name", None)
@@ -16202,7 +16269,8 @@ if (data !== null) {{
 
     def _ai_sleep_tick(self):
         """Every few seconds: with memory pressure high for a while, the
-        idle AI tab used longest ago sleeps; one, then a wait."""
+        idle AI tab used longest ago sleeps; one, then a wait (shorter
+        when pressure nears systemd-oomd's 50% mark)."""
         try:
             if not self._load_settings().get("ai_sleep_on_pressure", True):
                 self._mem_high = 0
@@ -16213,12 +16281,16 @@ if (data !== null) {{
                 return True
             self._mem_high += 1
             now = time.monotonic()
-            if self._mem_high < 2 or now < self._mem_wait:
+            wait = AI_SLEEP_URGENT_WAIT_SEC if p >= AI_SLEEP_URGENT_PRESSURE else AI_SLEEP_WAIT_SEC
+            slept_at = getattr(self, "_mem_slept_at", None)
+            blocked = (now - slept_at < wait) if slept_at is not None else (now < self._mem_wait)
+            if self._mem_high < 2 or blocked:
                 return True
             rows = [r for r in self._session_rows() if self._ai_can_sleep(r)]
             if rows:
                 self._ai_sleep(min(rows, key=self._ai_last_used), p)
-                self._mem_wait = now + AI_SLEEP_WAIT_SEC
+                self._mem_slept_at = now
+                self._mem_wait = now + wait
         except Exception as e:
             print(f"[tabit] memory watch: {e!r}", file=sys.stderr)
         return True
@@ -16251,6 +16323,18 @@ if (data !== null) {{
         self._set_agent_status(row, "exited", notify=False)
         row.term.feed(b"\r\n\x1b[2m[tabit] asleep to free memory: "
                       b"open this tab to wake it\x1b[0m\r\n")
+
+    def _ai_mark_exited(self, row):
+        row.dead = True
+        row.pid = None
+        row.get_style_context().add_class("dead")
+        row.dot.hide()
+        row.subtitle.set_text("exited")
+        row.subtitle.set_no_show_all(False)
+        row.subtitle.show()
+        self._set_agent_status(row, "exited", notify=False)
+        row.term.feed(b"\r\n\x1b[2m[tabit] exited: right-click -> Resume tab "
+                      b"(or Resume tab in Chat) to continue\x1b[0m\r\n")
 
     # a woken tab's screen still shows the old prompt, and the screen
     # reading calls that idle at once: a chat waits for its hooks to write

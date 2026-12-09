@@ -1786,6 +1786,34 @@ class AgyMirrorTest(Base):
         self.assertEqual(tc.agy_events(raw), [
             {"t": "notice", "text": "Antigravity: API error (attempt 1): UNAVAILABLE (code 503)"}])
 
+    def test_user_input_media_attachments_are_shown(self):
+        raw = {
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\ntest\n</USER_REQUEST>\n<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>",
+            "media": [
+                {"mime_type": "image/jpeg", "uri": "/home/u/.gemini/a.jpg"},
+                {"mime_type": "image/jpeg", "uri": "/home/u/.gemini/b.jpg"},
+            ],
+        }
+        self.assertEqual(
+            tc.agy_events(raw),
+            [{"t": "user", "text": "test\n/home/u/.gemini/a.jpg\n/home/u/.gemini/b.jpg"}],
+        )
+        # empty request text with attached media still renders the URIs
+        raw_only = {
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\n\n</USER_REQUEST>",
+            "media": [{"mime_type": "image/png", "uri": "/home/u/.gemini/c.png"}],
+        }
+        self.assertEqual(tc.agy_events(raw_only), [{"t": "user", "text": "/home/u/.gemini/c.png"}])
+        # a URI already mentioned in the text is not duplicated
+        raw_dup = {
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\n/home/u/.gemini/a.jpg look\n</USER_REQUEST>",
+            "media": [{"mime_type": "image/jpeg", "uri": "/home/u/.gemini/a.jpg"}],
+        }
+        self.assertEqual(tc.agy_events(raw_dup), [{"t": "user", "text": "/home/u/.gemini/a.jpg look"}])
+
     def test_the_model_comes_from_the_last_answer(self):
         self.assertEqual(tc.transcript_model(self.path), "gemini-4-neon")
 
@@ -3088,8 +3116,67 @@ class TabTalkTest(Base):
         self.say("ta", "@beta: here it is\n" + "x" * 9000)
         [(tab, text)] = self.typed
         self.assertEqual(tab, "tb")
-        self.assertLessEqual(len(text), 8000)
+        self.assertLessEqual(len(text), tc.TAB_TEXT)
         self.assertTrue(text.endswith("(cut)"))
+
+    def test_narration_notes_do_not_relay_and_multi_mentions_are_scoped(self):
+        # thinking/narration notes (note=True) never trigger @tab relays
+        self.mgr._tab_talk(self.a, {"t": "text", "text": "@beta: inner note", "note": True})
+        self.assertEqual(self.typed, [])
+        # multi-target reply sends only each target's own @section
+        self.tabs.append({"id": "tc", "title": "Gamma", "group": "", "color": "", "key": "ai-c"})
+        self.titles["tc"] = "Gamma"
+        self.tx["tc"] = self.tx["tb"]
+        self.mgr.sync_tabs()
+        self.say("ta", "Summary for Chris\n@beta: check logs\nplease run df\n@gamma: restart nginx")
+        self.assertEqual(
+            self.typed,
+            [
+                ("tb", "[from @alpha]: Summary for Chris\n@beta: check logs\nplease run df"),
+                ("tc", "[from @alpha]: Summary for Chris\n@gamma: restart nginx"),
+            ],
+        )
+
+    def test_direct_tab_talk_stops_at_tab_max_hops_and_human_resets(self):
+        for i in range(tc.TAB_MAX_HOPS):
+            if i % 2 == 0:
+                self.say("ta", "@beta: ping %d" % i)
+            else:
+                self.say("tb", "@alpha: pong %d" % i)
+        self.assertEqual(len(self.typed), tc.TAB_MAX_HOPS)
+        self.say("ta", "@beta: one too many")
+        self.assertEqual(len(self.typed), tc.TAB_MAX_HOPS)
+        self.assertTrue(any(e["t"] == "notice" and "Paused" in e["text"] for e in self.a.events))
+        # decaying the timestamp also resets the hop counter even without a human message
+        cid, (hops, _ts) = next(iter(self.mgr._tab_hops.items()))
+        self.mgr._tab_hops[cid] = (hops, time.time() - tc.TAB_HOPS_DECAY - 1)
+        src = self.a if cid == self.a.id else self.b
+        if src is self.a:
+            self.say("ta", "@beta: after decay")
+            self.assertEqual(self.typed[-1], ("tb", "[from @alpha]: @beta: after decay"))
+        else:
+            self.say("tb", "@alpha: after decay")
+            self.assertEqual(self.typed[-1], ("ta", "[from @beta]: @alpha: after decay"))
+        # a message from the user resets the hop counter
+        self.send(self.a, "human message")
+        self.say("ta", "@beta: fresh ping")
+        self.assertEqual(self.typed[-1], ("tb", "[from @alpha]: @beta: fresh ping"))
+
+    def test_roster_skips_non_claude_tabs_and_cleans_sent_marker(self):
+        self.tabs.append({"id": "tc", "title": "AgyTab", "group": "", "color": "", "key": "ai-agy", "cli": "agy"})
+        self.titles["tc"] = "AgyTab"
+        self.tx["tc"] = self.tx["tb"]
+        self.mgr.sync_tabs()
+        self.assertIsNone(self.roster("ai-agy"))
+        self.assertIsNotNone(self.roster("ai-a"))
+        sent_marker = os.path.join(self.mgr.roster_dir, "ai-b.roster.sent")
+        with open(sent_marker, "w") as f:
+            f.write("{}")
+        self.tabs = [t for t in self.tabs if t["id"] == "ta"]
+        for _ in range(tc.GONE_AFTER + 1):
+            self.mgr.sync_tabs()
+        self.assertIsNone(self.roster("ai-b"))
+        self.assertFalse(os.path.exists(sent_marker))
 
 
 class ReplyTest(Base):
@@ -3596,6 +3683,31 @@ class HeldWhileScreenTest(Base):
         self.chat._send_held()
         self.assertEqual(self.typed, ["hi"])
 
+    def test_wake_endpoint_resumes_an_exited_tab(self):
+        status, ops = ["exited"], []
+
+        def hook(tab, text=None, key=None, queue=False, screen=False):
+            if text is None and key is None:
+                return {"title": "x", "status": status[0], "transcript": self.path, "cli": "claude", "screen": self.BOX}
+            self.typed.append(text)
+            return 200, {"ok": True}
+        self.mgr.tab_hook = hook
+        self.mgr.tab_ops = lambda op, target=None, body=None: (ops.append((op, target)), (200, {"ok": True}))[1]
+
+        self.assertEqual(tc.api(self.mgr, "POST", [self.chat.id, "wake"], {}), (200, {"ok": True}))
+        self.assertEqual(ops, [("wake", "t1")])
+        status[0] = "unknown"
+        self.assertEqual(self.chat.mirror_send("resume work")[1].get("held"), True)
+        self.assertEqual(self.typed, [])
+        status[0] = "idle"
+        self.chat._send_held()
+        self.assertEqual(self.typed, ["resume work"])
+
+        plain = self.mgr.create({"title": "plain"})[1]["chat"]["id"]
+        self.assertEqual(tc.api(self.mgr, "POST", [plain, "wake"], {})[0], 400)
+        self.mgr.tab_hook = lambda *_a, **_k: {"error": "that tab was closed"}
+        self.assertEqual(tc.api(self.mgr, "POST", [self.chat.id, "wake"], {})[0], 404)
+
     def test_a_tab_woken_in_tabit_a_moment_ago_holds_the_line(self):
         status, waking = ["unknown"], [True]
 
@@ -4076,6 +4188,8 @@ class PlannerApiTest(Base):
         self.assertTrue(self.mgr.get(out["manager"]["id"])._waking)          # and waits until its Claude is up
 
     def test_a_closed_planner_chat_comes_back_when_told_something(self):
+        with open(self.file, "w") as f:
+            f.write("- [ ] Item\n")
         with open(self.conf, "w") as f:
             json.dump({"manager": "closed-tab", "intro": "closed-tab"}, f)
         new = []
@@ -4086,18 +4200,20 @@ class PlannerApiTest(Base):
             return 200, {"chat": {"id": new[-1]}}
         with mock.patch.object(self.mgr, "new_tab_chat", new_tab_chat), \
                 mock.patch.object(tc, "api", lambda mgr, m, parts, body: (sent.append(parts[0]), (200, {}))[1]):
-            out = tc.planner_api(self.mgr, "POST", ["add"], {"text": "Item"})[1]
+            out = tc.planner_api(self.mgr, "POST", ["comment"], {"i": 0, "block": "- [ ] Item", "text": "ping"})[1]
         self.assertEqual(len(new), 1)
         self.assertEqual(out["manager"]["id"], new[0])
-        self.assertEqual(sent, [new[0], new[0]])           # its note, then the news
+        self.assertEqual(sent, [new[0], new[0]])           # its note, then the comment news
         self.assertIn("Planner", out["told"])
 
     def test_a_planner_chat_that_cannot_start_again_says_so(self):
+        with open(self.file, "w") as f:
+            f.write("- [ ] Item\n")
         with open(self.conf, "w") as f:
             json.dump({"manager": "closed-tab"}, f)
         with mock.patch.object(self.mgr, "new_tab_chat", lambda body: (503, {"error": "tabit busy"})):
-            code, out = tc.planner_api(self.mgr, "POST", ["add"], {"text": "Item"})
-        self.assertEqual(code, 200)                              # the item is saved all the same
+            code, out = tc.planner_api(self.mgr, "POST", ["comment"], {"i": 0, "block": "- [ ] Item", "text": "ping"})
+        self.assertEqual(code, 200)                              # the comment is saved all the same
         self.assertIn("could not start again: tabit busy", out["error"])
 
     def test_a_stale_page_gets_409_and_the_file_stays(self):
@@ -4136,7 +4252,7 @@ class PlannerApiTest(Base):
         with mock.patch.object(tc.shutil, "which", lambda c: None):
             self.assertEqual(tc.api(self.mgr, "GET", [], None)[1]["planner"], chat.id)
         self.assertEqual(tc.planner_api(self.mgr, "GET", [], {})[1]["done_days"], 7)
-        # every change from the page is told to the manager, by the name in Settings
+        # structural UI edits save silently without waking the manager; comments notify manager + assigned
         self.assertEqual(tc.planner_api(self.mgr, "POST", ["settings"], {"name": "Ann"})[1]["name"], "Ann")
         worker = self.new(title="Worker")
         api = lambda op, body: tc.planner_api(self.mgr, "POST", [op], body)[1]
@@ -4146,25 +4262,26 @@ class PlannerApiTest(Base):
                 mock.patch.object(self.mgr, "tab_names", lambda: {"worker": worker, "boss": chat}):
             del sent[:]
             out = api("add", {"text": "Item", "date": "2026-12-01", "who": "x"})
-            self.assertEqual(out["told"], ["Planner"])
+            self.assertNotIn("told", out)
             out = api("edit", dict(ref(), text="Item", date="2026-12-01", assigned=["worker", "boss"]))
-            out = api("edit", dict(ref(), text="Item", date="2026-12-01"))       # nothing changed: nobody told
+            self.assertNotIn("told", out)
+            out = api("edit", dict(ref(), text="Item", date="2026-12-01"))       # nothing changed
             self.assertNotIn("told", out)
             out = api("comment", dict(ref(), text="hi"))
             self.assertEqual(out["items"][0]["notes"][0]["who"], "Ann")
             self.assertEqual(sorted(out["told"]), ["Planner", "Worker"])        # the manager once, not twice
-            api("toggle", ref())
-            api("delete", ref())
-        self.assertEqual([c for c, _ in sent], [chat.id, chat.id, chat.id, worker.id, chat.id, chat.id])
-        words = [w.split("\n")[0] for _, w in sent]
-        self.assertEqual(words, [
-            '[Planner] Ann added "Item" (2026-12-01).',
-            '[Planner] Ann changed "Item": assigned it to @worker, @boss.',
+            out = api("toggle", ref())
+            self.assertNotIn("told", out)
+            out = api("delete", ref())
+            self.assertNotIn("told", out)
+        self.assertEqual([c for c, _ in sent], [chat.id, worker.id])
+        self.assertEqual([w.split("\n")[0] for _, w in sent], [
             '[Planner] Ann commented on "Item": hi',
             '[Planner] Ann commented on "Item": hi',
-            '[Planner] Ann ticked "Item": done.',
-            '[Planner] Ann deleted "Item", with its description and comments.'])
-        self.assertIn("assigned to you", sent[3][1])
+        ])
+        self.assertIn("Assigned: @worker, @boss", sent[0][1])
+        self.assertIn("No need to read the full planner file", sent[0][1])
+        self.assertIn("assigned to you", sent[1][1])
         # the intro goes again only while it has not got through
         with mock.patch.object(tc, "api", fake):
             del sent[:]
@@ -4197,26 +4314,28 @@ class HandoffTextTest(unittest.TestCase):
         events = [self.ev(1, "user", "the goal: fix the build")]
         events += [self.ev(i, "text" if i % 2 else "user", "m%d " % i + "x" * 2000) for i in range(2, 40)]
         events.append(self.ev(40, "tool", "", name="Bash"))           # tool calls are left out
-        events.append(self.ev(41, "user", "and now? " + "y" * 3000))  # mine, last: kept whole
+        events.append(self.ev(41, "user", "and now? " + "y" * 2800))  # mine, last: kept whole
         text = tc.handoff_text(events, "claude", "grok")
         self.assertTrue(text.startswith(tc.HANDOFF_HEAD + " Claude → Grok."))
         self.assertIn("## My first message\nthe goal: fix the build", text)
-        self.assertIn("and now? " + "y" * 3000, text)
+        self.assertIn("and now? " + "y" * 2800, text)
         self.assertIn("older ones left out", text)
         self.assertNotIn("m2 ", text)
         self.assertLess(len(text), tc.HANDOFF_CHARS + 3000)
         self.assertLessEqual(len(text), 20000)                        # what tabit types at once
-        self.assertTrue(text.endswith("reply in one line that you are ready."))
+        self.assertTrue(text.endswith("Use this context to answer the message below."))
 
     def test_who_said_it_follows_the_switches(self):
         events = [self.ev(1, "user", "hi"), self.ev(2, "text", "hello from claude"),
                   self.ev(3, "notice", "Claude → Grok", switch=["claude", "grok"]),
                   self.ev(4, "user", tc.HANDOFF_HEAD + " Claude → Grok. old handoff"),
-                  self.ev(5, "text", "hello from grok")]
-        text = tc.handoff_text(events, "grok", "agy")
+                  self.ev(5, "text", "hello from grok"),
+                  self.ev(6, "user", tc.HANDOFF_HEAD + " Grok → Claude. old" + tc.HANDOFF_SEP + "real follow-up")]
+        text = tc.handoff_text(events, "claude", "agy")
         self.assertIn("**Claude:** hello from claude", text)
         self.assertIn("**Grok:** hello from grok", text)
         self.assertIn("**Me:** hi", text)
+        self.assertIn("**Me:** real follow-up", text)
         self.assertNotIn("old handoff", text)
 
     def test_back_to_an_earlier_ai_only_what_it_missed(self):
@@ -4279,10 +4398,17 @@ class SwitchAITest(Base):
         self.assertEqual(chat.meta["tab"]["cli"], "agy")
         note = [e for e in chat.events if e["t"] == "notice" and e.get("switch")]
         self.assertEqual(note[-1]["switch"], ["claude", "agy"])
-        [(_key, text)] = chat.held
-        self.assertTrue(text.startswith(tc.HANDOFF_HEAD + " Claude → Antigravity."))
-        self.assertIn("fix the bug", text)
-        self.assertEqual([q.get("held") for q in chat.queued()], [True])   # shown waiting, for any AI
+        # switching alone burns zero tokens; the handoff waits until the user sends a message
+        self.assertEqual(chat.held, [])
+        self.assertIsNotNone(chat._pending_handoff)
+        self.assertTrue(chat._pending_handoff.startswith(tc.HANDOFF_HEAD + " Claude → Antigravity."))
+        self.assertIn("fix the bug", chat._pending_handoff)
+        self.status = "unknown"
+        chat.mirror_poll()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(tc.api(self.mgr, "POST", [chat.id, "send"], {"text": "go on"})[0], 200)
+        self.assertIsNone(chat._pending_handoff)
+        self.assertEqual([q.get("held") for q in chat.queued()], [True])
         for status in ("unknown", "blocked"):     # not up yet; a trust question: it waits
             self.status = status
             chat.mirror_poll()
@@ -4297,7 +4423,14 @@ class SwitchAITest(Base):
         self.assertEqual(self.calls, [])          # a menu on its screen: Enter would pick in it
         self.screen = []
         chat.mirror_poll()
-        self.assertEqual(self.calls, [(text, None, True)])
+        self.assertEqual(len(self.calls), 1)
+        sent_text = self.calls[0][0]
+        self.assertTrue(sent_text.startswith(tc.HANDOFF_HEAD + " Claude → Antigravity."))
+        self.assertTrue(sent_text.endswith(tc.HANDOFF_SEP + "go on"))
+        # a second message does not send the handoff again
+        self.calls.clear()
+        self.assertEqual(tc.api(self.mgr, "POST", [chat.id, "send"], {"text": "next"})[0], 200)
+        self.assertEqual(self.calls, [("next", None, True)])
         # the new AI's conversation shows, with no "new conversation" notice
         self.assertIn(("text", "Looking now."), [(e["t"], e.get("text")) for e in chat.events])
         self.assertFalse([e for e in chat.events if e.get("text") == "The tab started a new conversation."])
@@ -4305,6 +4438,7 @@ class SwitchAITest(Base):
     def test_a_menu_the_tab_does_not_report_is_a_card_while_the_handoff_waits(self):
         chat = self.mirror()
         self.switch(chat, "agy")
+        self.assertEqual(tc.api(self.mgr, "POST", [chat.id, "send"], {"text": "proceed"})[0], 200)
         self.status, self.screen = "ready", AGY_PERMISSION_SCREEN   # agy says ready, a menu shows
         chat.mirror_poll()
         self.assertEqual(self.calls, [])
@@ -4316,19 +4450,22 @@ class SwitchAITest(Base):
         self.screen = []                                           # the menu closed
         chat.mirror_poll()
         self.assertEqual(chat.view()["pending"], [])
-        self.assertEqual(len(self.calls), 1)                       # the handoff went in
+        self.assertEqual(len(self.calls), 1)                       # the handoff + prompt went in
         self.assertTrue(self.calls[0][0].startswith(tc.HANDOFF_HEAD))
+        self.assertTrue(self.calls[0][0].endswith(tc.HANDOFF_SEP + "proceed"))
 
     def test_back_to_the_first_ai_shows_only_what_is_new(self):
         chat = self.mirror()
         self.switch(chat, "agy")
         self.status = "ready"
+        self.assertEqual(tc.api(self.mgr, "POST", [chat.id, "send"], {"text": "start"})[0], 200)
         chat.mirror_poll()
         before = [e.get("text") for e in chat.events if e["t"] == "user"].count("fix the bug")
         self.resumed = True
         code, _ = self.switch(chat, "claude")
         self.assertEqual(code, 200)
-        [(_key, text)] = chat.held
+        self.assertEqual(len(chat.held), 1)
+        text = chat.held[0][1]
         self.assertIn("You are back in this conversation", text)
         self.assertIn("Looking now.", text)          # what Antigravity said
         self.assertNotIn("fix the bug\n", text.split("## The last messages")[0])
@@ -4341,6 +4478,40 @@ class SwitchAITest(Base):
         users = [e.get("text") for e in chat.events if e["t"] == "user"]
         self.assertEqual(users.count("fix the bug"), before)     # the old lines are not shown twice
         self.assertEqual(users[-1], "welcome back")
+
+    def test_pending_handoff_safety_and_reply_quote(self):
+        chat = self.mirror()
+        self.switch(chat, "agy")
+        chat.mirror_poll()
+        chat._waking = 0
+        self.assertIsNotNone(chat._pending_handoff)
+        # a relay from another tab must never steal or consume _pending_handoff
+        self.assertEqual(chat.mirror_send("[from @beta]: hi")[0], 200)
+        self.assertTrue(self.calls[-1][0].startswith("[from @beta]:"))
+        self.assertIsNotNone(chat._pending_handoff)
+        # a wake or send failure preserves _pending_handoff for the next try
+        orig_ops, orig_hook = self.mgr.tab_ops, self.mgr.tab_hook
+        self.mgr.tab_hook = lambda *a, **k: ({"status": "exited", "asleep": True} if not k else (503, {"error": "busy"}))
+        self.mgr.tab_ops = lambda *_a, **_k: (503, {"error": "tabit busy"})
+        self.assertEqual(chat.mirror_send("try wake")[0], 503)
+        self.assertIsNotNone(chat._pending_handoff)
+        self.mgr.tab_ops = orig_ops
+        self.mgr.tab_hook = lambda tab, text=None, key=None, queue=False, screen=False: (
+            {"status": "idle", "cli": "agy"} if text is None and key is None else (409, {"error": "blocked"})
+        )
+        self.assertEqual(chat.mirror_send("blocked")[0], 409)
+        self.assertIsNotNone(chat._pending_handoff)
+        self.mgr.tab_hook = orig_hook
+        # a non-replay user event from the desktop terminal clears stale _pending_handoff
+        with open(self.paths["agy"], "a") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "<USER_REQUEST>\ntyped at desk\n</USER_REQUEST>"}) + "\n")
+        chat.mirror_poll()
+        self.assertIsNone(chat._pending_handoff)
+        # _typed_event still parses REPLY_LINE inside a lazy handoff message
+        combined = tc.HANDOFF_HEAD + " x" + tc.HANDOFF_SEP + '[In reply to Antigravity: "snip"]\nactual reply'
+        parsed = tc._typed_event(combined)
+        self.assertEqual(parsed["reply"], {"who": "Antigravity", "snip": "snip"})
+        self.assertEqual(parsed["text"], tc.HANDOFF_HEAD + " x" + tc.HANDOFF_SEP + "actual reply")
 
     def test_a_switch_made_in_tabit_is_followed(self):
         chat = self.mirror()
@@ -4357,3 +4528,19 @@ class SwitchAITest(Base):
         self.assertEqual(self.ops, [])
         plain = self.new()
         self.assertEqual(self.switch(plain, "agy")[0], 400)
+
+    def test_unanswered_last_message_sends_handoff_immediately(self):
+        chat = self.mirror()
+        with open(self.paths["claude"], "a") as f:
+            f.write(json.dumps({"type": "user", "isSidechain": False,
+                                "message": {"role": "user", "content": "rate limit hit, continue"}}) + "\n")
+        chat.mirror_poll()
+        self.assertEqual(self.switch(chat, "agy"), (200, {"ok": True}))
+        self.assertIsNone(chat._pending_handoff)
+        self.assertEqual(len(chat.held), 1)
+        self.assertIn("rate limit hit, continue", chat.held[0][1])
+        self.assertIn("My last message has no answer yet; please answer it now.", chat.held[0][1])
+        self.status = "ready"
+        chat.mirror_poll()
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("rate limit hit, continue", self.calls[0][0])

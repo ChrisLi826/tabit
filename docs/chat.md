@@ -295,13 +295,15 @@ same as a menu in a Claude tab: a tap presses that option's number in the tab.
 - **Switch AI.** A chat's settings have an **AI** row with the AIs on this
   computer. **Switch** stops the tab's AI and starts the one you pick in
   the same tab and folder, with its default model and login. The chat
-  shows a line such as "Claude → Grok", and as soon as the new AI is up
-  (after a trust question you answer), the chat types the recent messages
-  into it: your first message, then as many of the last ones as fit in
-  about 12,000 characters (each cut to 1,500; your last one to 4,000), in
-  the order they were said, no tool calls. The page shows that as one
-  folded line. It waits in the chat, not on disk: a restart of tabit
-  before the new AI is up drops it. Switch back, and the
+  shows a line such as "Claude → Grok", and prepares the recent messages:
+  your first message, then as many of the last ones as fit in about
+  8,000 characters (each cut to 1,200; your last one to 3,000), in the
+  order they were said, no tool calls. If your last message has no answer
+  yet, the handoff is typed as soon as the new AI is up (after any trust
+  question) so it answers right away; otherwise it waits in the chat and
+  goes in ahead of your next message (avoiding an extra turn). The page
+  shows it as one folded line. It waits in memory, not on disk: a
+  restart of tabit before it is sent drops it. Switch back, and the
   earlier AI goes on with its own conversation (tabit keeps each AI's
   conversation id with the tab), and gets only what was said while it was
   away. The chat shows no line twice. The AIs do not share their memory:
@@ -504,14 +506,16 @@ right and the list of chats stays on the left. The address is `#p`.
     settings are kept in `~/.local/share/tabit/planner.json`.
   - It keeps running: if its AI ends, the next line sent to it starts it
     again, going on with its conversation, and the line waits until it is
-    up. If its tab is closed, the next change from the page starts a new
+    up. If its tab is closed, the next comment from the page starts a new
     Planner chat.
-  - Every change you make on the page goes to it as one line (what you
-    added, ticked, changed, deleted or commented on), so it can act on it.
-    A comment also goes to the AI tabs the item is assigned to. A Save that
-    changes nothing tells nobody. An `@tab` name is the tab's name in tab
-    talk: when two tabs share a name and one closes, the other may take its
-    name, so check the "Told …" line after a comment.
+  - Adding, ticking, editing or deleting items on the page updates
+    `planner.md` directly without waking the Planner chat. Commenting on
+    an item notifies the Planner chat (and any AI tabs the item is
+    assigned to), including the item's text so they do not have to read
+    the whole file. A Save that changes nothing tells nobody. An `@tab`
+    name is the tab's name in tab talk: when two tabs share a name and
+    one closes, the other may take its name, so check the "Told …" line
+    after a comment.
 - **Both at once.** The page looks at the file again every 5 seconds, so
   what the Planner's chat writes shows up. A change from the page names the
   item and its lines as the page saw them; if the chat changed any of them in

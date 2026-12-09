@@ -752,7 +752,8 @@ class TestInjectEnter(unittest.TestCase):
     def setUp(self):
         self.app = unittest.mock.Mock(_tg_safe_text=lambda t: t, _TG_ENTER_MS=300,
                                       _TG_CLEAR_MS=150, _TG_BOX_STALE=8)
-        for name in ("_tg_inject", "_tg_paste", "_tg_paste_late", "_tg_paste_now", "_tg_enter"):
+        for name in ("_tg_inject", "_tg_paste", "_tg_paste_late", "_tg_paste_now",
+                     "_tg_agy_caption", "_tg_enter"):
             setattr(self.app, name, getattr(tabit.Tabit, name).__get__(self.app))
         self.row = unittest.mock.Mock(_tg_typing=None)
         self.busy = False           # what the screen shows: a turn that runs
@@ -803,6 +804,45 @@ class TestInjectEnter(unittest.TestCase):
             self.app._tg_inject(self.row, text)
             self.assertEqual(self.keys(), [typed], (cli, text))
             self.tick()
+
+    def test_agy_media_only_paste_gets_caption_before_enter(self):
+        self.app._chat_cli_of = lambda _row: "agy"
+        one = "/home/u/.local/share/tabit/uploads/2026-12-05/a.jpg"
+        self.app._tg_inject(self.row, one)
+        self.assertEqual(self.keys(), [one + " "])
+        self.tick()
+        self.assertEqual(self.keys(), [one + " ", " See attached."])
+        self.tick()
+        self.assertEqual(self.keys(), [one + " ", " See attached.", b"\r"])
+        self.assertIsNone(self.row._tg_typing)
+
+        # multiple images and a queued follow-up wait their turn in order
+        self.row.reset_mock()
+        self.row._tg_typing = None
+        many = "/home/u/a.jpg /home/u/b.png"
+        self.app._tg_inject(self.row, many)
+        self.app._tg_inject(self.row, "next")
+        self.tick()
+        self.tick()
+        self.tick()
+        self.assertEqual(self.keys(), [many, " See attached.", b"\r", "next", b"\r"])
+        self.assertIsNone(self.row._tg_typing)
+
+        # non-media paths close agy's "/" popup without adding a caption; text + image sends directly
+        for cli, text, pasted in (
+            ("agy", "/home/u/a.jpg check this", "/home/u/a.jpg check this"),
+            ("agy", "/home/u/doc.pdf", "/home/u/doc.pdf "),
+            ("agy", "/usage", "/usage"),
+            ("claude", one, one),
+        ):
+            self.app._chat_cli_of = lambda _row, cli=cli: cli
+            self.row.reset_mock()
+            self.row._tg_typing = None
+            self.app._tg_inject(self.row, text)
+            self.assertEqual(self.keys(), [pasted], (cli, text))
+            self.tick()
+            self.assertEqual(self.keys(), [pasted, b"\r"], (cli, text))
+            self.assertEqual(self.timers, [])
 
     def test_a_second_text_waits_for_the_first_enter(self):
         self.app._tg_inject(self.row, "one")

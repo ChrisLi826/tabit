@@ -248,6 +248,10 @@
   #replybar .rq { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
   #replybar .rq b { color: #cfd6f6; margin-right: 4px; }
   #replybar button { padding: 2px 10px; border-radius: 99px; }
+  #exitedbar { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; padding: 7px 10px; border-left: 3px solid var(--orange); background: var(--panel); border-radius: 10px; font-size: calc(13px * var(--fs, 1)); }
+  #exitedbar[hidden] { display: none; }
+  #exitedbar span { flex: 1; min-width: 0; color: var(--dim); }
+  #exitedbar button { padding: 5px 12px; border-radius: 99px; font-size: calc(13px * var(--fs, 1)); white-space: nowrap; }
   .to { font-size: calc(11px * var(--fs, 1)); opacity: .65; margin-top: 3px; }
   .b p { margin: 0 0 .55em; } .b p:last-child { margin-bottom: 0; }
   .b ul, .b ol { margin: 0 0 .55em; padding-left: 1.3em; }
@@ -588,6 +592,7 @@
       <div id="atlist" hidden></div>
       <div id="chips"></div>
       <div id="status"></div>
+      <div id="exitedbar" hidden><span>This tab has exited (e.g. OOM or closed).</span><button id="wakebtn" type="button" class="primary">Resume tab</button></div>
       <div id="row">
         <button id="attach" type="button" title="attach a file or photo">📎</button>
         <input id="file" type="file" multiple hidden>
@@ -1319,8 +1324,11 @@ function planNew() {
 $("pladd").onclick = () => ($("plnew").dataset.mode === "new" ? planNewClose() : planNew());
 
 // --- one conversation -------------------------------------------------------
+let wakeTimer = null;
+function clearWakeTimer() { if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; } }
 function closeStream() { if (cur && cur.es) { cur.es.close(); cur.es = null; } }
 function openTalk(k, id) {
+  clearWakeTimer();
   if (wide.matches) {                      // the list stays beside the chat
     kind = k;
     document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.k === k));
@@ -1333,6 +1341,7 @@ function openTalk(k, id) {
   $("notify").hidden = !("Notification" in window); bell();
   $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("title").textContent = "…"; status("");
   $("chips").style.display = "none"; $("atlist").hidden = true; setReply(null);
+  $("exitedbar").hidden = true; $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab";
   $("text").value = localStorage.getItem("draft:" + id) || ""; grow();
   connect();
 }
@@ -1418,6 +1427,9 @@ function take(me, d) {
 function header(me) {
   const m = me.meta;
   $("stop").hidden = me.state !== "working" && me.state !== "waiting";
+  const exited = me.kind === "chats" && !!(m && m.tab) && me.state === "exited";
+  $("exitedbar").hidden = !exited;
+  if (!exited) { clearWakeTimer(); $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab"; }
   if (document.body.classList.contains("planchat")) {
     const asks = me.state === "waiting" || (me.pending && me.pending.size);
     $("dlg-t").textContent = m.title;
@@ -1436,12 +1448,15 @@ function header(me) {
   p.hidden = false; p.className = "pill" + (asks ? " waiting" : "");
   p.textContent = asks ? "waiting for you"
     : me.kind === "chats" ? (m.tab ? m.tab.group || "tab" : m.mode) : `${(m.members || []).length} chats`;
-    const chips = $("chips");
+  const chips = $("chips");
   if (me.kind === "groups") {
     chips.style.display = "flex";
     chips.innerHTML = m.members.map((x) => `<button data-a="${esc(x.alias)}" style="color:${colorOf(x.alias)}"><span class="dot ${esc(x.state)}"></span>@${esc(x.alias)}</button>`).join("");
     markChips();
+  } else {
+    chips.style.display = "none";
   }
+  paintGhost();
 }
 // chips for the names at the start of the message light up
 function markChips() {
@@ -1509,12 +1524,20 @@ function paintLive(me) {
     html = '<div class="note">↻ Background work still running' +
       (me.bg || []).map((x) => `<br><span class="bgt">${esc(x)}</span>`).join("") + '</div>';
   // what the tab's Claude holds while it works: it reads it after its current step
-  for (const q of me.queued || [])
-    html += (q.text || "").startsWith(HANDOFF_HEAD)
-      ? `<div class="b me queued">The recent messages, for the new AI<div class="qn">Sent when it is up` +
-        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`
-      : `<div class="b me queued">${esc(q.text)}<div class="qn">${q.held ? "Queued: the tab shows a screen (below); sent when it closes" : "Queued: Claude reads it after its current step"}` +
-      `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+  for (const q of me.queued || []) {
+    const hoAt = (q.text || "").startsWith(HANDOFF_HEAD) ? q.text.indexOf(HANDOFF_SEP) : -1;
+    if (hoAt >= 0) {
+      const msg = q.text.slice(hoAt + HANDOFF_SEP.length);
+      html += `<div class="b me queued">${esc(msg)}<div class="qn">Sent with handoff once the new AI is up` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+    } else if ((q.text || "").startsWith(HANDOFF_HEAD)) {
+      html += `<div class="b me queued">The recent messages, for the new AI<div class="qn">Sent when it is up` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+    } else {
+      html += `<div class="b me queued">${esc(q.text)}<div class="qn">${q.held ? "Queued: the tab shows a screen (below); sent when it closes" : "Queued: Claude reads it after its current step"}` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+    }
+  }
   l.innerHTML = html;
 }
 
@@ -1529,12 +1552,15 @@ function draw(me, ev) {
   const el = drawOne(me, ev);
   // the message a relay that follows belongs to; null when something else came between
   if (el) me.lastB = ev.t === "say" || ev.t === "text" ? { el, from: ev.t === "say" ? ev.name : "", to: [] } : null;
-  if (el && ev.ts && el.classList.contains("b")) el.insertAdjacentHTML("beforeend", `<div class="ts">${clock(ev.ts)}</div>`);
-  if (el && REPLYABLE.has(ev.t) && ev.text) {
-    el.dataset.seq = ev.seq;
-    el.dataset.who = ev.t === "user" ? (fromTab(ev.text) || ["You"])[0] : ev.name || aiName(me.meta);
-    el.dataset.snip = ev.text.replace(/\s+/g, " ").trim().slice(0, 140);
-    el.insertAdjacentHTML("beforeend", '<button type="button" class="rp">↩ Reply</button>');
+  const target = el && el.style.display === "contents" ? el.querySelector(".b") : el;
+  if (target && ev.ts && target.classList.contains("b")) target.insertAdjacentHTML("beforeend", `<div class="ts">${clock(ev.ts)}</div>`);
+  if (target && target.classList.contains("b") && REPLYABLE.has(ev.t) && ev.text) {
+    const hoAt = ev.text.startsWith(HANDOFF_HEAD) ? ev.text.indexOf(HANDOFF_SEP) : -1;
+    const body = hoAt >= 0 ? ev.text.slice(hoAt + HANDOFF_SEP.length) : ev.text;
+    target.dataset.seq = ev.seq;
+    target.dataset.who = ev.t === "user" ? (fromTab(ev.text) || ["You"])[0] : ev.name || aiName(me.meta);
+    target.dataset.snip = body.replace(/\s+/g, " ").trim().slice(0, 140);
+    target.insertAdjacentHTML("beforeend", '<button type="button" class="rp">↩ Reply</button>');
   }
   return el;
 }
@@ -1552,9 +1578,16 @@ function joinRelay(me, ev) {
 }
 // "[from @name]: text" is what another AI tab sends: [name, text], or null
 const HANDOFF_HEAD = "[tabit handoff]";   // what a chat types into the AI that takes over its tab
+const HANDOFF_SEP = "\n\n[tabit message]\n";
 function fromTab(text) {
   const m = /^\[from @([^\]\s]+)\]: ?/.exec(text || "");
   return m ? [m[1], text.slice(m[0].length)] : null;
+}
+function meBubble(ev, text) {
+  const d = document.createElement("div");
+  d.className = "b me";
+  d.innerHTML = `${ev.reply ? `<div class="quote"${ev.reply.seq ? ` data-go="${+ev.reply.seq}"` : ""}><b>${esc(ev.reply.who)}</b>${esc(ev.reply.snip)}</div>` : ""}${esc(text)}${ev.to ? `<div class="to">to ${ev.to.map((x) => "@" + esc(x)).join(" ")}</div>` : ""}`;
+  return d;
 }
 function drawOne(me, ev) {
   const div = (cls, html) => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; return d; };
@@ -1565,12 +1598,19 @@ function drawOne(me, ev) {
         return div("b ai", `<div class="who" style="color:${colorOf(name)}">${c ? emo(face(c)) : "🤖"} ${esc(name)}</div>${md(text)}`);
       }
       if (ev.text && ev.text.startsWith(HANDOFF_HEAD)) {   // the recent messages, handed to another AI
+        const at = ev.text.indexOf(HANDOFF_SEP);
+        const ho = at >= 0 ? ev.text.slice(0, at) : ev.text;
         const d = document.createElement("details");
         d.className = "tool";
-        d.innerHTML = `<summary>${esc(ev.text.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim())}: the recent messages, handed over</summary><pre>${esc(ev.text)}</pre>`;
-        return d;
+        d.innerHTML = `<summary>${esc(ho.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim())}: the recent messages, handed over</summary><pre>${esc(ho)}</pre>`;
+        if (at < 0) return d;
+        const msg = ev.text.slice(at + HANDOFF_SEP.length);
+        const wrap = document.createElement("div");
+        wrap.style.display = "contents";
+        wrap.append(d, meBubble(ev, msg));
+        return wrap;
       }
-      return div("b me", `${ev.reply ? `<div class="quote"${ev.reply.seq ? ` data-go="${+ev.reply.seq}"` : ""}><b>${esc(ev.reply.who)}</b>${esc(ev.reply.snip)}</div>` : ""}${esc(ev.text)}${ev.to ? `<div class="to">to ${ev.to.map((x) => "@" + esc(x)).join(" ")}</div>` : ""}`);
+      return meBubble(ev, ev.text);
     case "text":
       return div(me.codex.has("") ? "b ai cx" : "b ai", md(ev.text));
     case "say":
@@ -1814,12 +1854,17 @@ async function findOlderMine(me) {
     for (let page = 0; page < 10 && before > 1 && !hit; page++) {
       const { events } = await api(`${base(me.kind)}/${me.id}/history?before=${before}`);
       if (!events.length) break;
-      hit = events.findLast((ev) => ev.t === "user" && ev.text && !fromTab(ev.text));
+      hit = events.findLast((ev) => ev.t === "user" && ev.text && !fromTab(ev.text)
+        && (!ev.text.startsWith(HANDOFF_HEAD) || ev.text.includes(HANDOFF_SEP)));
       before = events[0].seq;
     }
   } catch (e) { /* no pin: the page goes on */ }
   if (me.pinOld.upTo !== upTo) return;          // older ones were loaded meanwhile
-  if (hit) me.pinOld = { upTo, seq: hit.seq, snip: hit.text.replace(/\s+/g, " ").trim().slice(0, 140) };
+  if (hit) {
+    const hoAt = hit.text.startsWith(HANDOFF_HEAD) ? hit.text.indexOf(HANDOFF_SEP) : -1;
+    const body = hoAt >= 0 ? hit.text.slice(hoAt + HANDOFF_SEP.length) : hit.text;
+    me.pinOld = { upTo, seq: hit.seq, snip: body.replace(/\s+/g, " ").trim().slice(0, 140) };
+  }
   if (cur === me) paintPin();
 }
 $("jump").onclick = () => { const b = $("msgs"); b.scrollTop = b.scrollHeight; };
@@ -1828,11 +1873,16 @@ $("jump").onclick = () => { const b = $("msgs"); b.scrollTop = b.scrollHeight; }
 function grow() { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + "px"; paintGhost(); }
 // Claude's guess at the next message, as its tab shows it (faint, in the
 // box): shown faint in the empty box here too. Tab, or a tap on it, puts it in.
+function boxPlaceholder() {
+  return cur && cur.kind === "groups" && cur.meta
+    ? `Message all ${(cur.meta.members || []).length} members (or @name…)`
+    : "Message";
+}
 function paintGhost() {
   const g = $("ghost"), t = $("text");
   const s = cur && cur.kind === "chats" && cur.meta && cur.meta.tab ? cur.suggest || "" : "";
   const show = !!s && !t.value && $("atlist").hidden;
-  g.hidden = !show; t.placeholder = show ? "" : "Message";
+  g.hidden = !show; t.placeholder = show ? "" : boxPlaceholder();
   if (!show) return;
   g.firstChild.textContent = s;
   g.lastChild.textContent = matchMedia("(pointer: coarse)").matches ? "tap" : "Tab";
@@ -2049,6 +2099,21 @@ async function send() {
   sending = false; $("send").disabled = false; t.focus();
 }
 $("stop").onclick = async () => { try { await api(`${base(cur.kind)}/${cur.id}/stop`, {}); } catch (e) { status(e.message, true); } };
+$("wakebtn").onclick = async () => {
+  if (!cur || cur.kind !== "chats") return;
+  const b = $("wakebtn");
+  b.disabled = true; b.textContent = "Resuming…"; status("");
+  clearWakeTimer();
+  wakeTimer = setTimeout(() => {
+    wakeTimer = null;
+    if (cur && cur.state === "exited") {
+      b.disabled = false; b.textContent = "Resume tab";
+      status("The tab did not start again.", true);
+    }
+  }, 30000);
+  try { await api(`api/chats/${cur.id}/wake`, {}); }
+  catch (e) { clearWakeTimer(); status(e.message, true); b.disabled = false; b.textContent = "Resume tab"; }
+};
 
 // a file or a photo goes to tabit's uploads folder; its path goes into the message
 const PHOTO_MAX_SIDE = 1600;
