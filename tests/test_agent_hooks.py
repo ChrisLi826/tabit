@@ -88,9 +88,10 @@ class TestHookCommand(unittest.TestCase):
             self.assertEqual(self.state()[0], "blocked", tool)
 
     def test_each_prompt_brings_the_tabs_roster(self):
-        # a second UserPromptSubmit command prints <key>.roster: the other
-        # AI tabs this one can @, as context Claude reads
+        # a second UserPromptSubmit command prints <key>.roster once per change:
+        # unchanged prompts stay silent, and SessionStart clears the sent mark
         cmd = self.hooks["UserPromptSubmit"][0]["hooks"][1]["command"]
+        start_cmd = self.hooks["SessionStart"][0]["hooks"][0]["command"]
         e = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
         e["TABIT_AGENT"] = "k1"
         sh = shutil.which("dash") or "/bin/sh"
@@ -100,10 +101,42 @@ class TestHookCommand(unittest.TestCase):
             f.write('{"hookSpecificOutput": {}}')
         r = subprocess.run([sh, "-c", cmd], input="{}", text=True, env=e, capture_output=True, timeout=10)
         self.assertEqual((r.returncode, r.stdout), (0, '{"hookSpecificOutput": {}}'))
+        # unchanged roster on the next prompt prints nothing
+        r = subprocess.run([sh, "-c", cmd], input="{}", text=True, env=e, capture_output=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        # updated roster prints once again
+        with open(os.path.join(self.dir, "k1.roster"), "w") as f:
+            f.write('{"hookSpecificOutput": {"n": 2}}')
+        r = subprocess.run([sh, "-c", cmd], input="{}", text=True, env=e, capture_output=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (0, '{"hookSpecificOutput": {"n": 2}}'))
+        # SessionStart clears .roster.sent so a fresh session sees the roster again
+        subprocess.run([sh, "-c", start_cmd], input="{}", text=True, env=e, check=True, timeout=10)
+        r = subprocess.run([sh, "-c", cmd], input="{}", text=True, env=e, capture_output=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (0, '{"hookSpecificOutput": {"n": 2}}'))
 
     def test_compaction_is_not_the_end_of_a_turn(self):
         self.assertEqual(self.hooks["SessionStart"][0]["matcher"],
                          "startup|resume|clear")
+        compact = self.hooks["SessionStart"][1]
+        self.assertEqual(compact["matcher"], "compact")
+        with open(os.path.join(self.dir, "k1"), "w") as f:
+            f.write("working\n")
+        sent = os.path.join(self.dir, "k1.roster.sent")
+        roster = os.path.join(self.dir, "k1.roster")
+        with open(sent, "w") as f:
+            f.write('{"hookSpecificOutput": {}}')
+        with open(roster, "w") as f:
+            f.write('{"hookSpecificOutput": {}}')
+        e = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        e["TABIT_AGENT"] = "k1"
+        sh = shutil.which("dash") or "/bin/sh"
+        subprocess.run([sh, "-c", compact["hooks"][0]["command"]], input="{}", text=True,
+                       env=e, check=True, timeout=10)
+        self.assertEqual(self.state()[0], "working")
+        self.assertFalse(os.path.exists(sent))
+        prompt_cmd = self.hooks["UserPromptSubmit"][0]["hooks"][1]["command"]
+        r = subprocess.run([sh, "-c", prompt_cmd], input="{}", text=True, env=e, capture_output=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (0, '{"hookSpecificOutput": {}}'))
 
     def test_events(self):
         for event, want in (("SessionStart", "idle"), ("UserPromptSubmit", "working"),

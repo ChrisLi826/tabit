@@ -146,6 +146,43 @@ class TestTick(unittest.TestCase):
         app._ai_sleep_tick()
         self.assertEqual(app.slept, ["a", "b"])
 
+    def test_moderate_pressure_waits_full_cooldown(self):
+        self.pressure.return_value = 25.0
+        app = App([row("a", busy=1), row("b", busy=2)])
+        app._ai_sleep_tick()
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a"])
+        self.clock.return_value = 1000.0 + tabit.AI_SLEEP_URGENT_WAIT_SEC
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a"])
+        self.clock.return_value = 1000.0 + tabit.AI_SLEEP_WAIT_SEC
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a", "b"])
+
+    def test_urgent_pressure_uses_short_cooldown(self):
+        self.pressure.return_value = 45.0
+        app = App([row("a", busy=1), row("b", busy=2), row("c", busy=3)])
+        app._ai_sleep_tick()
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a"])
+        self.clock.return_value = 1000.0 + tabit.AI_SLEEP_URGENT_WAIT_SEC
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a", "b"])
+        self.clock.return_value = 1000.0 + 2 * tabit.AI_SLEEP_URGENT_WAIT_SEC
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a", "b", "c"])
+
+    def test_escalating_to_urgent_cuts_moderate_cooldown_short(self):
+        self.pressure.return_value = 25.0
+        app = App([row("a", busy=1), row("b", busy=2)])
+        app._ai_sleep_tick()
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a"])
+        self.pressure.return_value = 40.0
+        self.clock.return_value = 1000.0 + tabit.AI_SLEEP_URGENT_WAIT_SEC
+        app._ai_sleep_tick()
+        self.assertEqual(app.slept, ["a", "b"])
+
     def test_low_pressure_starts_the_count_again(self):
         app = App([row("a")])
         app._ai_sleep_tick()
@@ -286,6 +323,20 @@ class TestSleepAndWake(unittest.TestCase):
         self.assertIn("asleep", T._ai_row_trouble(r))
         self.assertIn("asleep", T._remote_tab_trouble(mock.Mock(), r))
 
+    def test_mark_exited_and_wake_restores_tab(self):
+        app = mock.Mock()
+        app._ai_cd_path.return_value = "/nonexistent-dir"
+        app._agent_hook_key.return_value = None
+        r = self.gtk_row()
+        T._ai_mark_exited(app, r)
+        self.assertTrue(r.dead)
+        self.assertIsNone(r.pid)
+        r.subtitle.set_text.assert_called_with("exited")
+        app._set_agent_status.assert_called_with(r, "exited", notify=False)
+        T._ai_wake(app, r)
+        self.assertFalse(r.dead or r._asleep)
+        app._spawn_term.assert_called_once_with(r, r.argv, tabit.GLib.get_home_dir())
+
 
 class TestSaved(unittest.TestCase):
 
@@ -304,6 +355,31 @@ class TestSaved(unittest.TestCase):
         with open(tabit.SESSIONS_FILE) as f:
             got = json.load(f)
         self.assertEqual([(e["label"], e.get("asleep")) for e in got], [("s", True)])
+
+    def test_an_exited_ai_tab_is_saved_exited_while_plain_exited_tab_is_dropped(self):
+        rows = [
+            types.SimpleNamespace(title_text="ai-exited", sub_text="", argv=["x"],
+                                  icon_name=tabit.ICON_AI_TMUX, dead=True, _asleep=False),
+            types.SimpleNamespace(title_text="ai-asleep", sub_text="", argv=["x"],
+                                  icon_name=tabit.ICON_AI_TMUX, dead=True, _asleep=True),
+            types.SimpleNamespace(title_text="ai-young", sub_text="", argv=["x"],
+                                  icon_name=tabit.ICON_AI_TMUX, dead=True, _asleep=False,
+                                  _died_young=True),
+            types.SimpleNamespace(title_text="plain-exited", sub_text="", argv=["bash"],
+                                  icon_name="utilities-terminal", dead=True, _asleep=False),
+        ]
+        app = types.SimpleNamespace(_session_rows=lambda: rows, _term_cwd=lambda _r: None)
+        T._save_sessions(app)
+        with open(tabit.SESSIONS_FILE) as f:
+            got = json.load(f)
+        self.assertEqual(
+            [(e["label"], e.get("asleep"), e.get("exited")) for e in got],
+            [
+                ("ai-exited", None, True),
+                ("ai-asleep", True, None),
+                ("ai-young", None, None),
+            ],
+        )
 
 
 if __name__ == "__main__":

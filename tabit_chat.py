@@ -40,7 +40,7 @@ USAGE_ASK = 180          # seconds between asking Anthropic for one Claude login
 GROK_ASK = 600           # ... and Grok for its: a grok without a screen starts each time
 
 MAX_RUNNING = 6              # claude processes alive at once
-TAB_TEXT = 8000              # the most a chat passes on to another tab at once
+TAB_TEXT = 4000              # the most a chat passes on to another tab at once
 SYNC_EVERY = 10              # seconds between looks at the list of tabs
 MOVE_TRIES = 3               # tries to move one chat into a tab before it is left alone
 GONE_AFTER = 6               # looks without its tab before an automatic mirror goes
@@ -71,9 +71,10 @@ ANSWER_STEP = 0.7            # seconds between the keys of one answer: the tab r
 ASK_WAIT = 540               # seconds the user has to answer a question from a tool
 AI_LABELS = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "agy": "Antigravity"}
 HANDOFF_HEAD = "[tabit handoff]"    # how a handoff begins: the page folds it
-HANDOFF_CHARS = 12000        # a handoff's recent messages, in characters, newest first
-HANDOFF_EACH = 1500          # ... each one cut to this, but the last of mine
-HANDOFF_LAST = 4000          # ... which keeps this much
+HANDOFF_SEP = "\n\n[tabit message]\n"
+HANDOFF_CHARS = 8000         # a handoff's recent messages, in characters, newest first
+HANDOFF_EACH = 1200          # ... each one cut to this, but the last of mine
+HANDOFF_LAST = 3000          # ... which keeps this much
 
 
 
@@ -84,7 +85,25 @@ def _middle_cut(text, n):
     return text[:n * 2 // 3].rstrip() + "\n… (cut) …\n" + text[-(n // 4):].lstrip()
 
 
-def handoff_text(events, frm, to, since=0, resumed=False):
+def _has_unanswered_user(events):
+    """True when the latest user/AI message in `events` is a user message
+    with no AI answer after it yet (ignoring standalone handoff notices)."""
+    for e in reversed(events):
+        t = e.get("t")
+        if t not in ("user", "text"):
+            continue
+        text = (e.get("text") or "").strip()
+        if text.startswith(HANDOFF_HEAD):
+            if t == "user" and HANDOFF_SEP in text:
+                text = text.split(HANDOFF_SEP, 1)[1].strip()
+            else:
+                text = ""
+        if text:
+            return t == "user"
+    return False
+
+
+def handoff_text(events, frm, to, since=0, resumed=False, unanswered=False):
     """What a chat types into the AI that takes over its tab from AI `frm`:
     the messages (no tool calls) since event `since`, newest first within
     HANDOFF_CHARS, and the first one of mine when it is not among them.
@@ -101,7 +120,12 @@ def handoff_text(events, frm, to, since=0, resumed=False):
             ai_now = switch(e)[1]
             continue
         text = (e.get("text") or "").strip() if e.get("t") in ("user", "text") else ""
-        if text and not text.startswith(HANDOFF_HEAD):
+        if text.startswith(HANDOFF_HEAD):
+            if e["t"] == "user" and HANDOFF_SEP in text:
+                text = text.split(HANDOFF_SEP, 1)[1].strip()
+            else:
+                text = ""
+        if text:
             rows.append((e.get("seq", 0), "Me" if e["t"] == "user" else AI_LABELS.get(ai_now, "AI"),
                          e["t"], text))
     recent = [r for r in rows if r[0] > since]
@@ -131,8 +155,8 @@ def handoff_text(events, frm, to, since=0, resumed=False):
         parts.append("## My first message\n" + _middle_cut(first[3], HANDOFF_EACH))
     parts.append("## The last messages" + (f" ({left_out} older ones left out)" if left_out else ""))
     parts += [f"**{who}:** {body}" for _seq, who, body in picked]
-    parts.append("If my last message has no answer yet, answer it now. "
-                 "Otherwise reply in one line that you are ready.")
+    parts.append("My last message has no answer yet; please answer it now." if unanswered
+                 else "Use this context to answer the message below.")
     return "\n\n".join(parts)
 
 
@@ -383,6 +407,13 @@ def _unpaste(text):
 def _typed_event(typed):
     typed = _unpaste(typed)
     ev = {"t": "user", "text": _cut(typed, 20000)}
+    if typed.startswith(HANDOFF_HEAD) and HANDOFF_SEP in typed:
+        ho, body = typed.split(HANDOFF_SEP, 1)
+        said = REPLY_LINE.match(body)
+        if said:
+            ev["text"] = _cut(ho + HANDOFF_SEP + body[said.end():], 20000)
+            ev["reply"] = {"who": said.group(1), "snip": said.group(2)}
+        return ev
     said = REPLY_LINE.match(typed)
     if said:                     # a reply sent from a chat: show it as one
         ev["text"] = _cut(typed[said.end():], 20000)
@@ -697,7 +728,14 @@ def agy_events(raw):
     if kind == "USER_INPUT":
         m = _AGY_ASKED.search(text)
         typed = (m.group(1) if m else text).strip()
-        return [_typed_event(typed)] if typed and not typed.startswith(NOT_TYPED) else []
+        if typed.startswith(NOT_TYPED):
+            return []
+        media = [x["uri"].strip() for x in (raw.get("media") or [])
+                 if isinstance(x, dict) and isinstance(x.get("uri"), str) and x["uri"].strip()]
+        extra = "\n".join(u for u in media if u not in typed)
+        if extra:
+            typed = f"{typed}\n{extra}" if typed else extra
+        return [_typed_event(typed)] if typed else []
     if kind == "PLANNER_RESPONSE":
         out = [{"t": "text", "text": text}] if text.strip() else []
         for i, call in enumerate(raw.get("tool_calls") or []):
@@ -1504,6 +1542,7 @@ class Chat(_Log):
         self.suggest = ""            # a mirrored chat: what Claude guesses one types next
         self.watchers = 0            # pages open on this chat
         self.held = []               # lines sent while the tab showed a screen: (key, text)
+        self._pending_handoff = None # summary held until the next message after a switch
         self._waking = 0             # when its AI was started (again): held lines wait till it is up
         self._esc_at = 0             # when Stop last pressed Esc in the tab
         self._tab_answered = set()   # tool ids of the tab's questions answered from here
@@ -1864,8 +1903,9 @@ class Chat(_Log):
         with self.cond:
             events = list(self.events)
             left[old] = self.seq            # what the old one has seen, for a switch back
+        unanswered = _has_unanswered_user(events)
         text = handoff_text(events, old, cli, left.get(cli, 0) if out.get("resumed") else 0,
-                            bool(out.get("resumed")))
+                            bool(out.get("resumed")), unanswered=unanswered)
         self.meta["tab"] = {k: v for k, v in dict(self.meta["tab"], cli=cli).items()
                             if k not in ("model", "effort", "account")}
         self.meta["left"] = left
@@ -1875,10 +1915,29 @@ class Chat(_Log):
         self.emit({"t": "notice", "text": "%s → %s" % (AI_LABELS[old], AI_LABELS[cli]),
                    "switch": [old, cli]})
         self._waking = time.time()          # its lines wait until it is up
-        if text:
+        if text and unanswered:
+            self._pending_handoff = None
             with self.cond:
                 self.held.append(("held-%x" % int(time.time() * 1000), text))
+        else:
+            self._pending_handoff = text
         self.push()
+        return 200, {"ok": True}
+
+    def wake(self):
+        """Start this chat's exited or asleep AI tab again, resuming its session."""
+        if not self.mirrored or not self.mgr.tab_ops:
+            return 400, {"error": "only the chat of an AI tab can be woken"}
+        info = self.mgr.tab_hook(self.meta["tab"]["id"]) if self.mgr.tab_hook else {}
+        if info.get("error"):
+            return 404, {"error": info["error"]}
+        if info.get("status") not in ("exited", "unknown") and not info.get("asleep"):
+            return 200, {"ok": True}
+        code, out = self.mgr.tab_ops("wake", self.meta["tab"]["id"])
+        if code != 200:
+            return code, out
+        self._waking = time.time()
+        self.mirror_poll()
         return 200, {"ok": True}
 
     def mirror_poll(self):
@@ -2154,6 +2213,10 @@ class Chat(_Log):
         for ev in events:
             if ev.get("reply"):
                 ev["reply"]["seq"] = self._seq_of(ev["reply"]["snip"])
+            if ev.get("t") == "user" and not ev.get("replay"):
+                if not (ev.get("text") or "").lstrip().startswith("[from @"):
+                    self.mgr._tab_hops.pop(self.id, None)
+                    self._pending_handoff = None
             self.emit(ev)
 
     def _seq_of(self, snip):
@@ -2172,6 +2235,8 @@ class Chat(_Log):
             return 404, {"error": "no tabs here"}
         if any(p.get("tab") for p in self.pending.values()):
             return 409, {"error": "That tab asks a question: tap an answer on the card above."}
+        if not text.lstrip().startswith("[from @"):
+            self.mgr._tab_hops.pop(self.id, None)
         info = self.mgr.tab_hook(self.meta["tab"]["id"]) if not self._waking and self.mgr.tab_ops else {}
         if info.get("asleep") or (info.get("status") == "exited"
                                   and self.id == _plan_conf().get("manager")):
@@ -2184,6 +2249,14 @@ class Chat(_Log):
             self._waking = time.time()
         elif info.get("waking"):
             self._waking = time.time()      # woken in tabit a moment ago: not up yet
+        used_ho = None
+        if self._pending_handoff and not text.lstrip().startswith("[from @"):
+            room = max(0, MAX_SEND - len(HANDOFF_SEP) - len(text))
+            if room > 200:
+                used_ho = self._pending_handoff
+                self._pending_handoff = None
+                ho_part = _middle_cut(used_ho, room) if len(used_ho) > room else used_ho
+                text = f"{ho_part}{HANDOFF_SEP}{text}"
         if self.held or self._waking or self._screen_open():
             # typed now, it would close that screen and go in at once: it
             # waits here (behind any that wait already), and goes in when
@@ -2192,7 +2265,10 @@ class Chat(_Log):
                 self.held.append(("held-%x" % int(time.time() * 1000 + len(self.held)), text))
             self.push()
             return 200, {"ok": True, "held": True}
-        return self.mgr.tab_hook(self.meta["tab"]["id"], text, queue=True)
+        code, out = self.mgr.tab_hook(self.meta["tab"]["id"], text, queue=True)
+        if code != 200 and used_ho is not None:
+            self._pending_handoff = used_ho
+        return code, out
 
     def _screen_open(self):
         """The tab's Claude shows one of its own screens (/usage, /status)."""
@@ -2421,7 +2497,9 @@ class Chat(_Log):
 
 # --- a group: several chats in one room -------------------------------------
 
-MAX_HOPS = 8                 # chat-to-chat messages after one message from the user
+MAX_HOPS = 4                 # chat-to-chat messages after one message from the user
+TAB_MAX_HOPS = 6             # direct @tab-to-@tab messages without user input
+TAB_HOPS_DECAY = 600         # seconds before a tab's relay hop counter resets
 
 BRIEF = ('You are in a group chat called "{title}" with these members: {names}. '
          'You are "{me}". Messages arrive as "[name]: text"; "user" is the person. '
@@ -2450,14 +2528,40 @@ def mentions(text):
     return named
 
 
+def mention_body(text, name):
+    """Sub-sections of `text` addressed to `name` via @name: headers (plus any
+    shared preamble before the first header), or the full text if unmatched."""
+    want, code, pre, out, seen, active = name.lower(), False, [], [], False, False
+    pat = re.compile(r"\s*((?:@[\w-]+%s(?:[\s,，、]+(?=@))?)+)\s*[:：]" % NAME_END)
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("```"):
+            code = not code
+        elif not code:
+            m = pat.match(line)
+            if m:
+                seen = True
+                targets = [x.lower() for x in re.findall(r"@([\w-]+)", m.group(1))]
+                active = want in targets
+        if not seen:
+            pre.append(line)
+        elif active:
+            out.append(line)
+    if not out:
+        return text
+    intro = _middle_cut("\n".join(pre).strip(), 600)
+    body = "\n".join(out).strip()
+    return f"{intro}\n{body}" if intro else body
+
+
 ROSTER = ("You are the AI tab @{me} in tabit, on this computer. Other AI tabs you can "
           "talk to: {others}. To send one a message, start a line of your reply with "
-          "@name and a colon (\"@name: ...\"): tabit types your whole reply into that "
+          "@name and a colon (\"@name: ...\"): tabit types your reply into that "
           "tab, marked [from @{me}]. To only mention a tab, write its name without @. "
           "A message that starts with [from @name] came from that tab (another AI, not "
           "the user); answer it the same way, with a line that starts with @name and a "
-          "colon. Only do this when you need another tab. A reply with no such line "
-          "stays in this tab.")
+          "colon. Only do this when you need another tab to act; do not reply with "
+          "@name: just to acknowledge or say thanks. A reply with no such line stays "
+          "in this tab.")
 
 
 def slug(text):
@@ -2660,7 +2764,8 @@ class Group(_Log):
                 if c is not skip and self.alias(c).lower() in named]
 
     def _pass_on(self, chat, name, text):
-        for target in self._mentions(text, skip=chat):
+        targets = self._mentions(text, skip=chat)
+        for target in targets:
             self.hops += 1
             if self.hops > MAX_HOPS:
                 if not self.paused:
@@ -2669,7 +2774,8 @@ class Group(_Log):
                                "messages among themselves. Say something to go on." % MAX_HOPS})
                 return
             self.emit({"t": "relay", "from": name, "to": self.alias(target)})
-            self._deliver(target, name, text)
+            body = mention_body(text, self.alias(target)) if len(targets) > 1 else text
+            self._deliver(target, name, body)
 
     def _deliver(self, chat, sender, text):
         if chat.id not in self.meta["briefed"]:
@@ -3241,6 +3347,7 @@ class ChatManager:
         self._missed = {}            # chat id -> looks without its tab
         self._move_failed = {}       # chat id -> tries to move it into a tab that failed
         self._tab_keys = {}          # tab id -> its hook key, where its usage file is
+        self._tab_hops = {}          # chat id -> direct tab-to-tab relay depth without user input
         self._usage = {}             # "cli/account" -> {"windows", "ts"}, kept in usage.json
         self.nearby = Nearby()       # off until the page turns it on
         try:
@@ -3454,7 +3561,7 @@ class ChatManager:
         """A tab's reply with a line that starts with @name: is typed into that
         tab, marked [from @me]. Its past (a first look) is not news. Two tabs
         in one group leave it to the group while it answers the group."""
-        if not ev or ev.get("t") != "text" or ev.get("replay") or not chat.mirrored:
+        if not ev or ev.get("t") != "text" or ev.get("replay") or ev.get("note") or not chat.mirrored:
             return
         called = mentions(ev.get("text"))
         if not called:
@@ -3477,7 +3584,17 @@ class ChatManager:
                 chat.emit({"t": "error", "text": "could not reach @%s: it is not a tab, so "
                            "only its group reaches it" % name})
                 continue
-            code, out = target.mirror_send(_cut("[from @%s]: %s" % (me, ev["text"]), TAB_TEXT - 16))
+            prev, ts = self._tab_hops.get(chat.id, (0, 0.0))
+            if time.time() - ts > TAB_HOPS_DECAY:
+                prev = 0
+            hops = prev + 1
+            if hops > TAB_MAX_HOPS:
+                chat.emit({"t": "notice", "text": "Paused: tabs passed %d messages "
+                           "among themselves. Say something to go on." % TAB_MAX_HOPS})
+                break
+            body = mention_body(ev["text"], name) if len(called) > 1 else ev["text"]
+            self._tab_hops[target.id] = (hops, time.time())
+            code, out = target.mirror_send(_cut("[from @%s]: %s" % (me, body), TAB_TEXT - 16))
             if code == 200:
                 chat.emit({"t": "relay", "from": me, "to": name})
             else:
@@ -3625,6 +3742,8 @@ class ChatManager:
         name_of = {c.meta["tab"]["id"]: n for n, c in names.items()}
         want = {}
         for tab in tabs:
+            if (tab.get("cli") or "claude") != "claude":
+                continue
             key, me = tab.get("key"), name_of.get(tab["id"])
             if not key or not me or not re.fullmatch(r"[\w.-]{1,80}", key):
                 continue
@@ -3638,10 +3757,11 @@ class ChatManager:
         except OSError:
             on_disk = set()
         for key in (set(self._rosters) | on_disk) - set(want):
-            try:
-                os.remove(os.path.join(self.roster_dir, key + ".roster"))
-            except OSError:
-                pass
+            for suf in (".roster", ".roster.sent"):
+                try:
+                    os.remove(os.path.join(self.roster_dir, key + suf))
+                except OSError:
+                    pass
             self._rosters.pop(key, None)
         for key, text in want.items():
             if self._rosters.get(key) == text:
@@ -4430,15 +4550,19 @@ def planner_news(op, who, body, was, now):
 
 
 def _plan_tell(mgr, out, op, body, old, new):
-    """Tell the manager chat about any change from the page, and the tabs an
-    item is assigned to about a comment on it. out gets "told" (the chats
-    told) and, when one did not go, "error"."""
+    """Tell the manager chat and assigned tabs when someone comments on a
+    planner item from the page; structural UI edits (add/toggle/edit/delete)
+    already update planner.md directly without waking any AI."""
+    if op != "comment":
+        return
     def item(text, i):
         return next((x for x in planner_parse(text) if x["i"] == i), None) if isinstance(i, int) else None
     was, now = item(old, body.get("i")), item(new, body.get("i"))
     news = planner_news(op, body.get("who") or "Me", body, was, now)
     if not news:
         return
+    card = (now or was or {}).get("block") or ""
+    snippet = ("\n\n" + card[:2000]) if card else ""
     to = []                                  # (chat, words)
     m = out.get("manager")
     bad = []
@@ -4450,15 +4574,17 @@ def _plan_tell(mgr, out, op, body, old, new):
         else:
             bad.append("the Planner chat could not start again: %s" % (made.get("error") or code))
     if m and not m["gone"]:
-        to.append((m["id"], "[Planner] %s\n(The planner is %s . Update it there if this asks for "
-                   "something; no need to answer otherwise.)" % (news, PLANNER_FILE)))
-    if op == "comment" and was:
+        to.append((m["id"], "[Planner] %s%s\n(Saved in %s. No need to read the full planner file "
+                   "unless you need other items; no need to answer unless this asks for action.)"
+                   % (news, snippet, PLANNER_FILE)))
+    if was:
         tabs = mgr.tab_names()
         for name in was["assigned"]:
             chat = tabs.get(name)
             if chat is not None and chat.id not in [c for c, _ in to]:
-                to.append((chat.id, "[Planner] %s\n(This item is assigned to you. The planner is %s ; "
-                           "the item and its comments are there.)" % (news, PLANNER_FILE)))
+                to.append((chat.id, "[Planner] %s%s\n(This item is assigned to you in %s. "
+                           "No need to read the full planner file unless you need other items.)"
+                           % (news, snippet, PLANNER_FILE)))
     out["told"] = []
     for cid, words in to:
         sent = api(mgr, "POST", [cid, "send"], {"text": words})
@@ -4538,6 +4664,8 @@ def api(mgr, method, parts, body):
         return 200, {"ok": chat.interrupt()}
     if op == "switch":
         return chat.switch_ai(_text(body, "cli"))
+    if op == "wake":
+        return chat.wake()
     if op == "unqueue":
         return chat.unqueue(_text(body, "key"))
     if op == "answer":
