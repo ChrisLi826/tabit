@@ -35,6 +35,18 @@ linked("see /home/chris/報告.md for it", "/home/chris/報告.md");
 linked("寫好了：/home/chris/報告.md。", "/home/chris/報告.md");
 linked("`/home/chris/tabit/chat.html`", "/home/chris/tabit/chat.html");
 linked("at /tmp/x.log.", "/tmp/x.log");
+linked("[IMG_3811.jpeg](file:///home/chris/.local/share/tabit/uploads/2026-12-09/IMG_3811.jpeg)",
+       "/home/chris/.local/share/tabit/uploads/2026-12-09/IMG_3811.jpeg");
+linked("**1. Cosmic — [IMG_3811.jpeg](file:///home/chris/.local/share/tabit/uploads/2026-12-09/IMG_3811.jpeg)**",
+       "/home/chris/.local/share/tabit/uploads/2026-12-09/IMG_3811.jpeg");
+linked("[chat.html](file:///home/chris/tabit/chat.html#L737-L752)", "/home/chris/tabit/chat.html");
+linked("[my doc](file:///home/chris/my%20doc.md)", "/home/chris/my doc.md");
+linked("[100%](file:///home/chris/100%.png)", "/home/chris/100%.png");
+linked("[報告](file:///home/chris/報告.md)", "/home/chris/報告.md");
+const rendered = inline("[IMG_3811.jpeg](file:///home/chris/.local/share/tabit/uploads/2026-12-09/IMG_3811.jpeg)");
+if (!rendered.includes(">IMG_3811.jpeg</a>") || rendered.includes("file://")) {
+  console.error("bad markdown file link render:", rendered); process.exit(1);
+}
 plain("`npm run build`");
 plain("`/usr/bin/a b`");
 console.log("ok");

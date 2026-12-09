@@ -441,7 +441,7 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.4.2.4"
+APP_VERSION = "v2.4.2.5"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
 APP_CODENAME = "Railway Bento + Bubble Tea"
@@ -666,7 +666,8 @@ AI_NEW_ID_ARGS = {"claude": "--session-id {id}", "grok": "--session-id {id}"}
 # file only appears with the first message.
 _UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 AI_SESSION_FILES = {
-    "codex": re.compile(r"/\.codex/sessions/.*-(%s)\.jsonl$" % _UUID_RE),
+    "codex": re.compile(
+        r"/\.codex/(?:sessions/.*-|thread-writer-locks/)(%s)\.(?:jsonl|lock)$" % _UUID_RE),
     "agy": re.compile(
         r"/antigravity-cli/conversations/(%s)\.db$" % _UUID_RE),
 }
@@ -6934,15 +6935,16 @@ if (data !== null) {{
         if getattr(self, "_ai_hunting", False):
             return True
         jobs = self._ai_hunt_jobs()
-        # Codex 0.166 holds every session file open in one shared daemon,
-        # so the tab's own processes do not tell which is its. Its notify
-        # names the session after each turn: the newest one with a file.
+        # Codex's notify names the session after each turn. Only fall back to
+        # /proc scanning when notify has no session yet (e.g. legacy_notify hit
+        # E2BIG on a large turn); _ai_session_id_from_links refuses multiple ids
+        # so an older shared daemon is never misattributed.
         named = {}
         for j in [j for j in jobs if os.path.basename(j[1].rstrip("/")) == "codex"]:
-            jobs.remove(j)
             tx = self._codex_rollout(self._codex_notified(j[0]))
             sid = (re.findall(_UUID_RE, os.path.basename(tx)) or [None])[-1]
             if sid:
+                jobs.remove(j)
                 named[j[0]] = sid
         if named:
             self._ai_hunt_apply(named, {r: r.argv for r in named})
@@ -14240,6 +14242,10 @@ if (data !== null) {{
                 if cli == "agy":         # found off the GTK thread, below
                     info["_agy"] = (list(row.argv or []), self._ai_tmux_unwrap(row.argv or [])[1],
                                     getattr(row, "pid", None))
+                if cli == "codex" and not info["transcript"]:
+                    # notify fails with E2BIG on large turns: fall back to /proc off the GTK thread
+                    info["_codex"] = (self._ai_tmux_unwrap(row.argv or [])[1],
+                                      getattr(row, "pid", None))
                 if status == "background":
                     info["bg"] = self._agent_hook_bg(row)    # which work still runs
                 if getattr(row, "_asleep", False):
@@ -14267,9 +14273,25 @@ if (data !== null) {{
             return 500, res                 # the exception text
         if isinstance(res, dict) and "_agy" in res:
             res["transcript"] = self._agy_tab_transcript(tab_id, *res.pop("_agy"))
+        if isinstance(res, dict) and "_codex" in res:
+            res["transcript"] = self._codex_tab_transcript(tab_id, *res.pop("_codex"))
         return res
 
     _agy_looked = {}         # tab id: (when, the transcript found then)
+    _codex_looked = {}       # tab id: (when, the rollout found via /proc)
+
+    @classmethod
+    def _codex_tab_transcript(cls, tab_id, session, pid):
+        """Fallback rollout lookup when codex's notify hook did not run
+        (for example, E2BIG on a large turn). Reads /proc at most once per
+        AGY_LOOK_SEC, off the GTK thread, and only adopts a unique open file."""
+        when, path = cls._codex_looked.get(tab_id, (0, ""))
+        if time.time() - when < AGY_LOOK_SEC:
+            return path
+        sid = cls._ai_hunt_scan([(tab_id, "codex", session, pid)]).get(tab_id)
+        path = cls._codex_rollout([sid]) if sid else ""
+        cls._codex_looked[tab_id] = (time.time(), path)
+        return path
 
     @classmethod
     def _agy_tab_transcript(cls, tab_id, argv, session, pid):
@@ -17190,15 +17212,23 @@ if (data !== null) {{
 
     @staticmethod
     def _ai_session_id_from_links(cli, links):
-        """The session id in the files an agent holds open, or None."""
-        rx = AI_SESSION_FILES.get(os.path.basename((cli or "").rstrip("/")))
+        """The session id in the files an agent holds open, or None.
+        For codex, require a single unique id so a shared daemon holding
+        several sessions open is never misattributed to one tab."""
+        name = os.path.basename((cli or "").rstrip("/"))
+        rx = AI_SESSION_FILES.get(name)
         if rx is None:
             return None
+        ids = []
         for link in links:
             m = rx.search(link or "")
-            if m:
-                return m.group(1)
-        return None
+            if m and m.group(1) not in ids:
+                ids.append(m.group(1))
+        if not ids:
+            return None
+        if name == "codex" and len(ids) > 1:
+            return None
+        return ids[0]
 
     _ai_new_id_cache = {}
 

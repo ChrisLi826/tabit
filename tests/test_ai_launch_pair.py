@@ -401,6 +401,37 @@ class TestHuntMainLoop(unittest.TestCase):
         self.assertIn("resume " + SID, Tabit._ai_tmux_unwrap(r.argv)[0][2])
         self.assertFalse(getattr(w, "_ai_hunting", False))     # no scan thread for it
 
+    def test_codex_links_accept_lock_and_reject_shared_daemon_multi_ids(self):
+        other = "11111111-2222-3333-4444-555555555555"
+        self.assertEqual(
+            Tabit._ai_session_id_from_links("codex", [
+                f"/x/.codex/sessions/2026/12/02/rollout-2026-12-02T16-14-42-{SID}.jsonl",
+                f"/x/.codex/thread-writer-locks/{SID}.lock",
+            ]),
+            SID,
+        )
+        self.assertIsNone(
+            Tabit._ai_session_id_from_links("codex", [
+                f"/x/.codex/sessions/2026/12/02/rollout-2026-12-02T16-14-42-{SID}.jsonl",
+                f"/x/.codex/sessions/2026/12/02/rollout-2026-12-02T16-14-43-{other}.jsonl",
+            ]),
+        )
+
+    def test_codex_hunt_falls_back_to_proc_scan_when_notify_missing(self):
+        r = self._codex(True, True)
+        w = _Win([r])
+        w._codex_notified = lambda row: []
+        w._codex_rollout = lambda ids: ""
+        scan = mock.Mock(return_value={r: SID})
+        w._ai_hunt_scan = scan
+        w._ai_hunt_session_ids = Tabit._ai_hunt_session_ids.__get__(w)
+        with mock.patch.object(tabit.GLib, "idle_add", lambda fn: fn()), \
+                mock.patch.object(tabit.threading, "Thread",
+                                  lambda target, daemon=True: mock.Mock(start=target)):
+            self.assertTrue(w._ai_hunt_session_ids())
+        scan.assert_called_once()
+        self.assertIn("resume " + SID, Tabit._ai_tmux_unwrap(r.argv)[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()
