@@ -264,12 +264,38 @@ REPLY_LINE = re.compile(r'\[In reply to ([^:\n]{1,80}): "(.*?)"\]\n')     # what
 NOT_TYPED = ("<command-", "<local-command", "<system-reminder", "<task-notification")
 
 
+def _task_stopped_notice(text):
+    """Return a notice event when a Claude <task-notification> records a
+    background task stopped by the user, else []."""
+    if not isinstance(text, str) or "<task-notification>" not in text:
+        return []
+    m_status = re.search(r"<status>\s*([^<\s]+)\s*</status>", text)
+    if not m_status or m_status.group(1).lower() != "killed":
+        return []
+    m_sum = re.search(r"<summary>(.*?)</summary>", text, re.S)
+    summary = " ".join((m_sum.group(1) if m_sum else "").split())
+    m_quoted = re.match(r'^Task\s+"(.*?)"\s+was\s+stopped\s+by\s+the\s+user\.?$', summary, re.I)
+    if m_quoted and m_quoted.group(1).strip():
+        label = m_quoted.group(1).strip()
+    elif summary:
+        label = summary
+    else:
+        m_id = re.search(r"<task-id>\s*([^<\s]+)\s*</task-id>", text)
+        label = m_id.group(1) if m_id else ""
+    msg = f"User stopped background task: {label}" if label else "User stopped background task"
+    return [{"t": "notice", "text": msg}]
+
+
 def _transcript_events(raw):
     """Chat events for one line of a Claude tab's transcript file. Claude's own
     lines go through translate(); a typed prompt becomes a "user" event. Notes
     Claude Code adds by itself (meta lines, summaries, commands) are dropped."""
     if (not isinstance(raw, dict) or raw.get("isSidechain") or raw.get("isMeta")
             or raw.get("isCompactSummary")):
+        return []
+    if raw.get("type") == "queue-operation":
+        if raw.get("operation") == "enqueue":
+            return _task_stopped_notice(_queue_text(raw.get("content")))
         return []
     if raw.get("type") == "attachment":     # a message typed while Claude worked
         a = raw.get("attachment") or {}
@@ -1940,6 +1966,27 @@ class Chat(_Log):
         self.mirror_poll()
         return 200, {"ok": True}
 
+    def bg_tasks(self):
+        """Live background tasks and listening servers for this chat's AI tab."""
+        if not self.mirrored or not self.mgr.tab_ops:
+            return 200, {"tasks": []}
+        return self.mgr.tab_ops("bg_list", self.meta["tab"]["id"])
+
+    def stop_bg_task(self, task_id):
+        """Stop one background shell task belonging to this chat's AI tab."""
+        if not self.mirrored or not self.mgr.tab_ops:
+            return 400, {"error": "only an AI tab has background tasks"}
+        if not task_id:
+            return 400, {"error": "task_id is required"}
+        code, out = self.mgr.tab_ops("bg_stop", self.meta["tab"]["id"], {"task_id": task_id})
+        if code == 200:
+            if isinstance(out, dict) and out.get("method") != "ui":
+                label = str(out.get("task") or task_id or "").strip()
+                msg = f"User stopped background task: {label}" if label else "User stopped background task"
+                self.emit({"t": "notice", "text": msg})
+            self.mirror_poll()
+        return code, out
+
     def mirror_poll(self):
         """One look at the tab: its state, and what its transcript gained."""
         info = self.mgr.tab_hook(self.meta["tab"]["id"]) if self.mgr.tab_hook else {"error": "x"}
@@ -2187,6 +2234,7 @@ class Chat(_Log):
             except ValueError:
                 continue
             if queue_step(queue, raw):
+                events += transcript_events(raw, self.meta["tab"].get("cli") or "claude")
                 continue
             events += transcript_events(raw, self.meta["tab"].get("cli") or "claude")
             model = raw_model(raw) or model      # the model that answered last
@@ -4634,6 +4682,8 @@ def api(mgr, method, parts, body):
         return 200, chat.view()
     if method == "GET" and op == "library":
         return 200, chat.library()
+    if method == "GET" and op == "bg":
+        return chat.bg_tasks()
     if method == "GET" and op == "commands":
         return 200, chat.commands()
     if op == "tabs":
@@ -4666,6 +4716,8 @@ def api(mgr, method, parts, body):
         return chat.switch_ai(_text(body, "cli"))
     if op == "wake":
         return chat.wake()
+    if op == "bg-stop":
+        return chat.stop_bg_task(_text(body, "task_id"))
     if op == "unqueue":
         return chat.unqueue(_text(body, "key"))
     if op == "answer":

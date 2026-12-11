@@ -314,6 +314,7 @@
   .note { align-self: center; font-size: calc(12.5px * var(--fs, 1)); color: var(--dim); text-align: center; max-width: 90%; }
   .note.err { color: var(--red); }
   .note .bgt { font-family: ui-monospace, monospace; font-size: .92em; overflow-wrap: anywhere; }
+  .bgstop { margin-left: 6px; padding: 1px 8px; font-size: calc(11.5px * var(--fs, 1)); border-radius: 99px; border: 1px solid var(--red); background: #f7768e1a; color: var(--red); }
   .dots span { display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--dim); animation: bl 1.2s infinite; }
   .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
   @keyframes bl { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
@@ -465,6 +466,11 @@
   .file { display: flex; gap: 10px; align-items: center; background: var(--panel); border-radius: 14px; padding: 9px 12px; margin-bottom: 6px; color: var(--fg); text-decoration: none; }
   .file > div { min-width: 0; } .file b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .file .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bgrow { display: flex; gap: 10px; align-items: center; background: var(--panel); border-radius: 14px; padding: 9px 12px; margin-bottom: 6px; }
+  .bgrow > div { flex: 1; min-width: 0; } .bgrow b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bgrow .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
+  .badge.srv { background: #7dcfff1f; color: var(--cyan); }
+  .bgrow button { flex: none; padding: 4px 12px; font-size: calc(12.5px * var(--fs, 1)); border-color: var(--red); color: var(--red); background: #f7768e1a; }
   .prow { display: flex; align-items: center; gap: 8px; background: var(--panel); border-radius: 14px; padding: 11px 13px; margin-bottom: 6px; cursor: pointer; }
   .hint { color: var(--dim); font-size: calc(12.5px * var(--fs, 1)); margin-top: 4px; }
   .hint.warn { color: var(--red); }
@@ -1526,7 +1532,10 @@ function paintLive(me) {
   // what Claude said still runs, one line each: "shell: … (id)"
   if (!html && me.state === "background")
     html = '<div class="note">↻ Background work still running' +
-      (me.bg || []).map((x) => `<br><span class="bgt">${esc(x)}</span>`).join("") + '</div>';
+      (me.bg || []).map((x) => {
+        const m = /^shell(?:: .+)? \(([A-Za-z0-9_-]+)\)$/.exec(x);
+        return `<br><span class="bgt">${esc(x)}</span>${m ? `<button type="button" class="bgstop" data-tid="${esc(m[1])}">Stop</button>` : ""}`;
+      }).join("") + '</div>';
   // what the tab's Claude holds while it works: it reads it after its current step
   for (const q of me.queued || []) {
     const hoAt = (q.text || "").startsWith(HANDOFF_HEAD) ? q.text.indexOf(HANDOFF_SEP) : -1;
@@ -1724,6 +1733,16 @@ $("msgs").addEventListener("click", async (e) => {
       if (i >= 0) cur.queued.splice(i, 1);    // a repaint before the next look keeps it gone
       unq.closest(".b").remove();
     } catch (err) { status(err.message, true); unq.disabled = false; unq.textContent = "Take back"; }
+    return;
+  }
+  const bgstop = e.target.closest(".bgstop");
+  if (bgstop) {
+    bgstop.disabled = true; bgstop.textContent = "Stopping…";
+    try {
+      await api(`api/chats/${cur.id}/bg-stop`, { task_id: bgstop.dataset.tid });
+      status("");
+      bgstop.textContent = "Stopped";
+    } catch (err) { status(err.message, true); bgstop.disabled = false; bgstop.textContent = "Stop"; }
     return;
   }
   const rp = e.target.closest(".rp");
@@ -2446,14 +2465,36 @@ async function profile() {
       <div id="p-lib" class="hint">Loading…</div>
       <div class="acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>`);
     try {
-      const lib = await (await fetch(`api/chats/${cur.id}/library`)).json();
+      const [lib, bg] = await Promise.all([
+        fetch(`api/chats/${cur.id}/library`).then((r) => r.json()),
+        m.tab ? fetch(`api/chats/${cur.id}/bg`).then((r) => r.ok ? r.json() : { tasks: [] }).catch(() => ({ tasks: [] }))
+          : Promise.resolve({ tasks: [] }),
+      ]);
+      const tasks = bg.tasks || [];
+      const bgHtml = tasks.length ? `<div class="lib"><h3>Background tasks</h3><div class="hint">${tasks.length} running</div>` +
+        tasks.map((t) => `<div class="bgrow"><div><span class="badge${t.server ? " srv" : ""}">${esc(t.server ? "server " + (t.ports || []).map((p) => ":" + p).join(",") : t.type)}</span>` +
+          `<b>${esc(t.description || t.command || t.label)}</b>` +
+          `${t.command && t.description ? `<div class="hint">${esc(t.command)}</div>` : ""}</div>` +
+          `${t.stoppable ? `<button type="button" data-tid="${esc(t.id)}">Stop</button>` : ""}</div>`).join("") +
+        `</div>` : "";
       const groups = {};
       for (const f of lib.files || []) (groups[ago(f.ts)] ||= []).push(f);
       const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${k}</div>` +
         groups[k].map((f) => `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1"><span>${f.action === "Write" ? "📝" : "✏️"}</span><div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`).join("")).join("");
       const el = $("p-lib");
-      if (el) el.outerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>
-        <div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
+      if (el) {
+        el.outerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>` +
+          bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
+        $("sheetin").querySelectorAll(".bgrow button[data-tid]").forEach((b) => {
+          b.onclick = async () => {
+            b.disabled = true; b.textContent = "Stopping…";
+            try {
+              await api(`api/chats/${cur.id}/bg-stop`, { task_id: b.dataset.tid });
+              b.closest(".bgrow").remove();
+            } catch (err) { status(err.message, true); b.disabled = false; b.textContent = "Stop"; }
+          };
+        });
+      }
     } catch (_e) { const el = $("p-lib"); if (el) el.textContent = "Could not load the library."; }
   }
   $("p-close").onclick = closeSheet;

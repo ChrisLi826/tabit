@@ -3469,6 +3469,72 @@ class HeldLineTest(Base):
         self.chat.mirror_poll()
         self.assertEqual(self.chat.view()["bg"], [])
 
+    def test_bg_list_and_stop_routes(self):
+        plain = self.mgr.get(self.mgr.create({})[1]["chat"]["id"])
+        self.assertEqual(tc.api(self.mgr, "GET", [plain.id, "bg"], {}), (200, {"tasks": []}))
+        self.assertEqual(tc.api(self.mgr, "POST", [plain.id, "bg-stop"], {"task_id": "b1"})[0], 400)
+        self.assertEqual(tc.api(self.mgr, "POST", [self.chat.id, "bg-stop"], {})[0], 400)
+        ops = []
+        sample = [{"id": "bmar1hlfa", "type": "shell", "description": "fwserve",
+                   "command": "python3 fwserve.py", "label": "shell: fwserve (bmar1hlfa)",
+                   "server": True, "ports": [18951], "stoppable": True}]
+        def tab_ops(op, target=None, body=None):
+            ops.append((op, target, body))
+            if op == "bg_list":
+                return 200, {"tasks": sample}
+            if op == "bg_stop":
+                return 200, {"ok": True, "method": "ui", "task": "fwserve"}
+            return 404, {"error": "unknown"}
+        self.mgr.tab_ops = tab_ops
+        self.assertEqual(tc.api(self.mgr, "GET", [self.chat.id, "bg"], {}), (200, {"tasks": sample}))
+        self.assertEqual(tc.api(self.mgr, "POST", [self.chat.id, "bg-stop"], {"task_id": "bmar1hlfa"}),
+                         (200, {"ok": True, "method": "ui", "task": "fwserve"}))
+        self.assertEqual(ops, [("bg_list", "t1", None), ("bg_stop", "t1", {"task_id": "bmar1hlfa"})])
+        # UI stop relies on Claude's <task-notification> so stop_bg_task adds no duplicate notice
+        notices = [e for e in self.chat.events if e.get("t") == "notice"]
+        self.assertEqual(notices, [])
+        # Fallback stop (method != "ui") emits a timeline notice directly
+        self.mgr.tab_ops = lambda op, target=None, body=None: (200, {"ok": True, "stopped": [123], "task": "sleep 120"})
+        self.assertEqual(tc.api(self.mgr, "POST", [self.chat.id, "bg-stop"], {"task_id": "b1"}),
+                         (200, {"ok": True, "stopped": [123], "task": "sleep 120"}))
+        notices = [e for e in self.chat.events if e.get("t") == "notice"]
+        self.assertEqual([e["text"] for e in notices], ["User stopped background task: sleep 120"])
+
+    def test_killed_task_notification_emits_single_notice_not_queued(self):
+        killed = (
+            "<task-notification>\n<task-id>b1</task-id>\n"
+            "<status>killed</status>\n"
+            '<summary>Task "Wait two minutes in the background" was stopped by the user</summary>\n'
+            "</task-notification>"
+        )
+        completed = (
+            "<task-notification>\n<task-id>b2</task-id>\n"
+            "<status>completed</status>\n"
+            "<summary>Done</summary>\n"
+            "</task-notification>"
+        )
+        failed = (
+            "<task-notification>\n<task-id>b3</task-id>\n"
+            "<status>failed</status>\n"
+            "<summary>Failed with exit code 1</summary>\n"
+            "</task-notification>"
+        )
+        with open(self.path, "a") as f:
+            for txt in (completed, failed, killed):
+                f.write(json.dumps({
+                    "type": "queue-operation",
+                    "operation": "enqueue",
+                    "timestamp": "2026-12-11T07:51:11.716Z",
+                    "sessionId": "s",
+                    "content": txt,
+                }) + "\n")
+        self.chat.mirror_poll()
+        self.assertEqual(self.chat.view()["queued"], [])
+        notices = [e for e in self.chat.events if e.get("t") == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["text"], "User stopped background task: Wait two minutes in the background")
+        self.assertIsInstance(notices[0].get("ts"), float)
+
     def test_a_dequeue_on_an_empty_queue_does_nothing(self):
         q = []
         self.assertTrue(tc.queue_step(q, {"type": "queue-operation", "operation": "dequeue"}))
