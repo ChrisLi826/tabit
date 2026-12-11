@@ -441,10 +441,10 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.4.2.5"
+APP_VERSION = "v2.4.3"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
-APP_CODENAME = "Railway Bento + Bubble Tea"
+APP_CODENAME = "Railway Bento + Winter Melon Tea"
 _VERSION_CODENAME_SEP = " · "
 
 
@@ -2213,15 +2213,59 @@ def _ensure_codex_notify():
         print(f"[tabit] cannot write {CODEX_NOTIFY_FILE}: {e}", file=sys.stderr)
 
 
-def _claude_live_outputs():
-    """The task output files of claude (/tmp/claude-<uid>/.../tasks/<id>.output)
-    that a process still holds open: a background shell keeps its own open
-    as stdout and stderr until it ends."""
+_BG_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_PROTECTED_BG_COMMS = frozenset(("claude", "tmux", "tabit"))
+
+
+def _tcp_listen_ports():
+    """Map socket inode string -> local TCP listening port from /proc/net/tcp{,6}."""
+    ports = {}
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue
+                    inode = parts[9]
+                    if not inode.isdigit() or inode == "0":
+                        continue
+                    _ip, _sep, phex = parts[1].rpartition(":")
+                    try:
+                        port = int(phex, 16)
+                    except ValueError:
+                        continue
+                    if port > 0:
+                        ports[inode] = port
+        except OSError:
+            pass
+    return ports
+
+
+def _proc_ppid(pid):
+    """Parent PID of `pid` from /proc/<pid>/stat, or None."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _claude_bg_scan():
+    """Single /proc/<pid>/fd scan returning (pids_by_out, ports_by_out).
+    pids_by_out maps live claude task .output paths -> set of holder PIDs.
+    ports_by_out maps .output paths -> sorted TCP LISTEN ports held by those
+    processes or their direct child processes (e.g. a background server)."""
     pre = f"/tmp/claude-{os.getuid()}/"
-    live = set()
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
+    listen = _tcp_listen_ports()
+    pids_by_out = {}
+    outs_by_pid = {}
+    sock_holders = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
             continue
+        pid = int(name)
         d = f"/proc/{pid}/fd"
         try:
             fds = os.listdir(d)
@@ -2233,8 +2277,272 @@ def _claude_live_outputs():
             except OSError:
                 continue
             if t.startswith(pre) and t.endswith(".output"):
-                live.add(t)
-    return live
+                pids_by_out.setdefault(t, set()).add(pid)
+                outs_by_pid.setdefault(pid, set()).add(t)
+            elif listen and t.startswith("socket:[") and t.endswith("]"):
+                inode = t[8:-1]
+                port = listen.get(inode)
+                if port:
+                    sock_holders.append((pid, port))
+    ports_by_out = {}
+    for spid, port in sock_holders:
+        cur, seen = spid, set()
+        for _ in range(5):
+            if cur in outs_by_pid:
+                for out_path in outs_by_pid[cur]:
+                    ports_by_out.setdefault(out_path, set()).add(port)
+            seen.add(cur)
+            nxt = _proc_ppid(cur)
+            if not nxt or nxt <= 1 or nxt in seen:
+                break
+            cur = nxt
+    return pids_by_out, {o: sorted(ps) for o, ps in ports_by_out.items() if ps}
+
+
+def _claude_live_outputs():
+    """The task output files of claude (/tmp/claude-<uid>/.../tasks/<id>.output)
+    that a process still holds open: a background shell keeps its own open
+    as stdout and stderr until it ends."""
+    return set(_claude_bg_scan()[0])
+
+
+def _claude_serving_outputs():
+    """{output_path: [port, ...]} for live claude shell tasks listening on TCP."""
+    return _claude_bg_scan()[1]
+
+
+def _claude_output_writer_pids(out_path):
+    """PIDs currently holding `out_path` open for writing, excluding tabit,
+    claude, and tmux so stopping a background task can only kill its workers."""
+    me = os.getpid()
+    pids = set()
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        d = f"/proc/{pid}/fd"
+        try:
+            fds = os.listdir(d)
+        except OSError:
+            continue
+        matched_fd = None
+        for fd in fds:
+            try:
+                if os.readlink(f"{d}/{fd}") != out_path:
+                    continue
+            except OSError:
+                continue
+            is_writer = fd in ("1", "2")
+            try:
+                with open(f"/proc/{pid}/fdinfo/{fd}") as info:
+                    for ln in info:
+                        if ln.startswith("flags:"):
+                            val = ln.split(":", 1)[1].strip()
+                            is_writer = (int(val, 8) & 3) != 0
+                            break
+            except (OSError, ValueError):
+                pass
+            if is_writer:
+                matched_fd = fd
+                break
+        if matched_fd is None:
+            continue
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                comm = f.read().strip().split(":", 1)[0]
+            if comm in _PROTECTED_BG_COMMS:
+                continue
+        except OSError:
+            pass
+        pids.add(pid)
+    return pids
+
+
+_ANSI_DIM_RE = re.compile(r"\x1b\[2m[^\x1b]*\x1b\[(?:0|22)m")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _claude_prompt_empty(ansi_lines):
+    """True when Claude's prompt box (❯) is focused and holds no user draft."""
+    clean = []
+    for ln in ansi_lines or ():
+        s = _ANSI_DIM_RE.sub("", ln)
+        s = _ANSI_CSI_RE.sub("", s).replace("\xa0", " ")
+        clean.append(s)
+    end = clean[-20:]
+    # Find the prompt box bordered by long horizontal rules (─{10,}).
+    sep_idx = [i for i, l in enumerate(end) if re.match(r"^\s*─{10,}", l)]
+    if len(sep_idx) < 2:
+        return False
+    box = end[sep_idx[-2] + 1:sep_idx[-1]]
+    if not box or not re.match(r"^\s*❯\s*$", box[0]):
+        return False
+    return all(not extra.strip() for extra in box[1:])
+
+
+def _claude_bg_panel_match(lines, needles):
+    """Parse Claude Code's captured screen to inspect the Background tasks
+    footer pill or opened panel against task `needles`."""
+    tail = [l.rstrip() for l in (lines or ())[-40:]]
+    clean = [" ".join(s.split()).lower()[:28] for s in (needles or ()) if s and s.strip()]
+    sep_idxs = [i for i, l in enumerate(tail) if re.match(r"^\s*─{10,}", l)]
+    footer = tail[sep_idxs[-1] + 1:] if sep_idxs else tail
+    footer_body = " ".join(" ".join(footer).split()).lower()
+    pill_selected = bool(re.search(r"·\s*\d+\s+\w+s?\s*·\s*(?:enter\b|ent(?:er?)?…)", footer_body))
+    non_empty = [i for i, l in enumerate(tail) if l.strip()]
+    panel_marker_re = re.compile(
+        r"(?:(?:^|\s|·)[a-zA-Z]\s+to\s+(?:stop|kill)\b|esc to close|enter/space to close|← to go back|background tasks)",
+        re.I,
+    )
+    min_idx = sep_idxs[-1] + 1 if sep_idxs else 0
+    marker_idx = next(
+        (i for i in reversed(non_empty[-6:]) if i >= min_idx and panel_marker_re.search(tail[i])),
+        None,
+    )
+    if marker_idx is None:
+        return {"open": False, "pill_selected": pill_selected, "kill_key": "",
+                "selected_matches": False, "has_match": False, "in_list": False}
+    hdr_idxs = [i for i in range(marker_idx + 1)
+                if re.match(r"^\s*(?:background tasks\b|status:\s)", tail[i], re.I)]
+    anchor = hdr_idxs[-1] if hdr_idxs else marker_idx
+    prev_seps = [i for i in sep_idxs if i < anchor]
+    panel_start = prev_seps[-1] + 1 if prev_seps else 0
+    panel = tail[panel_start:]
+    body = " ".join(" ".join(panel).split()).lower()
+    m_kill = re.search(r"(?:^|\s|·)([a-zA-Z])\s+to\s+(?:stop|kill)\b", body)
+    kill_key = m_kill.group(1) if m_kill else ""
+    in_panel = bool(
+        kill_key
+        or "esc to close" in body
+        or "enter/space to close" in body
+        or ("← to go back" in body)
+        or any("background tasks" in l.lower() for l in panel)
+    )
+    if not in_panel:
+        return {"open": False, "pill_selected": pill_selected, "kill_key": "",
+                "selected_matches": False, "has_match": False, "in_list": False}
+    is_detail = bool("← to go back" in body or re.search(r"(?:^|\s)status:\s+\S.*\bcommand:\s", body))
+    list_rows = [l for l in panel if re.match(r"^\s*(?:❯\s+)?\S", l)
+                 and not re.search(r"(?:esc to close|to stop|to kill|to go back)", l, re.I)]
+    sel = None if is_detail else next((l for l in panel if re.match(r"^\s*❯\s+\S", l)), None)
+    in_list = sel is not None
+    if in_list:
+        sel_norm = " ".join(sel.split()).lower()
+        row_norms = [" ".join(r.split()).lower() for r in list_rows]
+        selected_matches = bool(clean and any(n in sel_norm for n in clean))
+        has_match = bool(clean and any(any(n in rn for n in clean) for rn in row_norms))
+    else:
+        selected_matches = bool(clean and any(n in body for n in clean))
+        has_match = selected_matches
+    return {"open": True, "pill_selected": pill_selected, "kill_key": kill_key,
+            "selected_matches": selected_matches, "has_match": has_match, "in_list": in_list}
+
+
+def _stop_claude_bg_via_ui(tmux_sess, task, out_path):
+    """Attempt to stop a background shell through Claude Code's own UI panel
+    so Claude does not wake up on SIGTERM. True only when writer PIDs exited."""
+    if not tmux_sess or not out_path or not isinstance(task, dict):
+        return False
+    needles = [task.get("description"), task.get("command"), task.get("id")]
+    target = f"={tmux_sess}:"
+
+    def _cap(ansi=False):
+        cmd = ["tmux", "capture-pane"] + (["-e"] if ansi else []) + ["-t", target, "-p", "-S", "-40"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            return r.stdout.splitlines() if r.returncode == 0 else []
+        except (OSError, subprocess.SubprocessError):
+            return []
+
+    def _key(*keys):
+        for k in keys:
+            subprocess.run(["tmux", "send-keys", "-t", target, k],
+                           capture_output=True, timeout=2)
+
+    if not _claude_prompt_empty(_cap(ansi=True)):
+        return False
+    _key("Down")
+    time.sleep(0.35)
+    st = _claude_bg_panel_match(_cap(), needles)
+    if not st["open"] and st["pill_selected"]:
+        _key("Enter")
+        time.sleep(0.35)
+        st = _claude_bg_panel_match(_cap(), needles)
+    if not st["open"]:
+        if st["pill_selected"]:
+            _key("Escape")
+        return False
+    try:
+        for _ in range(12):
+            if st["selected_matches"] or not st["has_match"] or not st["in_list"]:
+                break
+            _key("Down")
+            time.sleep(0.15)
+            st = _claude_bg_panel_match(_cap(), needles)
+        if st["selected_matches"] and not st["kill_key"]:
+            _key("Enter")
+            time.sleep(0.35)
+            st = _claude_bg_panel_match(_cap(), needles)
+        if not st["selected_matches"] or not st["kill_key"]:
+            return False
+        _key(st["kill_key"])
+        for _ in range(15):
+            time.sleep(0.2)
+            if not _claude_output_writer_pids(out_path):
+                return True
+        after = _claude_bg_panel_match(_cap(), needles)
+        if not after["open"] or not after["has_match"]:
+            sess_id = os.path.basename(os.path.dirname(os.path.dirname(out_path)))
+            code, _ = _stop_bg_task(sess_id, task.get("id") or "", note_output=False)
+            return code == 200
+        return False
+    finally:
+        if _claude_bg_panel_match(_cap(), needles)["open"]:
+            _key("Escape")
+
+
+def _stop_bg_task(session, task_id, note_output=True):
+    """Stop a Claude background shell task by signaling processes writing its
+    .output file (SIGTERM, then SIGKILL after 1.5s if still holding it)."""
+    if not session or "/" in session or not _BG_TASK_ID_RE.match(task_id or ""):
+        return 400, {"error": "invalid task id"}
+    hit = glob.glob(f"/tmp/claude-{os.getuid()}/*/{session}/tasks/{task_id}.output")
+    if not hit:
+        return 404, {"error": "background task not found or already ended"}
+    out_path = hit[0]
+    pids = _claude_output_writer_pids(out_path)
+    if not pids:
+        return 200, {"ok": True, "stopped": [], "already_ended": True}
+    if note_output:
+        try:
+            with open(out_path, "a") as f:
+                f.write("\n[tabit] Stopped by user.\n")
+        except OSError:
+            pass
+    sent = set()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            sent.add(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if sent:
+        def _finish_kill():
+            time.sleep(1.5)
+            try:
+                survivors = sent & _claude_output_writer_pids(out_path)
+            except OSError:
+                survivors = set()
+            for pid in survivors:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+        threading.Thread(target=_finish_kill, daemon=True).start()
+    return 200, {"ok": True, "stopped": sorted(sent)}
 
 
 # Claude Code 2.1.330 names its artifact comment watch
@@ -2242,9 +2550,23 @@ def _claude_live_outputs():
 _CLAUDE_ARTIFACT_WATCH = "live updates for artifact "
 
 
-def _bg_tasks_alive(tasks, session):
+def _bg_task_output_files(tasks, session):
+    """{id(task): .output path} for running shell tasks whose output file exists."""
+    files = {}
+    if session and "/" not in session:
+        for t in tasks:
+            tid = str(t.get("id") or "")
+            if t.get("type") == "shell" and tid and "/" not in tid:
+                hit = glob.glob(f"/tmp/claude-{os.getuid()}/*/{session}/tasks/{tid}.output")
+                if hit:
+                    files[id(t)] = hit[0]
+    return files
+
+
+def _bg_tasks_alive(tasks, session, include_servers=False):
     """The running tasks claude listed at Stop, less the shells that
-    have ended. Claude Code can keep a task it lost as
+    have ended (and, unless `include_servers` is true, background servers
+    listening on a TCP port). Claude Code can keep a task it lost as
     running for good (seen on 2.1.329: a shell killed while the box ran
     out of memory); then the tab would say "background" forever. A task
     whose output file is gone, or another kind, is kept: a monitor writes
@@ -2256,35 +2578,59 @@ def _bg_tasks_alive(tasks, session):
     run = [t for t in tasks if isinstance(t, dict) and t.get("status") == "running"
            and not str(t.get("description") or "").startswith(_CLAUDE_ARTIFACT_WATCH)] \
         if isinstance(tasks, list) else []
-    files = {}
-    if session and "/" not in session:
-        for t in run:
-            tid = str(t.get("id") or "")
-            if t.get("type") == "shell" and tid and "/" not in tid:
-                hit = glob.glob(f"/tmp/claude-{os.getuid()}/*/{session}/tasks/{tid}.output")
-                if hit:
-                    files[id(t)] = hit[0]
+    files = _bg_task_output_files(run, session)
     if not files:
         return run
     live = _claude_live_outputs()
-    return [t for t in run if id(t) not in files or files[id(t)] in live]
+    alive = [t for t in run if id(t) not in files or files[id(t)] in live]
+    if not include_servers and any(id(t) in files for t in alive):
+        serving = _claude_serving_outputs()
+        alive = [t for t in alive if files.get(id(t)) not in serving]
+    return alive
+
+
+def _bg_task_line(t):
+    """One formatted summary line for a single background task dict."""
+    kind = str(t.get("type") or "task")
+    what = " ".join(str(t.get("description") or t.get("command") or "").split())
+    if len(what) > 80:
+        what = what[:79] + "…"
+    if what and t.get("agent_type"):
+        what = f"{what} [{t['agent_type']}]"
+    tid = t.get("id") or "?"
+    return f"{kind}: {what} ({tid})" if what else f"{kind} ({tid})"
 
 
 def _bg_task_lines(tasks):
     """One line per task claude's Stop hook says still runs, as
     "shell: <what> (<id>)"."""
+    return [_bg_task_line(t) for t in (tasks if isinstance(tasks, list) else [])
+            if isinstance(t, dict) and t.get("status") == "running"]
+
+
+def _bg_task_items(tasks, session):
+    """Structured list of live background tasks and servers for UI / API."""
+    alive = _bg_tasks_alive(tasks, session, include_servers=True)
+    files = _bg_task_output_files(alive, session)
+    serving = _claude_serving_outputs() if files else {}
     out = []
-    for t in tasks if isinstance(tasks, list) else []:
-        if not isinstance(t, dict) or t.get("status") != "running":
-            continue
+    for t in alive:
+        tid = str(t.get("id") or "")
         kind = str(t.get("type") or "task")
-        what = " ".join(str(t.get("description") or t.get("command") or "").split())
-        if len(what) > 80:
-            what = what[:79] + "…"
-        if what and t.get("agent_type"):
-            what = f"{what} [{t['agent_type']}]"
-        tid = t.get("id") or "?"
-        out.append(f"{kind}: {what} ({tid})" if what else f"{kind} ({tid})")
+        desc = " ".join(str(t.get("description") or "").split())
+        cmd = " ".join(str(t.get("command") or "").split())
+        out_path = files.get(id(t))
+        ports = list(serving.get(out_path) or []) if out_path else []
+        out.append({
+            "id": tid,
+            "type": kind,
+            "description": desc,
+            "command": cmd,
+            "label": _bg_task_line(t),
+            "server": bool(ports),
+            "ports": ports,
+            "stoppable": kind == "shell" and bool(out_path),
+        })
     return out
 
 
@@ -7692,19 +8038,58 @@ if (data !== null) {{
     _AGENT_INTERRUPTED = b'"text":"[Request interrupted by user'
 
     @classmethod
-    def _agent_hook_bg_tasks(cls, row):
-        """The tasks claude said still run after its turn, from the
-        <key>.bg its Stop hook keeps, less those that have ended; None
-        when there is no such file (a claude started before that hook)."""
-        key = cls._agent_hook_key(row)
+    def _agent_hook_bg_meta(cls, key):
+        """Parsed <key>.bg dict, or None when absent/invalid."""
         if not key:
             return None
         try:
             with open(os.path.join(AGENT_HOOK_DIR, key + ".bg")) as f:
                 p = json.load(f)
-            return _bg_tasks_alive(p.get("background_tasks"), p.get("session_id"))
-        except (OSError, ValueError, AttributeError):
+            return p if isinstance(p, dict) else None
+        except (OSError, ValueError):
             return None
+
+    @classmethod
+    def _agent_hook_bg_tasks(cls, row):
+        """The tasks claude said still run after its turn, from the
+        <key>.bg its Stop hook keeps, less those that have ended; None
+        when there is no such file (a claude started before that hook)."""
+        p = cls._agent_hook_bg_meta(cls._agent_hook_key(row))
+        if p is None:
+            return None
+        return _bg_tasks_alive(p.get("background_tasks"), p.get("session_id"))
+
+    @classmethod
+    def _agent_hook_bg_items(cls, row):
+        """All live background tasks and listening servers for `row`."""
+        p = cls._agent_hook_bg_meta(cls._agent_hook_key(row))
+        if p is None:
+            return []
+        return _bg_task_items(p.get("background_tasks"), p.get("session_id"))
+
+    @classmethod
+    def _agent_hook_bg_stop(cls, key, task_id, tmux_sess=None, can_ui=True):
+        """Stop one background shell task belonging to tab hook `key`."""
+        p = cls._agent_hook_bg_meta(key)
+        if p is None:
+            return 404, {"error": "no background task record for this tab"}
+        tasks = p.get("background_tasks") if isinstance(p.get("background_tasks"), list) else []
+        hit = next((t for t in tasks if isinstance(t, dict) and str(t.get("id") or "") == task_id), None)
+        if hit is None:
+            return 404, {"error": "background task not found"}
+        if hit.get("type") != "shell":
+            return 400, {"error": "only background shell tasks can be stopped"}
+        session = p.get("session_id")
+        desc = (hit.get("description") or hit.get("command") or "").strip()
+        if can_ui and tmux_sess and session and "/" not in session and _BG_TASK_ID_RE.match(task_id or ""):
+            out_hit = glob.glob(f"/tmp/claude-{os.getuid()}/*/{session}/tasks/{task_id}.output")
+            if out_hit and _stop_claude_bg_via_ui(tmux_sess, hit, out_hit[0]):
+                body = {"ok": True, "method": "ui"}
+                return 200, (dict(body, task=desc) if desc else body)
+        code, body = _stop_bg_task(session, task_id)
+        if code == 200 and desc and isinstance(body, dict):
+            body = dict(body, task=desc)
+        return code, body
 
     @classmethod
     def _agent_hook_bg(cls, row):
@@ -10176,11 +10561,18 @@ if (data !== null) {{
             (img.get_visible() if img is not None else False)
             or (glyph.get_visible() if glyph is not None else False)
         )
-        bg = self._agent_hook_bg(row) if status == "background" else []
+        items = self._agent_hook_bg_items(row) if status == "idle" else None
+        bg = self._agent_hook_bg(row) if status == "background" else (
+            ["server %s: %s" % (", ".join(f":{p}" for p in it["ports"]), it["label"])
+             for it in items if isinstance(it, dict) and it.get("server")]
+            if isinstance(items, list) else []
+        )
         if getattr(row, "agent_status", None) == status and visible_now:
-            if bg != getattr(row, "_agent_bg", []):     # other work runs now
+            if bg != getattr(row, "_agent_bg", []):     # other work or servers run now
                 row._agent_bg = bg
-                tip = self._agent_bg_tip(bg)
+                tip = (self._agent_bg_tip(bg) if status == "background"
+                       else "⏸ Idle — waiting for prompt" + (
+                           "\n" + "\n".join("• " + x for x in bg) if bg else ""))
                 for w in (img, glyph):
                     if w is not None and w.get_visible():
                         w.set_tooltip_text(tip)
@@ -10207,7 +10599,10 @@ if (data !== null) {{
             "done": "✕ Process exited",
             "unknown": "Status unknown",
         }
-        tip = self._agent_bg_tip(bg) if status == "background" else tips.get(status, status)
+        tip = self._agent_bg_tip(bg) if status == "background" else (
+            tips["idle"] + ("\n" + "\n".join("• " + x for x in bg) if bg else "")
+            if status == "idle" else tips.get(status, status)
+        )
 
         # play/pause: themed media icons; ?/check/cross: bold glyphs.
         # Only ONE may be visible — keep the other no_show_all so listbox
@@ -11671,6 +12066,27 @@ if (data !== null) {{
                         wake_it.connect("activate",
                                         lambda *_, r=row: self._ai_wake(r))
                         menu.append(wake_it)
+                    bg_items = self._agent_hook_bg_items(row)
+                    if bg_items:
+                        bg_menu = Gtk.Menu()
+                        bg_root = Gtk.MenuItem(label="Background tasks (%d)" % len(bg_items))
+                        bg_root.set_submenu(bg_menu)
+                        for it in bg_items:
+                            desc = it.get("description") or it.get("command") or it.get("label") or it["id"]
+                            if len(desc) > 55:
+                                desc = desc[:54] + "…"
+                            if it.get("stoppable"):
+                                tag = ("server " + ",".join(f":{p}" for p in it["ports"])
+                                       if it.get("server") else it.get("type", "shell"))
+                                item = Gtk.MenuItem(label=f"Stop · {tag} · {desc}")
+                                tid = it["id"]
+                                item.connect("activate",
+                                             lambda *_, r=row, t=tid: self._stop_row_bg_task(r, t))
+                            else:
+                                item = Gtk.MenuItem(label=it.get("label") or desc)
+                                item.set_sensitive(False)
+                            bg_menu.append(item)
+                        menu.append(bg_root)
                     tg_it = Gtk.MenuItem(
                         label="Telegram tasks…"
                         if not getattr(row, "tg_name", None)
@@ -14152,10 +14568,25 @@ if (data !== null) {{
             return 503, {"error": "tabit busy"}
         return res if isinstance(res, tuple) else (500, res)
 
+    def _stop_row_bg_task(self, row, task_id):
+        """Stop a background shell task for `row` off the GTK thread."""
+        key = self._agent_hook_key(row)
+        if not key:
+            return
+        _inner, tmux_sess = self._ai_tmux_unwrap(getattr(row, "argv", None) or [])
+        st = getattr(row, "agent_status", None)
+        can_ui = bool(tmux_sess) and not getattr(row, "dead", False) and not getattr(row, "_asleep", False) and st not in ("working", "blocked")
+
+        def work():
+            self._agent_hook_bg_stop(key, task_id, tmux_sess=tmux_sess, can_ui=can_ui)
+            GLib.idle_add(lambda: (self._poll_ai_agent_statuses(), False)[1])
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _chat_tab_ops(self, op, target=None, body=None):
         """For a chat: manage tabs the way the phone does. op: groups | new |
-        close | rename | account | model | sessions | wake | switch. Gives (code, body). A new tab with
-        no group asked for stays out of groups."""
+        close | rename | account | model | sessions | wake | switch | bg_list | bg_stop.
+        Gives (code, body). A new tab with no group asked for stays out of groups."""
         body = dict(body or {})
         if op == "model":
             return self._chat_model(target, body.get("model"), body.get("account"),
@@ -14168,6 +14599,29 @@ if (data !== null) {{
                 return 503, {"error": "tabit busy"}
             return 200, {"sessions": self._ai_folder_sessions(
                 body.get("cli"), body.get("cwd") or "~", used)}
+        if op in ("bg_list", "bg_stop"):
+            def hook_info():
+                row = self._tg_row_by_id(target)
+                if row is None or not _is_ai_icon(getattr(row, "icon_name", None)):
+                    return None, None, False, True
+                _inner, tmux_sess = self._ai_tmux_unwrap(getattr(row, "argv", None) or [])
+                st = getattr(row, "agent_status", None)
+                can_ui = bool(tmux_sess) and not getattr(row, "dead", False) and not getattr(row, "_asleep", False) and st not in ("working", "blocked")
+                return self._agent_hook_key(row), tmux_sess, can_ui, False
+            got = self._remote_call(hook_info, timeout=10)
+            if got is None:
+                return 503, {"error": "tabit busy"}
+            key, tmux_sess, can_ui, missing = got
+            if missing:
+                return 404, {"error": "that is not an AI tab"}
+            if op == "bg_list":
+                p = self._agent_hook_bg_meta(key)
+                tasks = _bg_task_items(p.get("background_tasks"), p.get("session_id")) if p else []
+                return 200, {"tasks": tasks}
+            code, out = self._agent_hook_bg_stop(key, body.get("task_id"), tmux_sess=tmux_sess, can_ui=can_ui)
+            if code == 200:
+                GLib.idle_add(lambda: (self._poll_ai_agent_statuses(), False)[1])
+            return code, out
 
         def work():
             if op == "groups":

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Claude AI tabs report their status through Claude Code hooks."""
+import io
 import json
 import os
 import shutil
@@ -258,6 +259,196 @@ class TestHookCommand(unittest.TestCase):
              "monitor: " + "x" * 79 + "… (m1)", "subagent (z)", "subagent (y)",
              "shell: ls (?)"])
         self.assertEqual(tabit._bg_task_lines(None), [])
+
+    def test_tcp_listen_ports_parses_listen_only(self):
+        tcp = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+               "   0: 00000000:4A07 00000000:0000 0A 00000000:00000000 00:00000000 0 1000 0 1199539875\n"
+               "   1: 0100007F:B497 0100007F:9999 01 00000000:00000000 00:00000000 0 1000 0 1172357660\n"
+               "   2: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 0 1000 0 0\n")
+        orig_open = open
+        def fake_open(p, *a, **k):
+            if p == "/proc/net/tcp":
+                return io.StringIO(tcp)
+            if p == "/proc/net/tcp6":
+                return io.StringIO("")
+            return orig_open(p, *a, **k)
+        with mock.patch("builtins.open", side_effect=fake_open):
+            self.assertEqual(tabit._tcp_listen_ports(), {"1199539875": 18951})
+
+    def test_listening_server_is_not_background_but_still_listed(self):
+        srv = {"id": "bmar1hlfa", "type": "shell", "status": "running",
+               "description": "Run fwserve on 18951", "command": "python3 fwserve.py 18951"}
+        job = {"id": "bwezsl63l", "type": "shell", "status": "running",
+               "description": "Query events", "command": "python3 query.py"}
+        out_srv = "/tmp/claude-1/x/s1/tasks/bmar1hlfa.output"
+        out_job = "/tmp/claude-1/x/s1/tasks/bwezsl63l.output"
+        self.run_hook("Stop", {"transcript_path": self.tx, "session_id": "s1",
+                               "background_tasks": [srv]})
+        row = types.SimpleNamespace(argv=[], _agent_key="k1")
+        with mock.patch.object(tabit, "AGENT_HOOK_DIR", self.dir), \
+                mock.patch.object(tabit.glob, "glob", side_effect=lambda p: (
+                    [out_srv] if "bmar1hlfa" in p else [out_job] if "bwezsl63l" in p else [])), \
+                mock.patch.object(tabit, "_claude_live_outputs", return_value={out_srv, out_job}), \
+                mock.patch.object(tabit, "_claude_serving_outputs", return_value={out_srv: [18951]}):
+            self.assertEqual(T._agent_hook_raw(row), "idle")
+            items = T._agent_hook_bg_items(row)
+            self.assertEqual(len(items), 1)
+            self.assertTrue(items[0]["server"])
+            self.assertEqual(items[0]["ports"], [18951])
+            self.assertTrue(items[0]["stoppable"])
+            got = tabit._bg_tasks_alive([srv, job], "s1")
+            self.assertEqual([t["id"] for t in got], ["bwezsl63l"])
+
+    def test_stop_bg_task_signals_writer_only_and_validates(self):
+        self.assertEqual(tabit._stop_bg_task("s1", "../bad")[0], 400)
+        with mock.patch.object(tabit.glob, "glob", return_value=[]):
+            self.assertEqual(tabit._stop_bg_task("s1", "b1")[0], 404)
+        out = "/tmp/claude-1/x/s1/tasks/b1.output"
+        with mock.patch.object(tabit.glob, "glob", return_value=[out]), \
+                mock.patch.object(tabit, "_claude_output_writer_pids", return_value={4242}), \
+                mock.patch.object(tabit.os, "kill") as kill_fn, \
+                mock.patch.object(tabit.threading, "Thread", return_value=mock.Mock()):
+            code, body = tabit._stop_bg_task("s1", "b1")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["stopped"], [4242])
+        kill_fn.assert_called_once_with(4242, tabit.signal.SIGTERM)
+
+    def test_output_writer_pids_skips_protected_processes_and_self(self):
+        out = "/tmp/claude-1/x/s1/tasks/b1.output"
+        me = os.getpid()
+        fd_map = {str(me): ["1"], "100": ["1"], "101": ["1"], "102": ["3"]}
+        comm_map = {"100": "claude\n", "101": "python3\n", "102": "python3\n"}
+        orig_open = open
+        def fake_open(p, *a, **k):
+            for pid, val in comm_map.items():
+                if p == f"/proc/{pid}/comm":
+                    return io.StringIO(val)
+                if p == f"/proc/{pid}/fdinfo/1":
+                    return io.StringIO("flags:\t0100001\n")
+                if p == f"/proc/{pid}/fdinfo/3":
+                    return io.StringIO("flags:\t0100000\n")     # O_RDONLY: reader only
+            return orig_open(p, *a, **k)
+        with mock.patch.object(tabit.os, "listdir",
+                               side_effect=lambda d: [str(me), "100", "101", "102"] if d == "/proc"
+                               else fd_map.get(d.split("/")[2], [])), \
+                mock.patch.object(tabit.os, "readlink", return_value=out), \
+                mock.patch("builtins.open", side_effect=fake_open):
+            self.assertEqual(tabit._claude_output_writer_pids(out), {101})
+
+    def test_claude_bg_panel_match_and_prompt_empty(self):
+        empty_box = [
+            "────────────────────────",
+            "\x1b[39m❯\xa0\x1b[2mpush\x1b[0m \x1b[2m上去\x1b[0m",
+            "────────────────────────",
+        ]
+        self.assertTrue(tabit._claude_prompt_empty(empty_box))
+        draft_box = [
+            "────────────────────────",
+            "\x1b[39m❯\xa0actual draft text",
+            "────────────────────────",
+        ]
+        self.assertFalse(tabit._claude_prompt_empty(draft_box))
+        pill_screen = [
+            "────────────────────────",
+            "  ◆ Opus 5.5",
+            "  ⏵⏵ bypass · 1 shell · enter to view",
+        ]
+        m_pill = tabit._claude_bg_panel_match(pill_screen, ["sleep 60"])
+        self.assertFalse(m_pill["open"])
+        self.assertTrue(m_pill["pill_selected"])
+        detail_screen = [
+            "────────────────────────",
+            "  Wait 60 seconds in the background",
+            "  shell",
+            "  Status:   running",
+            "  Command:  sleep 60",
+            "  ← to go back · x to stop · Enter/Space to close · Esc to close",
+        ]
+        m_detail = tabit._claude_bg_panel_match(detail_screen, ["Wait 60 seconds", "sleep 60"])
+        self.assertEqual(m_detail["open"], True)
+        self.assertEqual(m_detail["kill_key"], "x")
+        self.assertTrue(m_detail["selected_matches"])
+        m_miss = tabit._claude_bg_panel_match(detail_screen, ["other command"])
+        self.assertFalse(m_miss["selected_matches"])
+        scrollback_detail = [
+            "❯ 請用 Bash 工具（run_in_background: true）在背景執行 other thing",
+            "● 已啟動背景 sleep 120",
+            "────────────────────────────────────────",
+            "  Wait two minutes in the background",
+            "  shell",
+            "  Status:   running",
+            "  Command:  sleep 120",
+            "  ← to go back · x to stop · Enter/Space to close · Esc to close",
+        ]
+        m_sb_detail = tabit._claude_bg_panel_match(
+            scrollback_detail, ["Wait two minutes in the background", "sleep 120"])
+        self.assertTrue(m_sb_detail["open"])
+        self.assertFalse(m_sb_detail["in_list"])
+        self.assertEqual(m_sb_detail["kill_key"], "x")
+        self.assertTrue(m_sb_detail["selected_matches"])
+        detail_with_output_rule = [
+            "❯ old unrelated prompt",
+            "────────────────────────────────────────",
+            "  Wait two minutes in the background",
+            "  shell",
+            "  Status:   running",
+            "  Command:  sleep 120",
+            "  Output",
+            "  ────────────────────",
+            "  ready",
+            "  ← to go back · x to stop · Enter/Space to close · Esc to close",
+        ]
+        m_out_rule = tabit._claude_bg_panel_match(
+            detail_with_output_rule, ["Wait two minutes in the background", "sleep 120"])
+        self.assertTrue(m_out_rule["open"])
+        self.assertFalse(m_out_rule["in_list"])
+        self.assertTrue(m_out_rule["selected_matches"])
+        list_with_scrollback = [
+            "❯ old unrelated prompt",
+            "────────────────────────────────────────",
+            "  Background tasks",
+            "  ❯ sleep 120 (shell)",
+            "    fwserve.py (shell)",
+            "  ↑/↓ to select · Enter to view · x to stop · Esc to close",
+        ]
+        m_list_sb = tabit._claude_bg_panel_match(list_with_scrollback, ["sleep 120"])
+        self.assertTrue(m_list_sb["open"])
+        self.assertTrue(m_list_sb["in_list"])
+        self.assertTrue(m_list_sb["selected_matches"])
+        for pill in ("  ⏵⏵ bypass · 1 shell · enter to…", "  ⏵⏵ bypass · 1 shell · enter t…"):
+            m_narrow = tabit._claude_bg_panel_match(["────────", pill], ["sleep 120"])
+            self.assertFalse(m_narrow["open"])
+            self.assertTrue(m_narrow["pill_selected"])
+        closed_with_scrollback = [
+            "● Checked Background tasks panel earlier (Esc to close)",
+            "────────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────────",
+            "  ◆ Opus 5.5",
+            "  ⏵⏵ bypass · 1 shell · ↓ to man…",
+        ]
+        m_closed = tabit._claude_bg_panel_match(closed_with_scrollback, ["sleep 120"])
+        self.assertFalse(m_closed["open"])
+        self.assertFalse(m_closed["pill_selected"])
+
+    def test_chat_tab_ops_bg_stop_schedules_valid_poll_method(self):
+        self.run_hook("Stop", {"transcript_path": self.tx, "session_id": "s1",
+                               "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]})
+        row = types.SimpleNamespace(icon_name="tabit-ai-tmux", argv=[], _agent_key="k1",
+                                    dead=False, _asleep=False, agent_status="background")
+        app = mock.Mock(_tg_row_by_id=lambda _id: row,
+                        _ai_tmux_unwrap=T._ai_tmux_unwrap,
+                        _agent_hook_key=T._agent_hook_key,
+                        _agent_hook_bg_meta=T._agent_hook_bg_meta,
+                        _agent_hook_bg_stop=T._agent_hook_bg_stop,
+                        _remote_call=lambda fn, timeout=10: fn(),
+                        _poll_ai_agent_statuses=mock.Mock())
+        with mock.patch.object(tabit, "AGENT_HOOK_DIR", self.dir), \
+                mock.patch.object(tabit, "_stop_bg_task", return_value=(200, {"ok": True})), \
+                mock.patch.object(tabit.GLib, "idle_add", side_effect=lambda fn: fn()):
+            code, body = T._chat_tab_ops(app, "bg_stop", "tab1", {"task_id": "b1"})
+        self.assertEqual((code, body), (200, {"ok": True}))
+        app._poll_ai_agent_statuses.assert_called_once()
 
     def test_stop_with_a_shell_or_monitor_running_is_background(self):
         # Claude Code 2.1.318: a shell or a monitor it started wakes it again too
