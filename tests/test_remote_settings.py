@@ -25,8 +25,10 @@ def app(**kw):
                   _REMOTE_SETTINGS=T._REMOTE_SETTINGS)
     a._remote_call = lambda fn, timeout=3: fn()
     for name in ("_remote_admin_restart", "_remote_admin_update",
-                 "_remote_admin_login_code", "_remote_unsaved_notes"):
+                 "_remote_admin_login_code", "_remote_unsaved_notes",
+                 "_remote_latest"):
         setattr(a, name, getattr(T, name).__get__(a))
+    a._load_settings.return_value = {}
     a._session_rows.return_value = []
     a._ai_accounts.return_value = []
     for k, v in kw.items():
@@ -52,7 +54,11 @@ class TestSettings(unittest.TestCase):
         a = app()
         self.assertEqual(T._remote_admin(a, "set", {"ai_use_tmux": False})[0], 200)
         a._save_settings.assert_called_once_with({"ai_use_tmux": False})
-        for bad in ({"remote_send": False}, {"ai_use_tmux": "no"}, {}):
+        for ch in ("stable", "develop"):
+            a = app()
+            self.assertEqual(T._remote_admin(a, "set", {"update_channel": ch})[0], 200)
+            a._save_settings.assert_called_once_with({"update_channel": ch})
+        for bad in ({"remote_send": False}, {"ai_use_tmux": "no"}, {"update_channel": "nightly"}, {"update_channel": 1}, {}):
             a = app()
             self.assertEqual(T._remote_admin(a, "set", bad)[0], 400, bad)
             a._save_settings.assert_not_called()
@@ -81,22 +87,40 @@ class TestRestart(unittest.TestCase):
 
 class TestUpdate(unittest.TestCase):
 
-    def test_one_at_a_time(self):
-        a = app(_remote_update={"state": "running"})
+    def test_nothing_newer_nothing_to_do(self):
+        a = app()
+        a._remote_latest = mock.Mock(return_value=("v2.0.6.5", "v2.0.6.5 · X", False))
         self.assertEqual(T._remote_admin(a, "update", {})[0], 409)
+
+    def test_update_check_and_downgrade_across_channels(self):
+        a = app()
+        a._load_settings.return_value = {"update_channel": "stable"}
+        a._fetch_latest_release_info = mock.Mock(
+            side_effect=lambda cur, channel="stable": ("v2.4.3", "notes", "", "v2.4.3 · X"))
+        with mock.patch.object(tabit, "_get_current_version", return_value="v3.0.0-dev.1"), \
+                mock.patch.object(tabit, "_get_version_display", return_value="v3.0.0-dev.1"):
+            code, body = T._remote_admin(a, "update-check", {})
+            self.assertEqual(code, 200)
+            self.assertEqual(body["channel"], "stable")
+            self.assertFalse(body["newer"])
+            self.assertTrue(body["downgrade"])
+            self.assertTrue(body["can_switch"])
+            a._sudo_ok.return_value = False
+            c2, b2 = T._remote_admin(a, "update", {})
+            self.assertEqual(c2, 409)
+            self.assertIn("password", b2["error"])
 
     def test_a_password_stops_it(self):
         a = app()
-        a._remote_latest.return_value = ("v9.9.9", "v9.9.9 · X", True)
+        a._remote_latest = mock.Mock(return_value=("v9.9.9", "v9.9.9 · X", True))
         a._sudo_ok.return_value = False
         code, body = T._remote_admin(a, "update", {})
         self.assertEqual(code, 409)
         self.assertIn("password", body["error"])
         a._update_install.assert_not_called()
 
-    def test_nothing_newer_nothing_to_do(self):
-        a = app()
-        a._remote_latest.return_value = ("v2.0.6.5", "v2.0.6.5 · X", False)
+    def test_one_at_a_time(self):
+        a = app(_remote_update={"state": "running"})
         self.assertEqual(T._remote_admin(a, "update", {})[0], 409)
 
 

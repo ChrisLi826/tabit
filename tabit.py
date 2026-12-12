@@ -22,6 +22,7 @@ import glob
 import html as html_module
 import json
 import os
+import platform
 import pty
 import select
 import stat
@@ -441,11 +442,93 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.4.3.1"
+APP_VERSION = "v2.5.0"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
-APP_CODENAME = "Railway Bento + Winter Melon Tea"
+APP_CODENAME = "Stinky Tofu + Pig's Blood Cake"
 _VERSION_CODENAME_SEP = " · "
+UPDATE_CHANNELS = ("stable", "develop")
+_TRUSTED_RELEASE_PREFIX = "https://github.com/ChrisLi826/tabit/"
+
+
+def _normalize_update_channel(val):
+    """Return 'develop' when selected, otherwise 'stable'."""
+    return "develop" if str(val or "").strip().lower() == "develop" else "stable"
+
+
+def _parse_release_version(tag):
+    """Parse a release tag into a comparable tuple supporting pre-releases.
+
+    Ensures v2.4.3 < v2.4.4-dev.1 < v2.4.4-dev.2 < v2.4.4-dev.10 < v2.4.4.
+    Git-describe suffixes (-N-gHASH) are treated as patch metadata after core.
+    """
+    raw = str(tag or "").strip().lstrip("v")
+    raw = re.sub(r"-\d+-g[0-9a-fA-F]+(?:-dirty)?$", "", raw)
+    if not raw:
+        return ((0, 0, 0, 0), 1, ())
+    core_str, _sep, pre_str = raw.partition("-")
+    nums = [int(x) for x in core_str.split(".") if x.isdigit()]
+    if not nums:
+        return ((0, 0, 0, 0), 1, ())
+    while len(nums) < 4:
+        nums.append(0)
+    core = tuple(nums[:4])
+    if not pre_str:
+        return (core, 1, ())
+    tokens = []
+    for tok in re.split(r"[.-]", pre_str):
+        if not tok:
+            continue
+        if tok.isdigit():
+            tokens.append((0, int(tok), ""))
+        else:
+            tokens.append((1, 0, tok.lower()))
+    return (core, 0, tuple(tokens))
+
+
+def _select_channel_releases(releases, channel="stable"):
+    """Filter non-draft GitHub releases for `channel` sorted newest first."""
+    ch = _normalize_update_channel(channel)
+    kept = []
+    for rel in releases or ():
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag:
+            continue
+        if ch == "stable" and rel.get("prerelease"):
+            continue
+        kept.append(rel)
+    kept.sort(key=lambda r: _parse_release_version(r.get("tag_name")), reverse=True)
+    return kept
+
+
+def _pick_release_asset(release, machine=None):
+    """Return trusted Linux tarball URL matching host arch, or ''."""
+    if not isinstance(release, dict):
+        return ""
+    arch = str(machine or platform.machine() or "").strip().lower()
+    if arch in ("x86_64", "amd64"):
+        tokens = ("x86_64", "amd64")
+    elif arch in ("aarch64", "arm64"):
+        tokens = ("aarch64", "arm64")
+    else:
+        tokens = (arch,) if arch else ()
+    if not tokens:
+        return ""
+    for asset in release.get("assets") or ():
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").strip().lower()
+        url = str(asset.get("browser_download_url") or "").strip()
+        if (
+            "linux" in name
+            and any(t in name for t in tokens)
+            and (name.endswith(".tar.gz") or name.endswith(".tgz"))
+            and url.startswith(_TRUSTED_RELEASE_PREFIX)
+        ):
+            return url
+    return ""
 
 
 def _format_version_label(version=None, codename=None):
@@ -538,11 +621,11 @@ class _LeaveCheckout(RuntimeError):
     """The checkout is someone's work in progress: Update does not touch it."""
 
 
-def _update_source_dir(repo, ver, log, step, fetch):
+def _update_source_dir(repo, ver, log, step, fetch, allow_pull=True):
     """The folder to install from: the checkout brought up to origin/main,
-    or the release from GitHub when there is no checkout, or one that is
-    someone's work in progress (it is then left as it is)."""
-    if repo:
+    or the release from GitHub when there is no checkout, one that is
+    someone's work in progress, or switching channels / prebuilt assets."""
+    if repo and allow_pull:
         step("Pulling latest changes from GitHub…", "update the checkout")
         log(f">>> update {repo} from origin/main")
         try:
@@ -552,6 +635,8 @@ def _update_source_dir(repo, ver, log, step, fetch):
             log(str(e))
             log("The folder stays as it is; installing the release from "
                 "GitHub instead.")
+    elif repo:
+        log(f">>> skipping {repo} git pull for release install ({ver or 'release'})")
     step(f"Downloading {ver or 'release'}…", "download release")
     log(">>> fetching release source from GitHub")
     return fetch(ver, log)
@@ -1979,6 +2064,7 @@ DEFAULT_SETTINGS = {
     # VTE cell-height multiplier.  A taller cell creates vertical breathing
     # room while keeping glyphs, cursor, selection, and terminal rows aligned.
     "term_line_spacing": 1.20,
+    "update_channel": "stable",
 }
 
 
@@ -14161,9 +14247,12 @@ if (data !== null) {{
             def fits(k, v):
                 if k in self._REMOTE_SETTINGS or k == "uploads_auto_clean":
                     return isinstance(v, bool)
+                if k == "update_channel":
+                    return isinstance(v, str) and v in UPDATE_CHANNELS
                 return k == "uploads_keep_days" and _keep_days_ok(v)
             if not body or not all(fits(k, v) for k, v in body.items()):
-                return 400, {"error": "only the AI defaults (true or false) and "
+                return 400, {"error": "only the AI defaults (true or false), "
+                                      "release channel (stable or develop), and "
                                       "the upload cleaning (1..3650 days)"}
             self._save_settings(dict(body))
             if body.get("uploads_auto_clean") or "uploads_keep_days" in body:
@@ -14197,12 +14286,23 @@ if (data !== null) {{
         if op == "login-code":
             return self._remote_admin_login_code(body.get("code"))
         if op == "update-check":
+            ch = _normalize_update_channel(self._load_settings().get("update_channel"))
             try:
-                tag, label, newer = self._remote_latest()
+                tag, label, can_switch = self._remote_latest()
             except Exception as e:
                 return 502, {"error": f"could not ask GitHub: {e}"}
+            meta = getattr(self, "_last_remote_release", None)
+            if isinstance(meta, dict) and meta.get("tag") == tag:
+                ch = meta.get("channel") or ch
+                is_newer = bool(meta.get("newer"))
+                is_downgrade = bool(meta.get("downgrade"))
+                can_switch = bool(meta.get("can_switch"))
+            else:
+                is_newer = bool(can_switch)
+                is_downgrade = False
             return 200, {"current": _get_version_display(), "latest": label,
-                         "newer": newer}
+                         "tag": tag, "channel": ch, "newer": is_newer,
+                         "downgrade": is_downgrade, "can_switch": bool(can_switch)}
         if op == "update":
             return self._remote_admin_update()
         if op == "restart":
@@ -14245,6 +14345,7 @@ if (data !== null) {{
                                  "plan": st.get("subscriptionType") or ""})
         login = self._remote_login or {}
         return {"version": _get_version_display(),
+                "update_channel": _normalize_update_channel(s.get("update_channel")),
                 "settings": {k: bool(s.get(k)) for k in self._REMOTE_SETTINGS},
                 "uploads": dict(uploads_usage(), auto=bool(s.get("uploads_auto_clean")),
                                 keep_days=_keep_days(s)),
@@ -14290,14 +14391,29 @@ if (data !== null) {{
         GLib.timeout_add(500, lambda: self._restart_self() and False)
         return 200, {"ok": True}
 
-    def _remote_latest(self):
-        """(tag, label, newer) of the newest release on GitHub."""
+    def _remote_latest(self, channel=None):
+        """(tag, label, can_switch) of the newest release for the channel on GitHub."""
         cur = _get_current_version()
-        tag, _body, _url, name = self._fetch_latest_release_info(cur)
-
-        def parse_v(v):
-            return [int(x) for x in v.lstrip("v").split("-")[0].split(".") if x.isdigit()]
-        return tag, _release_display_name(tag, name), bool(tag) and parse_v(tag) > parse_v(cur)
+        ch = _normalize_update_channel(
+            channel if channel is not None else self._load_settings().get("update_channel"))
+        try:
+            tag, _body, _url, name = self._fetch_latest_release_info(cur, channel=ch)
+        except TypeError:
+            tag, _body, _url, name = self._fetch_latest_release_info(cur)
+        meta = getattr(self, "_last_release_meta", None)
+        asset_url = meta.get("asset_url", "") if isinstance(meta, dict) and meta.get("tag") == tag else ""
+        cur_v = _parse_release_version(cur)
+        lat_v = _parse_release_version(tag) if tag else cur_v
+        is_newer = bool(tag) and lat_v > cur_v
+        is_downgrade = bool(tag) and lat_v < cur_v
+        can_switch = is_newer or is_downgrade
+        label = _release_display_name(tag, name)
+        self._last_remote_release = {
+            "tag": tag, "label": label, "channel": ch,
+            "newer": is_newer, "downgrade": is_downgrade,
+            "can_switch": can_switch, "asset_url": asset_url,
+        }
+        return tag, label, can_switch
 
     @staticmethod
     def _sudo_ok():
@@ -14314,17 +14430,27 @@ if (data !== null) {{
         if job and job.get("state") == "running":
             return 409, {"error": "an update is running already"}
         try:
-            tag, label, newer = self._remote_latest()
+            tag, label, can_switch = self._remote_latest()
         except Exception as e:
             return 502, {"error": f"could not ask GitHub: {e}"}
-        if not newer:
-            return 409, {"error": f"{_get_version_display()} is the newest"}
+        if not can_switch:
+            return 409, {"error": f"{_get_version_display()} matches the latest in this channel"}
         if not self._sudo_ok():
             return 409, {"error": "installing needs your password: update at the computer"}
         note = self._remote_call(self._remote_unsaved_notes)
         if note:
             return 409, {"error": f"“{note}” has unsaved changes: save it at "
                                   "the computer first"}
+        meta = getattr(self, "_last_remote_release", None)
+        if isinstance(meta, dict) and meta.get("tag") == tag:
+            ch = meta.get("channel") or "stable"
+            asset_url = meta.get("asset_url") or ""
+            is_downgrade = bool(meta.get("downgrade"))
+        else:
+            ch = "stable"
+            asset_url = ""
+            is_downgrade = False
+        allow_pull = (ch == "stable" and not is_downgrade and not asset_url)
         job = {"state": "running", "latest": label, "log": [], "error": ""}
         self._remote_update = job
 
@@ -14333,7 +14459,8 @@ if (data !== null) {{
 
         def work():
             try:
-                self._update_install(tag, log, askpass=False)
+                self._update_install(tag, log, askpass=False, channel=ch,
+                                     asset_url=asset_url, allow_pull=allow_pull)
             except Exception as e:
                 job.update(state="failed", error=str(e))
                 return
@@ -19158,43 +19285,59 @@ if (data !== null) {{
             if getattr(row, "kind", None) == "note" and row.view is not None:
                 row.view.set_wrap_mode(mode)
 
-    def _fetch_latest_release_info(self, cur_ver="v1.5.4"):
+    def _fetch_latest_release_info(self, cur_ver="v1.5.4", channel=None):
+        if channel is None:
+            try:
+                channel = self._load_settings().get("update_channel")
+            except Exception:
+                channel = "stable"
+        ch = _normalize_update_channel(channel)
         url = "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=30"
         req = urllib.request.Request(url, headers={"User-Agent": "tabit-app"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             if resp.status == 200:
-                releases = json.loads(resp.read().decode("utf-8"))
-                if not isinstance(releases, list) or not releases:
+                raw_releases = json.loads(resp.read().decode("utf-8"))
+                releases = _select_channel_releases(raw_releases, ch)
+                if not releases:
+                    self._last_release_meta = {"tag": "", "channel": ch, "asset_url": "", "prerelease": False}
                     return "", "", "", ""
-                
-                latest_tag = releases[0].get("tag_name", "")
-                
-                def parse_v(v_str):
-                    return [int(x) for x in v_str.lstrip("v").split("-")[0].split(".") if x.isdigit()]
-
-                cur_v_parsed = parse_v(cur_ver)
-                
+                top = releases[0]
+                latest_tag = top.get("tag_name", "")
+                cur_v_parsed = _parse_release_version(cur_ver)
+                latest_v_parsed = _parse_release_version(latest_tag)
                 combined_notes = []
-                for rel in releases:
-                    tag = rel.get("tag_name", "")
-                    body = rel.get("body", "").strip()
-                    rel_label = _release_display_name(tag, rel.get("name", ""))
-                    rel_v_parsed = parse_v(tag)
-                    
-                    if rel_v_parsed > cur_v_parsed:
-                        header = f"========================================\n📦 Release {rel_label}\n========================================"
-                        combined_notes.append(f"{header}\n\n{body}")
-                    elif rel_v_parsed == cur_v_parsed and not combined_notes:
-                        header = f"========================================\n📦 Release {rel_label} (Current)\n========================================"
-                        combined_notes.append(f"{header}\n\n{body}")
-                        break
+                if latest_v_parsed > cur_v_parsed:
+                    for rel in releases:
+                        tag = rel.get("tag_name", "")
+                        body = (rel.get("body") or "").strip()
+                        rel_label = _release_display_name(tag, rel.get("name", ""))
+                        rel_v_parsed = _parse_release_version(tag)
+                        if rel_v_parsed > cur_v_parsed:
+                            header = f"========================================\n📦 Release {rel_label}\n========================================"
+                            combined_notes.append(f"{header}\n\n{body}")
+                        elif rel_v_parsed == cur_v_parsed and not combined_notes:
+                            header = f"========================================\n📦 Release {rel_label} (Current)\n========================================"
+                            combined_notes.append(f"{header}\n\n{body}")
+                            break
+                else:
+                    body = (top.get("body") or "").strip()
+                    rel_label = _release_display_name(latest_tag, top.get("name", ""))
+                    marker = "Current" if latest_v_parsed == cur_v_parsed else ch.title()
+                    header = f"========================================\n📦 Release {rel_label} ({marker})\n========================================"
+                    combined_notes.append(f"{header}\n\n{body}" if body else header)
 
-                final_body = "\n\n\n".join(combined_notes) if combined_notes else (releases[0].get("body", "") or "")
-                latest_name = releases[0].get("name", "") or latest_tag
-                return latest_tag, final_body, releases[0].get("html_url", ""), latest_name
+                final_body = "\n\n\n".join(combined_notes) if combined_notes else (top.get("body", "") or "")
+                latest_name = top.get("name", "") or latest_tag
+                self._last_release_meta = {
+                    "tag": latest_tag,
+                    "channel": ch,
+                    "asset_url": _pick_release_asset(top),
+                    "prerelease": bool(top.get("prerelease")),
+                }
+                return latest_tag, final_body, top.get("html_url", ""), latest_name
         return "", "", "", ""
 
-    def _trigger_update_check(self, manual=True, status_label=None, notes_btn=None, parent_dialog=None):
+    def _trigger_update_check(self, manual=True, status_label=None, notes_btn=None, parent_dialog=None, channel=None):
         if status_label:
             status_label.set_markup("<span color='#7dcfff'>Checking for updates...</span>")
         if notes_btn:
@@ -19202,27 +19345,36 @@ if (data !== null) {{
 
         def thread_fn():
             try:
+                ch = _normalize_update_channel(
+                    channel if channel is not None else self._load_settings().get("update_channel"))
                 cur_ver = _get_current_version()
                 cur_label = _get_version_display()
-                latest_tag, body, html_url, latest_name = self._fetch_latest_release_info(cur_ver)
+                try:
+                    latest_tag, body, html_url, latest_name = self._fetch_latest_release_info(cur_ver, channel=ch)
+                except TypeError:
+                    latest_tag, body, html_url, latest_name = self._fetch_latest_release_info(cur_ver)
                 latest_label = _release_display_name(latest_tag, latest_name)
-                is_newer = False
-                if latest_tag:
-                    clean_latest = latest_tag.lstrip("v")
-                    clean_cur = cur_ver.lstrip("v").split("-")[0]
-                    def parse_v(v_str):
-                        return [int(x) for x in v_str.split(".") if x.isdigit()]
-                    if parse_v(clean_latest) > parse_v(clean_cur):
-                        is_newer = True
+                meta = getattr(self, "_last_release_meta", None)
+                asset_url = meta.get("asset_url", "") if isinstance(meta, dict) and meta.get("tag") == latest_tag else ""
+                cur_v = _parse_release_version(cur_ver)
+                lat_v = _parse_release_version(latest_tag) if latest_tag else cur_v
+                is_newer = bool(latest_tag) and lat_v > cur_v
+                is_downgrade = bool(latest_tag) and lat_v < cur_v
+                allow_pull = (ch == "stable" and not is_downgrade and not asset_url)
 
                 def on_done():
                     if status_label:
                         if is_newer:
-                            status_label.set_markup(f"<span color='#ff9e64'>New version <b>{GLib.markup_escape_text(latest_label)}</b> available!</span>")
+                            status_label.set_markup(
+                                f"<span color='#ff9e64'>New {ch.title()} version <b>{GLib.markup_escape_text(latest_label)}</b> available!</span>")
+                        elif is_downgrade:
+                            status_label.set_markup(
+                                f"<span color='#ff9e64'>{ch.title()} version <b>{GLib.markup_escape_text(latest_label)}</b> available (switch/downgrade).</span>")
                         elif latest_tag:
-                            status_label.set_markup("<span color='#9ece6a'>✓ You are using the latest version.</span>")
+                            status_label.set_markup(
+                                f"<span color='#9ece6a'>✓ You are using the latest {ch.title()} version.</span>")
                         else:
-                            status_label.set_text("Failed to check for updates.")
+                            status_label.set_text(f"No {ch.title()} release found.")
 
                     if notes_btn and body:
                         notes_btn.set_visible(True)
@@ -19233,12 +19385,18 @@ if (data !== null) {{
                             "clicked", lambda _b, t=latest_label or cur_label, b=body: self._show_release_notes_dialog(t, b, parent=parent_dialog))
 
                     if is_newer:
-                        self._show_update_dialog(latest_tag, body, parent=parent_dialog, new_label=latest_label)
-                    elif manual and not is_newer and latest_tag:
+                        self._show_update_dialog(
+                            latest_tag, body, parent=parent_dialog, new_label=latest_label,
+                            channel=ch, is_downgrade=False, asset_url=asset_url, allow_pull=allow_pull)
+                    elif manual and is_downgrade:
+                        self._show_update_dialog(
+                            latest_tag, body, parent=parent_dialog, new_label=latest_label,
+                            channel=ch, is_downgrade=True, asset_url=asset_url, allow_pull=allow_pull)
+                    elif manual and not is_newer and not is_downgrade and latest_tag:
                         self._note_msg(
                             Gtk.MessageType.INFO,
                             "Already Up to Date",
-                            f"You are currently using {cur_label}, which is the latest version.",
+                            f"You are currently using {cur_label}, which matches the latest {ch.title()} release.",
                             parent=parent_dialog)
 
                 GLib.idle_add(on_done)
@@ -19295,15 +19453,19 @@ if (data !== null) {{
         dialog.connect("response", _on_rel_notes_resp)
         dialog.show_all()
 
-    def _show_update_dialog(self, new_ver, notes_body, parent=None, new_label=None):
+    def _show_update_dialog(self, new_ver, notes_body, parent=None, new_label=None,
+                            channel="stable", is_downgrade=False, asset_url="", allow_pull=True):
         win = parent or self
+        ch = _normalize_update_channel(channel)
         new_disp = new_label or new_ver
         cur_disp = _get_version_display()
-        dialog = Gtk.Dialog(title=f"Update Available — {new_disp}", transient_for=win,
+        title_prefix = "Switch Version" if is_downgrade else "Update Available"
+        btn_label = "🔄 Switch Now" if is_downgrade else "🚀 Update Now"
+        dialog = Gtk.Dialog(title=f"{title_prefix} — {new_disp}", transient_for=win,
                             modal=bool(parent))
         self._open_dialogs.add(dialog)
         dialog.set_default_size(620, 450)
-        dialog.add_buttons("Later", Gtk.ResponseType.CANCEL, "🚀 Update Now", Gtk.ResponseType.OK)
+        dialog.add_buttons("Later", Gtk.ResponseType.CANCEL, btn_label, Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         box = dialog.get_content_area()
         box.set_spacing(10)
@@ -19311,7 +19473,16 @@ if (data !== null) {{
             getattr(box, f"set_margin_{side}")(14)
 
         head = Gtk.Label(xalign=0)
-        head.set_markup(f"<big><b>A new version of tabit is available!</b></big>\nNew version: <b>{GLib.markup_escape_text(new_disp)}</b> (Current: {GLib.markup_escape_text(cur_disp)})")
+        if is_downgrade:
+            head.set_markup(
+                f"<big><b>Switch tabit to the {ch.title()} channel?</b></big>\n"
+                f"Target version: <b>{GLib.markup_escape_text(new_disp)}</b> "
+                f"(Current: {GLib.markup_escape_text(cur_disp)})")
+        else:
+            head.set_markup(
+                f"<big><b>A new {ch.title()} version of tabit is available!</b></big>\n"
+                f"New version: <b>{GLib.markup_escape_text(new_disp)}</b> "
+                f"(Current: {GLib.markup_escape_text(cur_disp)})")
         box.pack_start(head, False, False, 0)
 
         if notes_body:
@@ -19334,7 +19505,9 @@ if (data !== null) {{
             self._open_dialogs.discard(dlg)
             dlg.destroy()
             if res == Gtk.ResponseType.OK:
-                self._perform_update(parent=parent, target_ver=new_ver)
+                self._perform_update(
+                    parent=parent, target_ver=new_ver, channel=ch,
+                    asset_url=asset_url, allow_pull=allow_pull)
         dialog.connect("response", _on_update_resp)
         dialog.show_all()
 
@@ -19389,17 +19562,19 @@ if (data !== null) {{
         return None
 
     @staticmethod
-    def _fetch_release_source(tag, log_fn=None):
-        """Download a GitHub release source tarball and return its root dir.
+    def _fetch_release_source(tag, log_fn=None, asset_url=""):
+        """Download a GitHub release tarball (or prebuilt asset) and return its root dir.
 
-        Used when there is no local git checkout (typical ~/.local/bin install).
+        Used when there is no local git checkout, switching channels, or when a
+        release ships a prebuilt archive (install.sh + tabit binary / tabit.py).
         """
         def _log(msg):
             if log_fn:
                 log_fn(msg)
 
         tag = (tag or "").strip()
-        if not tag:
+        asset_url = str(asset_url or "").strip()
+        if not tag and not asset_url:
             raise RuntimeError("No release tag to download")
 
         cache_root = os.path.join(
@@ -19411,8 +19586,11 @@ if (data !== null) {{
             shutil.rmtree(cache_root)
         os.makedirs(cache_root, exist_ok=True)
 
-        url = f"https://github.com/ChrisLi826/tabit/archive/refs/tags/{tag}.tar.gz"
-        tarball = os.path.join(cache_root, f"{tag}.tar.gz")
+        if asset_url and asset_url.startswith(_TRUSTED_RELEASE_PREFIX):
+            url = asset_url
+        else:
+            url = f"https://github.com/ChrisLi826/tabit/archive/refs/tags/{tag}.tar.gz"
+        tarball = os.path.join(cache_root, f"{tag or 'release'}.tar.gz")
         _log(f">>> download {url}")
         req = urllib.request.Request(url, headers={"User-Agent": "tabit-app"})
         with urllib.request.urlopen(req, timeout=120) as resp:
@@ -19427,7 +19605,7 @@ if (data !== null) {{
                 tar.extractall(cache_root)
 
         for root, _dirs, files in os.walk(cache_root):
-            if "install.sh" in files and "tabit.py" in files:
+            if "install.sh" in files and ("tabit.py" in files or "tabit" in files):
                 try:
                     os.chmod(os.path.join(root, "install.sh"), 0o755)
                 except OSError:
@@ -19435,10 +19613,10 @@ if (data !== null) {{
                 _log(f">>> source ready at {root}")
                 return root
         raise RuntimeError(
-            f"Downloaded {tag} but could not find install.sh in the archive")
+            f"Downloaded {tag or url} but could not find install.sh in the archive")
 
     def _update_install(self, target_ver, log, step=None, installing=None,
-                        askpass=True):
+                        askpass=True, channel="stable", asset_url="", allow_pull=None):
         """Get the new source and run its install.sh; raise on failure.
 
         log(msg) gets every line, step(text, short) the download stage and
@@ -19446,11 +19624,16 @@ if (data !== null) {{
         password window on a desk nobody is at; the caller has checked that
         sudo needs none.
         """
+        ch = _normalize_update_channel(channel)
+        if allow_pull is None:
+            allow_pull = (ch == "stable" and not asset_url)
         # Step 1: the checkout, or the release tarball when there is
-        # none (~/.local/bin install) or it is work in progress
+        # none (~/.local/bin install), work in progress, or channel/asset switch
         tabit_dir = _update_source_dir(
             _get_tabit_repo_dir(), target_ver or "", log,
-            step or (lambda _t, _s: None), self._fetch_release_source)
+            step or (lambda _t, _s: None),
+            lambda ver, lg: self._fetch_release_source(ver, lg, asset_url=asset_url),
+            allow_pull=bool(allow_pull))
 
         # Step 2: install.sh (sudo via GUI askpass when needed)
         if installing:
@@ -19511,7 +19694,8 @@ if (data !== null) {{
                            "Could not restart tabit", str(e))
         return False
 
-    def _perform_update(self, parent=None, target_ver=None):
+    def _perform_update(self, parent=None, target_ver=None,
+                        channel="stable", asset_url="", allow_pull=None):
 
         win = parent or self
         dialog = Gtk.Dialog(title="Updating tabit...", transient_for=win,
@@ -19590,7 +19774,8 @@ if (data !== null) {{
 
                 self._update_install(
                     target_ver, lambda m: GLib.idle_add(append_log, m),
-                    step=step, installing=installing)
+                    step=step, installing=installing,
+                    channel=channel, asset_url=asset_url, allow_pull=allow_pull)
 
                 def on_success():
                     status_lbl.set_markup(
@@ -20616,21 +20801,46 @@ if (data !== null) {{
             "The link for this computer works without Tailscale.")
 
         ver_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        
+
         cur_v = _get_version_display()
         ver_lbl = Gtk.Label(xalign=0)
         ver_lbl.set_markup(f"Version: <b>{cur_v}</b>")
-        
+
         chk_btn = Gtk.Button(label="Check for Updates")
         chk_btn.set_tooltip_text("Check GitHub releases for the latest version")
-        
+
         notes_btn = Gtk.Button(label="📜 Release Notes")
         notes_btn.set_no_show_all(True)
         notes_btn.set_visible(False)
-        
+
         status_lbl = Gtk.Label(label="", xalign=0)
-        chk_btn.connect("clicked", lambda _b: self._trigger_update_check(manual=True, status_label=status_lbl, notes_btn=notes_btn, parent_dialog=dialog))
-        
+
+        ch_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ch_box.pack_start(Gtk.Label(label="Release channel:", xalign=0), False, False, 0)
+        ch_combo = Gtk.ComboBoxText()
+        ch_combo.append("stable", "Stable (official releases)")
+        ch_combo.append("develop", "Develop (includes pre-releases)")
+        ch_combo.set_active_id(_normalize_update_channel(s.get("update_channel")))
+        ch_box.pack_start(ch_combo, False, False, 0)
+
+        ch_hint = Gtk.Label(
+            label="Stable tracks official releases; Develop includes pre-releases (e.g. Rust previews). Switching channels can upgrade or downgrade.",
+            xalign=0)
+        ch_hint.set_line_wrap(True)
+        ch_hint.get_style_context().add_class("session-sub")
+
+        def _on_channel_changed(_cb):
+            self._save_settings({"update_channel": ch_combo.get_active_id() or "stable"})
+            status_lbl.set_text("")
+            notes_btn.set_visible(False)
+
+        ch_combo.connect("changed", _on_channel_changed)
+        chk_btn.connect(
+            "clicked",
+            lambda _b: self._trigger_update_check(
+                manual=True, status_label=status_lbl, notes_btn=notes_btn,
+                parent_dialog=dialog, channel=ch_combo.get_active_id() or "stable"))
+
         ver_box.pack_start(ver_lbl, False, False, 0)
         ver_box.pack_start(chk_btn, False, False, 0)
         ver_box.pack_start(notes_btn, False, False, 0)
@@ -20658,7 +20868,7 @@ if (data !== null) {{
         ) + (("Remote", (remote_on, remote_send, remote_files, tsst_row, ts_row,
                           remote_link, local_link, remote_note,
                           up_lbl, up_row)),) + (
-            ("About", (ver_box,)),
+            ("About", (ver_box, ch_box, ch_hint)),
         )
         for name, widgets in pages:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
@@ -20720,7 +20930,8 @@ if (data !== null) {{
                                      "term_font": t_font,
                                      "term_font_size": t_sz,
                                      "term_line_spacing": t_line_spacing,
-                                     "sidebar_position": side_id})
+                                     "sidebar_position": side_id,
+                                     "update_channel": ch_combo.get_active_id() or "stable"})
                 old_tg = self._tg_load_secrets()
                 self._tg_save_secrets(tg_token.get_text(),
                                       tg_chat.get_text())
