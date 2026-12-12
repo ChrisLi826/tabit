@@ -235,6 +235,107 @@ class TestUpdatePull(unittest.TestCase):
             self.pull()
         self.assertIn("fetch", str(cm.exception))
 
+    def test_source_skips_checkout_when_allow_pull_false(self):
+        self.new_upstream()
+        here = git(self.me, "rev-parse", "HEAD")
+        fetched = []
+
+        def fetch(ver, log):
+            fetched.append(ver)
+            return "/tmp/release-switch"
+
+        got = tabit._update_source_dir(
+            self.me, "v2.4.4-dev.1", self.log.append, lambda *_a: None,
+            fetch, allow_pull=False)
+        self.assertEqual(got, "/tmp/release-switch")
+        self.assertEqual(fetched, ["v2.4.4-dev.1"])
+        self.assertEqual(git(self.me, "rev-parse", "HEAD"), here)
+
+
+class TestReleaseChannels(unittest.TestCase):
+
+    def test_version_ordering_handles_prereleases_and_git_describe(self):
+        p = tabit._parse_release_version
+        order = [
+            "v2.4.2.5",
+            "v2.4.3",
+            "v2.4.3-4-gabcdef0",
+            "v2.4.4-dev.1",
+            "v2.4.4-dev.2",
+            "v2.4.4-dev.10",
+            "v2.4.4",
+            "v3.0.0-alpha.1",
+            "v3.0.0-dev.1",
+            "v3.0.0",
+        ]
+        # git describe suffix strips to core v2.4.3
+        self.assertEqual(p("v2.4.3-4-gabcdef0"), p("v2.4.3"))
+        strict = [v for v in order if v != "v2.4.3-4-gabcdef0"]
+        for earlier, later in zip(strict, strict[1:]):
+            self.assertLess(p(earlier), p(later), f"{earlier} should be < {later}")
+
+    def test_select_channel_releases_filters_and_sorts(self):
+        releases = [
+            {"tag_name": "v2.4.5", "draft": True, "prerelease": False},
+            {"tag_name": "v2.4.4", "draft": False, "prerelease": False},
+            {"tag_name": "v3.0.0-dev.1", "draft": False, "prerelease": True},
+            {"tag_name": "v2.4.3", "draft": False, "prerelease": False},
+        ]
+        stable = [r["tag_name"] for r in tabit._select_channel_releases(releases, "stable")]
+        develop = [r["tag_name"] for r in tabit._select_channel_releases(releases, "develop")]
+        self.assertEqual(stable, ["v2.4.4", "v2.4.3"])
+        self.assertEqual(develop, ["v3.0.0-dev.1", "v2.4.4", "v2.4.3"])
+        self.assertEqual(tabit._normalize_update_channel("Develop"), "develop")
+        self.assertEqual(tabit._normalize_update_channel("weird"), "stable")
+
+    def test_pick_release_asset_matches_linux_arch_and_trusted_host(self):
+        rel = {
+            "tag_name": "v3.0.0-dev.1",
+            "assets": [
+                {"name": "tabit-macos-arm64.tar.gz",
+                 "browser_download_url": "https://github.com/ChrisLi826/tabit/releases/download/v3.0.0-dev.1/tabit-macos-arm64.tar.gz"},
+                {"name": "tabit-linux-x86_64.tar.gz",
+                 "browser_download_url": "https://github.com/ChrisLi826/tabit/releases/download/v3.0.0-dev.1/tabit-linux-x86_64.tar.gz"},
+                {"name": "tabit-linux-arm64.tar.gz",
+                 "browser_download_url": "https://github.com/ChrisLi826/tabit/releases/download/v3.0.0-dev.1/tabit-linux-arm64.tar.gz"},
+            ],
+        }
+        self.assertIn("tabit-linux-x86_64.tar.gz", tabit._pick_release_asset(rel, "x86_64"))
+        self.assertIn("tabit-linux-arm64.tar.gz", tabit._pick_release_asset(rel, "aarch64"))
+        untrusted = {
+            "assets": [
+                {"name": "tabit-linux-x86_64.tar.gz",
+                 "browser_download_url": "https://evil.example/tabit-linux-x86_64.tar.gz"},
+            ],
+        }
+        self.assertEqual(tabit._pick_release_asset(untrusted, "x86_64"), "")
+
+    def test_fetch_release_source_accepts_prebuilt_binary_archive(self):
+        import io
+        import tarfile
+        from unittest import mock
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, content in (("pkg/install.sh", b"#!/bin/sh\n"), ("pkg/tabit", b"\x7fELF")):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                tf.addfile(info, io.BytesIO(content))
+        buf.seek(0)
+
+        class FakeResp:
+            def __enter__(self):
+                return buf
+            def __exit__(self, *_a):
+                return False
+
+        with tempfile.TemporaryDirectory() as cache_dir, \
+                mock.patch.object(tabit.GLib, "get_user_cache_dir", return_value=cache_dir), \
+                mock.patch.object(tabit.urllib.request, "urlopen", return_value=FakeResp()):
+            asset_url = "https://github.com/ChrisLi826/tabit/releases/download/v3.0.0-dev.1/tabit-linux-x86_64.tar.gz"
+            got = tabit.Tabit._fetch_release_source("v3.0.0-dev.1", asset_url=asset_url)
+        self.assertTrue(got.endswith("/pkg"))
+
 
 if __name__ == "__main__":
     unittest.main()

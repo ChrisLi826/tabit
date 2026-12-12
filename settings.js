@@ -103,7 +103,11 @@ async function drawSettings() {
   } else if (lg && lg.state === "failed") {
     login = `<div class="err">Login stopped: ${esc(lg.msg || "")}</div>`;
   }
-  let upd = `<div class="row"><button id="supcheck">Check for updates</button></div><div id="supinfo"></div>`;
+  const ch = st.update_channel === "develop" ? "develop" : "stable";
+  let upd = `<div class="pathline"><label for="supchan" style="margin:0;flex:none">Channel</label><select id="supchan">
+      <option value="stable"${ch === "stable" ? " selected" : ""}>Stable (official releases)</option>
+      <option value="develop"${ch === "develop" ? " selected" : ""}>Develop (includes pre-releases)</option>
+    </select><button id="supcheck" style="flex:none">Check for updates</button></div><div id="supinfo"></div>`;
   if (up && up.state === "running") {
     upd = `<div class="dim">Updating to ${esc(up.latest)}… tabit restarts by itself when done.</div>
       <pre class="slog">${esc((up.log || []).slice(-8).join("\n"))}</pre>`;
@@ -172,15 +176,28 @@ async function drawSettings() {
   for (const b of $("sbody").querySelectorAll(".slogin")) b.onclick = () => run(() => admin("login-start", { cli: b.dataset.c, name: b.dataset.n }));
   $("saddacct").onclick = () => run(() => admin("account-add", { cli: $("snewcli") ? $("snewcli").value : "claude", name: $("snewacct").value.trim() }));
   if ($("scodego")) $("scodego").onclick = () => run(() => admin("login-code", { code: $("scode").value.trim() }));
+  if ($("supchan")) $("supchan").onchange = async () => {
+    const val = $("supchan").value;
+    $("supinfo").innerHTML = "";
+    try { await admin("set", { update_channel: val }); settingsMsg("saved"); }
+    catch (e) { settingsMsg(e.message || String(e), true); drawSettings(); }
+  };
   if ($("supcheck")) $("supcheck").onclick = async () => {
     $("supinfo").innerHTML = `<div class="dim">Checking…</div>`;
     try {
       const r = await admin("update-check");
-      $("supinfo").innerHTML = r.newer
-        ? `<div class="dim">New: <b>${esc(r.latest)}</b></div><div class="row"><button id="supgo" class="go">Update now</button></div>`
-        : `<div class="dim">✓ ${esc(r.current)} is the newest.</div>`;
+      const ch = r.channel || ($("supchan") ? $("supchan").value : "stable");
+      const canSwitch = !!(r.newer || r.downgrade || r.can_switch);
+      if (r.newer) {
+        $("supinfo").innerHTML = `<div class="dim">New (${esc(ch)}): <b>${esc(r.latest)}</b></div><div class="row"><button id="supgo" class="go">Update now</button></div>`;
+      } else if (canSwitch) {
+        $("supinfo").innerHTML = `<div class="dim">Switch to ${esc(ch)}: <b>${esc(r.latest)}</b></div><div class="row"><button id="supgo" class="go">Switch now</button></div>`;
+      } else {
+        $("supinfo").innerHTML = `<div class="dim">✓ ${esc(r.current)} is the newest (${esc(ch)}).</div>`;
+      }
       if ($("supgo")) $("supgo").onclick = () => {
-        if (confirm(`Update to ${r.latest}?\n\ntabit restarts by itself when done: tabs outside tmux close.`)) run(() => admin("update"));
+        const verb = r.downgrade ? "Switch" : "Update";
+        if (confirm(`${verb} to ${r.latest}?\n\ntabit restarts by itself when done: tabs outside tmux close.`)) run(() => admin("update"));
       };
     } catch (e) { $("supinfo").innerHTML = ""; settingsMsg(e.message || String(e), true); }
   };
