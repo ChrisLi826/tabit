@@ -38,10 +38,10 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Test and build native tty_shim
+      - name: Test and build Rust workspace
         run: |
-          cargo test --manifest-path rust/tty_shim/Cargo.toml
-          cargo build --release --manifest-path rust/tty_shim/Cargo.toml
+          cargo test --manifest-path rust/Cargo.toml --workspace
+          cargo build --release --manifest-path rust/Cargo.toml --workspace
 
       - name: Package tabit-linux-x86_64.tar.gz
         run: |
@@ -52,10 +52,13 @@ jobs:
              agent_status.py grok_status_hook.py tabit_chrome.toml \
              release-codenames.json tabit.svg tabit-app.svg \
              tabit-remote.svg tabit-remote-app.svg "dist/${PKG}/"
-          cp rust/tty_shim/target/release/tty_shim "dist/${PKG}/tty_shim"
+          cp rust/target/release/tty_shim "dist/${PKG}/tty_shim"
+          cp rust/target/release/tabit-tabs "dist/${PKG}/tabit-tabs"
+          cp rust/target/release/grok_status_hook "dist/${PKG}/grok_status_hook"
           chmod 755 "dist/${PKG}/install.sh" "dist/${PKG}/tabit.py" \
                     "dist/${PKG}/tty_shim" "dist/${PKG}/tty_shim.py" \
-                    "dist/${PKG}/tabit-tabs" "dist/${PKG}/sudo_askpass.py"
+                    "dist/${PKG}/tabit-tabs" "dist/${PKG}/grok_status_hook" \
+                    "dist/${PKG}/sudo_askpass.py"
           cp -a agent-detection vendor "dist/${PKG}/"
           tar -C dist -czf "dist/tabit-linux-x86_64.tar.gz" "${PKG}"
 

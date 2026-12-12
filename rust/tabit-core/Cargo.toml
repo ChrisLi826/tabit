@@ -1,0 +1,12 @@
+[package]
+name = "tabit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core state, version selection, and AI agent screen detection for tabit"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+regex.workspace = true

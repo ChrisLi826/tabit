@@ -42,6 +42,8 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
 install -m 755 tabit.py "$HOME/.local/bin/tabit"
 if [ -x "./tty_shim" ]; then
     install -m 755 "./tty_shim" "$HOME/.local/bin/tty_shim"
+elif [ -x "./rust/target/release/tty_shim" ]; then
+    install -m 755 "./rust/target/release/tty_shim" "$HOME/.local/bin/tty_shim"
 elif [ -x "./rust/tty_shim/target/release/tty_shim" ]; then
     install -m 755 "./rust/tty_shim/target/release/tty_shim" "$HOME/.local/bin/tty_shim"
 fi
@@ -51,6 +53,11 @@ install -m 644 tabit.svg "$HOME/.local/share/icons/hicolor/scalable/apps/tabit.s
 install -m 644 agent_detect.py "$HOME/.local/share/tabit/agent_detect.py"
 install -m 644 agent_status.py "$HOME/.local/share/tabit/agent_status.py"
 install -m 644 grok_status_hook.py "$HOME/.local/share/tabit/grok_status_hook.py"
+if [ -x "./grok_status_hook" ]; then
+    install -m 755 "./grok_status_hook" "$HOME/.local/share/tabit/grok_status_hook"
+elif [ -x "./rust/target/release/grok_status_hook" ]; then
+    install -m 755 "./rust/target/release/grok_status_hook" "$HOME/.local/share/tabit/grok_status_hook"
+fi
 install -m 644 tabit_chrome.toml "$HOME/.local/share/tabit/tabit_chrome.toml"
 # Settings > Remote: the status page tabit serves over Tailscale
 install -m 644 remote.html "$HOME/.local/share/tabit/remote.html"
@@ -58,7 +65,13 @@ install -m 644 remote.html "$HOME/.local/share/tabit/remote.html"
 install -m 644 chat.html "$HOME/.local/share/tabit/chat.html"
 install -m 644 settings.js "$HOME/.local/share/tabit/settings.js"
 install -m 644 tabit_chat.py "$HOME/.local/share/tabit/tabit_chat.py"
-install -m 755 tabit-tabs "$HOME/.local/bin/tabit-tabs"
+if [ -x "./tabit-tabs" ] && file "./tabit-tabs" 2>/dev/null | grep -q "ELF"; then
+    install -m 755 "./tabit-tabs" "$HOME/.local/bin/tabit-tabs"
+elif [ -x "./rust/target/release/tabit-tabs" ]; then
+    install -m 755 "./rust/target/release/tabit-tabs" "$HOME/.local/bin/tabit-tabs"
+else
+    install -m 755 tabit-tabs "$HOME/.local/bin/tabit-tabs"
+fi
 install -m 644 tabit.svg tabit-app.svg tabit-remote.svg tabit-remote-app.svg "$HOME/.local/share/tabit/"
 install -m 755 sudo_askpass.py "$HOME/.local/share/tabit/sudo_askpass.py"
 rm -rf "$HOME/.local/share/tabit/agent-detection" "$HOME/.local/share/tabit/vendor"

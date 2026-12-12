@@ -158,7 +158,10 @@ class TestLateReply(unittest.TestCase):
         self._run_late_reply([sys.executable, os.path.join(ROOT, "tty_shim.py")])
 
     def test_rust_binary_late_answer_and_resize(self):
-        native = os.path.join(ROOT, "rust", "tty_shim", "target", "release", "tty_shim")
+        native = os.path.join(ROOT, "rust", "target", "release", "tty_shim")
+        if not (os.path.isfile(native) and os.access(native, os.X_OK)):
+            native = os.path.join(
+                ROOT, "rust", "tty_shim", "target", "release", "tty_shim")
         if not (os.path.isfile(native) and os.access(native, os.X_OK)):
             self.skipTest("rust tty_shim release binary not built")
         self._run_late_reply([native])

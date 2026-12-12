@@ -1,0 +1,299 @@
+//! Release version comparison, Stable/Develop channel filter, and asset picker.
+
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+
+pub const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/ChrisLi826/tabit/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Develop,
+}
+
+/// Normalize channel strings (`"develop"` -> Develop, everything else -> Stable).
+pub fn normalize_update_channel(val: &str) -> UpdateChannel {
+    if val.trim().eq_ignore_ascii_case("develop") {
+        UpdateChannel::Develop
+    } else {
+        UpdateChannel::Stable
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreToken {
+    Num(u64),
+    Text(String),
+}
+
+impl Ord for PreToken {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (PreToken::Num(a), PreToken::Num(b)) => a.cmp(b),
+            (PreToken::Num(_), PreToken::Text(_)) => Ordering::Less,
+            (PreToken::Text(_), PreToken::Num(_)) => Ordering::Greater,
+            (PreToken::Text(a), PreToken::Text(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreToken {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseVersion {
+    core: [u64; 4],
+    is_final: bool,
+    pre: Vec<PreToken>,
+}
+
+impl Ord for ReleaseVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| self.is_final.cmp(&other.is_final))
+            .then_with(|| self.pre.cmp(&other.pre))
+    }
+}
+
+impl PartialOrd for ReleaseVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn strip_git_describe_suffix(s: &str) -> &str {
+    let base = s.strip_suffix("-dirty").unwrap_or(s);
+    let Some(g_pos) = base.rfind("-g") else {
+        return s;
+    };
+    let hash = &base[g_pos + 2..];
+    if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return s;
+    }
+    let before_g = &base[..g_pos];
+    let Some(dash_pos) = before_g.rfind('-') else {
+        return s;
+    };
+    let commits = &before_g[dash_pos + 1..];
+    if !commits.is_empty() && commits.chars().all(|c| c.is_ascii_digit()) {
+        &before_g[..dash_pos]
+    } else {
+        s
+    }
+}
+
+/// Parse a release tag matching Python `_parse_release_version`.
+pub fn parse_release_version(tag: &str) -> ReleaseVersion {
+    let raw = tag.trim().trim_start_matches('v');
+    let raw = strip_git_describe_suffix(raw);
+    if raw.is_empty() {
+        return ReleaseVersion {
+            core: [0, 0, 0, 0],
+            is_final: true,
+            pre: Vec::new(),
+        };
+    }
+    let (core_str, pre_str) = match raw.find('-') {
+        Some(idx) => (&raw[..idx], &raw[idx + 1..]),
+        None => (raw, ""),
+    };
+    let nums: Vec<u64> = core_str
+        .split('.')
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if nums.is_empty() {
+        return ReleaseVersion {
+            core: [0, 0, 0, 0],
+            is_final: true,
+            pre: Vec::new(),
+        };
+    }
+    let mut core = [0u64; 4];
+    for (i, n) in nums.into_iter().take(4).enumerate() {
+        core[i] = n;
+    }
+    if pre_str.is_empty() {
+        return ReleaseVersion {
+            core,
+            is_final: true,
+            pre: Vec::new(),
+        };
+    }
+    let pre = pre_str
+        .split(['.', '-'])
+        .filter(|t| !t.is_empty())
+        .map(|tok| {
+            if tok.chars().all(|c| c.is_ascii_digit()) {
+                PreToken::Num(tok.parse::<u64>().unwrap_or(0))
+            } else {
+                PreToken::Text(tok.to_ascii_lowercase())
+            }
+        })
+        .collect();
+    ReleaseVersion {
+        core,
+        is_final: false,
+        pre,
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReleaseAsset {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub browser_download_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReleaseInfo {
+    #[serde(default)]
+    pub tag_name: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub tarball_url: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
+}
+
+/// Filter non-draft releases for `channel` and sort newest first.
+pub fn select_channel_releases(
+    releases: &[ReleaseInfo],
+    channel: UpdateChannel,
+) -> Vec<ReleaseInfo> {
+    let mut kept: Vec<ReleaseInfo> = releases
+        .iter()
+        .filter(|r| {
+            if r.draft || r.tag_name.trim().is_empty() {
+                return false;
+            }
+            if channel == UpdateChannel::Stable && r.prerelease {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+    kept.sort_by(|a, b| {
+        parse_release_version(&b.tag_name).cmp(&parse_release_version(&a.tag_name))
+    });
+    kept
+}
+
+/// Return trusted Linux tarball asset URL matching `machine` (e.g. `x86_64`), if present.
+pub fn pick_release_asset(release: &ReleaseInfo, machine: &str) -> Option<String> {
+    let arch = machine.trim().to_ascii_lowercase();
+    let tokens: &[&str] = match arch.as_str() {
+        "x86_64" | "amd64" => &["x86_64", "amd64"],
+        "aarch64" | "arm64" => &["aarch64", "arm64"],
+        "" => return None,
+        other => {
+            for asset in &release.assets {
+                let name = asset.name.trim().to_ascii_lowercase();
+                let url = asset.browser_download_url.trim();
+                if name.contains("linux")
+                    && name.contains(other)
+                    && (name.ends_with(".tar.gz") || name.ends_with(".tgz"))
+                    && url.starts_with(TRUSTED_RELEASE_PREFIX)
+                {
+                    return Some(url.to_string());
+                }
+            }
+            return None;
+        }
+    };
+    for asset in &release.assets {
+        let name = asset.name.trim().to_ascii_lowercase();
+        let url = asset.browser_download_url.trim();
+        if name.contains("linux")
+            && tokens.iter().any(|t| name.contains(t))
+            && (name.ends_with(".tar.gz") || name.ends_with(".tgz"))
+            && url.starts_with(TRUSTED_RELEASE_PREFIX)
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prerelease_ordering_matches_python() {
+        let tags = [
+            "v2.4.3",
+            "v2.5.0",
+            "v3.0.0-alpha.1",
+            "v3.0.0-dev.1",
+            "v3.0.0-dev.2",
+            "v3.0.0-dev.10",
+            "v3.0.0-rc.1",
+            "v3.0.0",
+            "v3.0.0.1",
+        ];
+        let mut parsed: Vec<(ReleaseVersion, &str)> = tags
+            .iter()
+            .rev()
+            .map(|&t| (parse_release_version(t), t))
+            .collect();
+        parsed.sort_by(|a, b| a.0.cmp(&b.0));
+        let ordered: Vec<&str> = parsed.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(ordered, tags);
+        assert_eq!(
+            parse_release_version("v2.5.0-3-g1234abcd-dirty"),
+            parse_release_version("v2.5.0")
+        );
+    }
+
+    #[test]
+    fn channel_filter_and_asset_pick() {
+        let rels = vec![
+            ReleaseInfo {
+                tag_name: "v3.0.0-dev.2".into(),
+                name: "v3.0.0-dev.2".into(),
+                draft: false,
+                prerelease: true,
+                tarball_url: "".into(),
+                body: "".into(),
+                assets: vec![ReleaseAsset {
+                    name: "tabit-linux-x86_64.tar.gz".into(),
+                    browser_download_url: format!(
+                        "{TRUSTED_RELEASE_PREFIX}releases/download/v3.0.0-dev.2/tabit-linux-x86_64.tar.gz"
+                    ),
+                }],
+            },
+            ReleaseInfo {
+                tag_name: "v2.5.0".into(),
+                name: "v2.5.0".into(),
+                draft: false,
+                prerelease: false,
+                tarball_url: "".into(),
+                body: "".into(),
+                assets: vec![],
+            },
+        ];
+        let stable = select_channel_releases(&rels, UpdateChannel::Stable);
+        assert_eq!(stable.len(), 1);
+        assert_eq!(stable[0].tag_name, "v2.5.0");
+
+        let dev = select_channel_releases(&rels, UpdateChannel::Develop);
+        assert_eq!(dev.len(), 2);
+        assert_eq!(dev[0].tag_name, "v3.0.0-dev.2");
+        assert!(pick_release_asset(&dev[0], "x86_64").is_some());
+        assert!(pick_release_asset(&dev[0], "aarch64").is_none());
+    }
+}

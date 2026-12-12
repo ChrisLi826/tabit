@@ -660,7 +660,7 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v3.0.0-dev.2"
+APP_VERSION = "v3.0.0-dev.3"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
 APP_CODENAME = "Develop Preview"
@@ -2975,10 +2975,22 @@ def _ensure_claude_hooks():
         print(f"[tabit] cannot write {CLAUDE_HOOKS_FILE}: {e}", file=sys.stderr)
 
 
+def _grok_hook_script():
+    """Prefer native Rust grok_status_hook when installed beside the script."""
+    default = os.path.expanduser("~/.local/share/tabit/grok_status_hook.py")
+    if GROK_HOOK_SCRIPT == default:
+        native = os.path.join(os.path.dirname(GROK_HOOK_SCRIPT), "grok_status_hook")
+        if os.path.isfile(native) and os.access(native, os.X_OK):
+            return native
+    return GROK_HOOK_SCRIPT
+
+
 def _grok_hook_command(hook_dir, script):
     """One shell command for every Grok status event. Exit 0 if it cannot
     run: a Stop hook that exits 2 keeps the agent working."""
-    return "python3 %s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
+    if script.endswith(".py"):
+        return "python3 %s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
+    return "%s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
 
 
 def _grok_hooks_settings(hook_dir, script):
@@ -3011,7 +3023,7 @@ def _ensure_grok_hooks():
     """Write the hooks file Grok reads the next time it starts. A Grok
     that is already running keeps the copy it loaded. Only rewrite when
     the text changed, so a running Grok is not told the file moved."""
-    want = _grok_hooks_settings(AGENT_HOOK_DIR, GROK_HOOK_SCRIPT)
+    want = _grok_hooks_settings(AGENT_HOOK_DIR, _grok_hook_script())
     try:
         os.makedirs(AGENT_HOOK_DIR, mode=0o700, exist_ok=True)
         with open(GROK_HOOKS_FILE) as f:
