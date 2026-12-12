@@ -47,7 +47,8 @@ GONE_AFTER = 6               # looks without its tab before an automatic mirror 
 IDLE_STOP = 20 * 60          # an idle chat gives its process back after this
 MAX_SEND = 20000             # one message, in characters: 3 bytes each still fit 64 KB
 KEEP_TEXT = 4000             # a tool's input or result, in characters
-LOAD_EVENTS = 5000           # newest events read back from disk
+LOAD_EVENTS = 5000           # newest events scanned for switch handoff/lookup
+MEM_EVENTS = 200             # newest events kept resident per chat/group in RAM
 
 TABS_TOOL = os.path.expanduser("~/.local/bin/tabit-tabs")
 
@@ -1477,16 +1478,66 @@ def quoted(reply, text):
     return '[In reply to %s: "%s"]\n%s' % (reply["who"], reply["snip"], text)
 
 
+def _read_jsonl_tail(path, max_lines):
+    """Read up to max_lines trailing lines from a file without scanning from top.
+
+    Returns (lines, has_more) where has_more is True if earlier non-empty
+    lines exist on disk before the returned tail.
+    """
+    if max_lines <= 0:
+        return [], False
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            if end == 0:
+                return [], False
+            chunk = 65536
+            pos = end
+            buf = b""
+            newlines = 0
+            while pos > 0 and newlines <= max_lines + 1:
+                read_sz = min(chunk, pos)
+                pos -= read_sz
+                f.seek(pos)
+                data = f.read(read_sz)
+                newlines += data.count(b"\n")
+                buf = data + buf
+    except OSError:
+        return [], False
+    raw_lines = [ln for ln in buf.splitlines() if ln]
+    has_more = pos > 0 or len(raw_lines) > max_lines
+    if len(raw_lines) > max_lines:
+        raw_lines = raw_lines[-max_lines:]
+    return [ln.decode("utf-8", errors="replace") for ln in raw_lines], has_more
+
+
+def _parse_event_line(line):
+    """Parse one line from events.jsonl or return None if invalid."""
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(ev, dict) and isinstance(ev.get("seq"), int):
+        if ev.get("t") == "user" and isinstance(ev.get("text"), str):
+            ev["text"] = _unpaste(ev["text"])    # saved before the tags went
+        return ev
+    return None
+
+
 class _Log:
     """Numbered events on disk and in memory, and the pages that wait on them."""
 
     def quote(self, seq):
         """{"seq", "who", "snip"} for a message the user replies to, or None when
-        it is not a message of this log (or is too old to be kept)."""
+        it is not a message of this log."""
         if not isinstance(seq, int) or isinstance(seq, bool):
             return None
         with self.cond:
             ev = next((e for e in reversed(self.events) if e["seq"] == seq), None)
+            has_older = self._has_older
+        if ev is None and has_older:
+            ev = self._disk_find_seq(seq)
         if not ev or ev["t"] not in ("user", "text", "say") or not ev.get("text"):
             return None
         return {"seq": seq, "who": "You" if ev["t"] == "user" else ev.get("name") or "Claude",
@@ -1497,6 +1548,8 @@ class _Log:
         self._meta_lock = threading.Lock()
         self.events = []             # kept events, each with a "seq"
         self.seq = 0
+        self._has_older = False
+        self._last_msg = None
         self.listeners = []          # fn(source, event or None), on every change
         self._load_events()
 
@@ -1504,21 +1557,67 @@ class _Log:
         return os.path.join(self.dir, "events.jsonl")
 
     def _load_events(self):
-        try:
-            with open(self._events_path(), encoding="utf-8") as f:
-                lines = collections.deque(f, maxlen=LOAD_EVENTS)
-        except OSError:
+        path = self._events_path()
+        lines, has_more = _read_jsonl_tail(path, MEM_EVENTS)
+        if not lines and not has_more:
             return
+        self._has_older = has_more
         for line in lines:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(ev, dict) and isinstance(ev.get("seq"), int):
-                if ev.get("t") == "user" and isinstance(ev.get("text"), str):
-                    ev["text"] = _unpaste(ev["text"])    # saved before the tags went
+            ev = _parse_event_line(line)
+            if ev is not None:
                 self.events.append(ev)
                 self.seq = max(self.seq, ev["seq"])
+                if ev.get("t") in ("user", "text", "say"):
+                    self._last_msg = ev
+        if self._last_msg is None and self._has_older:
+            wider, _ = _read_jsonl_tail(path, LOAD_EVENTS)
+            for line in reversed(wider):
+                ev = _parse_event_line(line)
+                if ev is not None and ev.get("t") in ("user", "text", "say"):
+                    self._last_msg = ev
+                    break
+
+    def _disk_events_before(self, seq, limit):
+        out = collections.deque(maxlen=limit)
+        try:
+            with open(self._events_path(), encoding="utf-8") as f:
+                for line in f:
+                    ev = _parse_event_line(line)
+                    if ev is None:
+                        continue
+                    if ev["seq"] >= seq:
+                        break
+                    out.append(ev)
+        except OSError:
+            return []
+        return list(out)
+
+    def _disk_events_since(self, seq, limit=None):
+        out = collections.deque(maxlen=limit) if limit else []
+        try:
+            with open(self._events_path(), encoding="utf-8") as f:
+                for line in f:
+                    ev = _parse_event_line(line)
+                    if ev is not None and ev["seq"] > seq:
+                        out.append(ev)
+        except OSError:
+            return []
+        return list(out)
+
+    def _disk_find_seq(self, seq):
+        try:
+            with open(self._events_path(), encoding="utf-8") as f:
+                for line in f:
+                    ev = _parse_event_line(line)
+                    if ev is None:
+                        continue
+                    if ev["seq"] == seq:
+                        return ev
+                    if ev["seq"] > seq:
+                        break
+        except OSError:
+            return None
+        return None
 
     def _save_meta(self):
         # requests, the reader, the mirror and a group all save: one at a time
@@ -1543,9 +1642,12 @@ class _Log:
             self.seq += 1
             ev["seq"] = self.seq
             ev["ts"] = ev.get("ts") or round(time.time(), 2)      # a mirrored line brings its own time
+            if ev.get("t") in ("user", "text", "say"):
+                self._last_msg = ev
             self.events.append(ev)
-            if len(self.events) > LOAD_EVENTS:
-                del self.events[:len(self.events) - LOAD_EVENTS]
+            if len(self.events) > MEM_EVENTS:
+                del self.events[:len(self.events) - MEM_EVENTS]
+                self._has_older = True
             try:
                 os.makedirs(self.dir, exist_ok=True)
                 with open(self._events_path(), "a", encoding="utf-8") as f:
@@ -1558,11 +1660,34 @@ class _Log:
     def since(self, seq, limit=None):
         with self.cond:
             evs = [e for e in self.events if e["seq"] > seq]
+            has_older = self._has_older
+            oldest_seq = self.events[0]["seq"] if self.events else None
+        if has_older and (oldest_seq is None or seq + 1 < oldest_seq):
+            if limit is None or len(evs) < limit:
+                disk_evs = self._disk_events_since(seq, limit)
+                if disk_evs:
+                    seen = {e["seq"] for e in disk_evs}
+                    for e in evs:
+                        if e["seq"] not in seen:
+                            disk_evs.append(e)
+                    disk_evs.sort(key=lambda e: e["seq"])
+                    return disk_evs[-limit:] if limit else disk_evs
         return evs[-limit:] if limit else evs
 
     def before(self, seq, limit=200):
         with self.cond:
             evs = [e for e in self.events if e["seq"] < seq]
+            has_older = self._has_older
+            oldest_seq = self.events[0]["seq"] if self.events else None
+        if has_older and (len(evs) < limit or oldest_seq is None or seq <= oldest_seq):
+            disk_evs = self._disk_events_before(seq, limit)
+            if disk_evs:
+                seen = {e["seq"] for e in disk_evs}
+                for e in evs:
+                    if e["seq"] not in seen:
+                        disk_evs.append(e)
+                disk_evs.sort(key=lambda e: e["seq"])
+                return disk_evs[-limit:]
         return evs[-limit:]
 
 
@@ -1639,8 +1764,13 @@ class Chat(_Log):
         return "waiting" if self.pending else "working"
 
     def summary(self):
-        last = next((e for e in reversed(self.events)
-                     if e["t"] in ("user", "text")), None)
+        with self.cond:
+            last = next((e for e in reversed(self.events)
+                         if e["t"] in ("user", "text")), None)
+            if last is None:
+                cand = getattr(self, "_last_msg", None)
+                if cand and cand.get("t") in ("user", "text"):
+                    last = cand
         return {"id": self.id, "title": self.meta["title"],
                 "cwd": self.meta["cwd"], "account": self.login(),
                 "mode": self.meta["mode"], "model": self.meta.get("model", ""),
@@ -1719,7 +1849,18 @@ class Chat(_Log):
         """Files Claude wrote or edited in this chat (newest first) and the totals."""
         files, seen, cost, turns = [], set(), 0.0, 0
         with self.cond:
+            has_older = self._has_older
             events = list(self.events)
+        if has_older and os.path.isfile(self._events_path()):
+            events = []
+            try:
+                with open(self._events_path(), encoding="utf-8") as f:
+                    for line in f:
+                        ev = _parse_event_line(line)
+                        if ev is not None:
+                            events.append(ev)
+            except OSError:
+                pass
         for ev in reversed(events):
             if ev["t"] == "done":
                 turns += 1
@@ -1942,9 +2083,16 @@ class Chat(_Log):
         left = dict(self.meta.get("left") or {})
         with self.cond:
             events = list(self.events)
+            has_older = self._has_older
             left[old] = self.seq            # what the old one has seen, for a switch back
+        since = left.get(cli, 0) if out.get("resumed") else 0
+        if has_older and (not events or since < events[0]["seq"]):
+            tail, _ = _read_jsonl_tail(self._events_path(), LOAD_EVENTS)
+            loaded = [e for e in (_parse_event_line(ln) for ln in tail) if e is not None]
+            if loaded:
+                events = loaded
         unanswered = _has_unanswered_user(events)
-        text = handoff_text(events, old, cli, left.get(cli, 0) if out.get("resumed") else 0,
+        text = handoff_text(events, old, cli, since,
                             bool(out.get("resumed")), unanswered=unanswered)
         self.meta["tab"] = {k: v for k, v in dict(self.meta["tab"], cli=cli).items()
                             if k not in ("model", "effort", "account")}
@@ -2286,6 +2434,15 @@ class Chat(_Log):
         with self.cond:
             for e in reversed(self.events):
                 if (e["t"] in ("user", "text", "say") and e.get("text")
+                        and " ".join(e["text"].split())[:140] == snip):
+                    return e["seq"]
+            has_older = self._has_older
+        if has_older:
+            tail, _ = _read_jsonl_tail(self._events_path(), LOAD_EVENTS)
+            for line in reversed(tail):
+                e = _parse_event_line(line)
+                if (e is not None and e["t"] in ("user", "text", "say")
+                        and e.get("text")
                         and " ".join(e["text"].split())[:140] == snip):
                     return e["seq"]
         return None
@@ -2756,7 +2913,13 @@ class Group(_Log):
         return "waiting" if "waiting" in states else "working" if "working" in states else "idle"
 
     def summary(self):
-        last = next((e for e in reversed(self.events) if e["t"] in ("user", "say")), None)
+        with self.cond:
+            last = next((e for e in reversed(self.events)
+                         if e["t"] in ("user", "say")), None)
+            if last is None:
+                cand = getattr(self, "_last_msg", None)
+                if cand and cand.get("t") in ("user", "say"):
+                    last = cand
         return {"id": self.id, "title": self.meta["title"], "kind": "group",
                 "state": self.state, "updated": last["ts"] if last and last.get("ts")
                 else self.meta.get("created") or self.meta.get("updated", 0),
