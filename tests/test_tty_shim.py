@@ -68,9 +68,22 @@ class TestGuard(unittest.TestCase):
         argv = ["/bin/sh", "-c", "exec bash"]
         self.assertEqual(_guard_tmux_client(argv), argv)
 
+    def test_prefers_native_tty_shim_binary(self):
+        from unittest import mock
+        import tabit as tabit_mod
+
+        fake_bin = "/tmp/tabit-fake-bin/tty_shim"
+        with mock.patch.object(tabit_mod, "_tty_shim_cmd", return_value=[fake_bin]):
+            wrapped = tabit_mod._guard_tmux_client(["tmux", "new-session", "-A", "-s", "demo"])
+            self.assertEqual(wrapped, [fake_bin, "tmux", "new-session", "-A", "-s", "demo"])
+            ai_argv = Tabit._ai_tmux_argv(["/bin/sh", "-c", "exec grok"], "ai-x")
+            ai_wrapped = tabit_mod._guard_tmux_client(ai_argv)
+            self.assertIn(f"exec {fake_bin} tmux attach-session ", ai_wrapped[2])
+            self.assertEqual(tabit_mod._guard_tmux_client(ai_wrapped), ai_wrapped)
+
 
 class TestLateReply(unittest.TestCase):
-    def test_late_answer_does_not_land_in_the_pane(self):
+    def _run_late_reply(self, shim_cmd):
         sock = "tabit-shim-%s" % os.getpid()
         env = os.environ.copy()
         env["TERM"] = "xterm-256color"
@@ -86,8 +99,7 @@ class TestLateReply(unittest.TestCase):
             fcntl.ioctl(slave, termios.TIOCSWINSZ,
                         struct.pack("HHHH", 24, 80, 0, 0))
             proc = subprocess.Popen(
-                [sys.executable, os.path.join(ROOT, "tty_shim.py"),
-                 "tmux", "-L", sock, "-f", "/dev/null", "attach", "-t", "s"],
+                shim_cmd + ["tmux", "-L", sock, "-f", "/dev/null", "attach", "-t", "s"],
                 stdin=slave, stdout=slave, stderr=slave, env=env,
                 start_new_session=True)
             os.close(slave)
@@ -141,6 +153,15 @@ class TestLateReply(unittest.TestCase):
         finally:
             subprocess.run(["tmux", "-L", sock, "kill-server"],
                            stderr=subprocess.DEVNULL)
+
+    def test_late_answer_does_not_land_in_the_pane(self):
+        self._run_late_reply([sys.executable, os.path.join(ROOT, "tty_shim.py")])
+
+    def test_rust_binary_late_answer_and_resize(self):
+        native = os.path.join(ROOT, "rust", "tty_shim", "target", "release", "tty_shim")
+        if not (os.path.isfile(native) and os.access(native, os.X_OK)):
+            self.skipTest("rust tty_shim release binary not built")
+        self._run_late_reply([native])
 
 
 if __name__ == "__main__":

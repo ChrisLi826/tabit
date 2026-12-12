@@ -1,0 +1,77 @@
+name: Release Develop Pre-release
+
+on:
+  push:
+    tags:
+      - 'v*-dev.*'
+      - 'v*-alpha.*'
+      - 'v*-beta.*'
+      - 'v*-rc.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Pre-release tag to build and attach'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Resolve tag
+        id: meta
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test and build native tty_shim
+        run: |
+          cargo test --manifest-path rust/tty_shim/Cargo.toml
+          cargo build --release --manifest-path rust/tty_shim/Cargo.toml
+
+      - name: Package tabit-linux-x86_64.tar.gz
+        run: |
+          PKG="tabit-linux-x86_64"
+          mkdir -p "dist/${PKG}"
+          cp install.sh tabit.py tty_shim.py tabit_chat.py chat.html remote.html \
+             settings.js tabit-tabs sudo_askpass.py agent_detect.py \
+             agent_status.py grok_status_hook.py tabit_chrome.toml \
+             release-codenames.json tabit.svg tabit-app.svg \
+             tabit-remote.svg tabit-remote-app.svg "dist/${PKG}/"
+          cp rust/tty_shim/target/release/tty_shim "dist/${PKG}/tty_shim"
+          chmod 755 "dist/${PKG}/install.sh" "dist/${PKG}/tabit.py" \
+                    "dist/${PKG}/tty_shim" "dist/${PKG}/tty_shim.py" \
+                    "dist/${PKG}/tabit-tabs" "dist/${PKG}/sudo_askpass.py"
+          cp -a agent-detection vendor "dist/${PKG}/"
+          tar -C dist -czf "dist/tabit-linux-x86_64.tar.gz" "${PKG}"
+
+      - name: Upload asset to GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ASSET="dist/tabit-linux-x86_64.tar.gz"
+          NOTES=".release/${TAG}-notes.md"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" -F "$NOTES" "$ASSET"
+            else
+              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" --generate-notes "$ASSET"
+            fi
+          else
+            gh release upload "$TAG" "$ASSET" --clobber
+          fi

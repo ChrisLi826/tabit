@@ -118,6 +118,9 @@ class TestCodenameHistory(unittest.TestCase):
         self.assertEqual(len(vers), len(set(vers)))
 
     def test_app_version_matches_history(self):
+        if "-" in tabit.APP_VERSION:
+            self.assertRegex(tabit.APP_VERSION, r"^v\d+\.\d+\.\d+(?:\.\d+)?-[0-9A-Za-z.-]+$")
+            return
         hit = next(
             (c for c in self.items if c.get("version") == tabit.APP_VERSION),
             None,

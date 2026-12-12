@@ -23,20 +23,28 @@ fi
 # Non-interactive apt (no more config prompts during GUI update).
 export DEBIAN_FRONTEND=noninteractive
 
-$SUDO apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
+if ! dpkg -s python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
     gir1.2-gtksource-4 gir1.2-notify-0.7 python3-markdown python3-yaml \
-    picocom screen
-
-# WebKit for the note Markdown preview: 4.0 on older Ubuntu, 4.1 on 24.04+.
-# Optional - if neither is available the app just runs without the preview.
-$SUDO apt-get install -y gir1.2-webkit2-4.0 \
-    || $SUDO apt-get install -y gir1.2-webkit2-4.1 \
-    || echo "WebKit not found; note Markdown preview will be disabled"
+    picocom screen >/dev/null 2>&1; then
+    $SUDO apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
+        gir1.2-gtksource-4 gir1.2-notify-0.7 python3-markdown python3-yaml \
+        picocom screen
+    # WebKit for the note Markdown preview: 4.0 on older Ubuntu, 4.1 on 24.04+.
+    # Optional - if neither is available the app just runs without the preview.
+    $SUDO apt-get install -y gir1.2-webkit2-4.0 \
+        || $SUDO apt-get install -y gir1.2-webkit2-4.1 \
+        || echo "WebKit not found; note Markdown preview will be disabled"
+fi
 
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
          "$HOME/.local/share/tabit"
 install -m 755 tabit.py "$HOME/.local/bin/tabit"
+if [ -x "./tty_shim" ]; then
+    install -m 755 "./tty_shim" "$HOME/.local/bin/tty_shim"
+elif [ -x "./rust/tty_shim/target/release/tty_shim" ]; then
+    install -m 755 "./rust/tty_shim/target/release/tty_shim" "$HOME/.local/bin/tty_shim"
+fi
 install -m 755 tty_shim.py "$HOME/.local/bin/tty_shim.py"
 install -m 644 tabit.svg "$HOME/.local/share/icons/hicolor/scalable/apps/tabit.svg"
 # agent status: pure detector + herdr manifests (no herdr binary)

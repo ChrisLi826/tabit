@@ -442,10 +442,10 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.5.0"
+APP_VERSION = "v3.0.0-dev.1"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
-APP_CODENAME = "Stinky Tofu + Pig's Blood Cake"
+APP_CODENAME = "Develop Preview"
 _VERSION_CODENAME_SEP = " · "
 UPDATE_CHANNELS = ("stable", "develop")
 _TRUSTED_RELEASE_PREFIX = "https://github.com/ChrisLi826/tabit/"
@@ -789,10 +789,26 @@ AI_TMUX_OPTS = (
 USER_TMUX_CONF = os.path.expanduser("~/.tmux.conf")
 
 
+def _tty_shim_cmd():
+    """Command prefix for the filter dropping tmux's terminal-id query.
+
+    Prefers a compiled native `tty_shim` binary next to this file (much
+    smaller memory footprint than per-tab Python), falling back to tty_shim.py.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    native = os.path.join(here, "tty_shim")
+    if os.path.isfile(native) and os.access(native, os.X_OK):
+        return [native]
+    py = os.path.join(here, "tty_shim.py")
+    if os.path.isfile(py):
+        return [sys.executable, py]
+    return []
+
+
 def _tty_shim_path():
-    """Filter that drops tmux's terminal-id question. Next to this file."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tty_shim.py")
-    return path if os.path.isfile(path) else ""
+    """Filter path that drops tmux's terminal-id question. Next to this file."""
+    cmd = _tty_shim_cmd()
+    return cmd[-1] if cmd else ""
 
 
 def _guard_tmux_client(argv):
@@ -802,11 +818,11 @@ def _guard_tmux_client(argv):
     set-option do not, so they stay as they are. A missing filter changes
     nothing: the tab starts the way it did before.
     """
-    shim = _tty_shim_path()
-    if not shim or not argv:
+    cmd = _tty_shim_cmd()
+    if not cmd or not argv:
         return argv
     if os.path.basename(argv[0]) == "tmux":
-        return [sys.executable, shim, *argv]
+        return [*cmd, *argv]
     if (len(argv) == 3 and argv[0] == "/bin/sh" and argv[1] == "-c"
             and isinstance(argv[2], str)):
         needle = "exec tmux attach-session "
@@ -816,10 +832,10 @@ def _guard_tmux_client(argv):
         at = script.rfind(needle)
         if at == -1:
             return argv
-        if shim in script:
+        if any(c in script for c in cmd if os.path.basename(c).startswith("tty_shim")):
             return argv
-        wrapped = (f"exec {shlex.quote(sys.executable)} {shlex.quote(shim)} "
-                   f"tmux attach-session ")
+        prefix = " ".join(shlex.quote(c) for c in cmd)
+        wrapped = f"exec {prefix} tmux attach-session "
         return ["/bin/sh", "-c", script[:at] + wrapped + script[at + len(needle):]]
     return argv
 
