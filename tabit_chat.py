@@ -1231,7 +1231,11 @@ def _agy_menu(rows):
         if "↑/↓" in r:
             break
         if not r.strip():
-            return None          # a gap: a list in a reply, not a menu
+            # the ask_question form leaves a blank row above its hint line;
+            # any other gap: a list in a reply, not a menu
+            if "↑/↓" in next((x for x in rows[at:] if x.strip()), ""):
+                continue
+            return None
         m = opt.match(r)
         if m:
             numbers.append(int(m.group(2)))
@@ -1242,9 +1246,19 @@ def _agy_menu(rows):
             picks[-1] += " " + r.strip()
     else:
         return None              # no hint line under it: not a menu
+    if "enter Select" in rows[at]:
+        # the ask_question form (agy 1.5): "Question 1/2: ..." above it, picked
+        # with the arrows and Enter; Write-in needs typing, so it stays in the tab
+        if picks[-1] == "Write-in...":
+            picks.pop(), numbers.pop()
+        numbers = [None] * len(picks)
     if len(picks) < 2:
         return None
-    return _menu_card(rows, top, [p[:200] for p in picks], numbers, chosen)
+    card = _menu_card(rows, top, [p[:200] for p in picks], numbers, chosen)
+    if "enter Select" in rows[at]:
+        asked = re.sub(r"^Question \d+/\d+:\s*", "", " ".join(card["detail"].split()))
+        card["question"] = asked[:200] or card["question"]
+    return card
 
 
 def _agy_plain_menu(rows):

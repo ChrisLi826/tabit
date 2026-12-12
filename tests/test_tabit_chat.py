@@ -1713,6 +1713,28 @@ AGY_PERMISSION_SCREEN = [
 ]
 
 
+AGY_QUESTION_SCREEN = [   # agy 1.5's ask_question tool: a form, one question at a time
+    "? Which release channel? (decides where tabit",
+    "looks for updates)",
+    "? How should a switch behave?",
+    "",
+    "Question",
+    "────────────────────────────────────────────────────────────────────────────",
+    "",
+    "Question 1/2: Which release channel? (decides where tabit",
+    "looks for updates)",
+    "",
+    "> 1. (Recommended) GitHub Pre-release (Stable sees only releases; Develop",
+    "sees pre-releases too)",
+    "  2. Git branch HEAD",
+    "  3. Both",
+    "  4. Write-in...",
+    "",
+    "  ↑/↓ Navigate · → Next · enter Select · esc Skip · ctrl+r Review",
+    "esc to cancel    auto · Orchestrator · Gemini 4 Neon · high · 1 task(s) · /tasks",
+]
+
+
 AGY_TRUST_SCREEN = [
     "Accessing workspace:",
     "",
@@ -1884,6 +1906,23 @@ class AgyMirrorTest(Base):
         ev = next(iter(chat.view()["pending"]))
         chat.answer(ev["rid"], False)
         self.assertEqual(self.calls, [(None, "4", False)])     # its No
+
+    def test_its_ask_question_form_is_a_card_answered_with_the_arrows(self):
+        menu = tc.screen_prompt(AGY_QUESTION_SCREEN, "agy")
+        self.assertEqual(menu["question"],
+                         "Which release channel? (decides where tabit looks for updates)")
+        self.assertEqual(menu["options"], [
+            "(Recommended) GitHub Pre-release (Stable sees only releases; Develop sees pre-releases too)",
+            "Git branch HEAD", "Both"])                 # Write-in needs typing: not on the card
+        self.assertEqual((menu["numbers"], menu["selected"]), ([None, None, None], 0))
+        chat = self.mirror()
+        self.status, self.screen = "blocked", AGY_QUESTION_SCREEN
+        chat.mirror_poll()
+        ev = next(iter(chat.view()["pending"]))
+        q = ev["questions"][0]["question"]
+        self.assertTrue(chat.answer(ev["rid"], True, answers={q: "Both"}))
+        self.assertEqual(self.calls, [(None, "down", False), (None, "down", False),
+                                      (None, "enter", False)])
 
     def test_its_trust_question_is_a_card_answered_with_the_arrows(self):
         menu = tc.screen_prompt(AGY_TRUST_SCREEN, "agy")
