@@ -12,6 +12,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19,7 +25,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "grok_status_hook"
-version = "3.0.0-dev.3"
+version = "3.0.0-dev.4"
 dependencies = [
  "serde_json",
 ]
@@ -45,6 +51,12 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "memchr"
@@ -152,6 +164,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sudo_askpass"
+version = "3.0.0-dev.4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -163,8 +182,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tabit-chat"
+version = "3.0.0-dev.4"
+dependencies = [
+ "base64",
+ "regex",
+ "serde",
+ "serde_json",
+ "tabit-core",
+]
+
+[[package]]
 name = "tabit-core"
-version = "3.0.0-dev.3"
+version = "3.0.0-dev.4"
 dependencies = [
  "regex",
  "serde",
@@ -174,9 +204,16 @@ dependencies = [
 
 [[package]]
 name = "tabit-tabs"
-version = "3.0.0-dev.3"
+version = "3.0.0-dev.4"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "tabit-vte"
+version = "3.0.0-dev.4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -222,7 +259,7 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tty_shim"
-version = "3.0.0-dev.3"
+version = "3.0.0-dev.4"
 
 [[package]]
 name = "unicode-ident"

@@ -660,7 +660,7 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v3.0.0-dev.3"
+APP_VERSION = "v3.0.0-dev.4"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
 APP_CODENAME = "Develop Preview"
@@ -19866,17 +19866,28 @@ if (data !== null) {{
     def _sudo_askpass_path(tabit_dir=None):
         """Locate an executable SUDO_ASKPASS helper (GUI password dialog).
 
-        sudo -A requires an executable path. Prefer sudo_askpass.py with +x;
-        otherwise write a tiny wrapper that runs it via python3.
+        Prefer the native Rust `sudo_askpass` binary when installed, falling
+        back to `sudo_askpass.py` (chmod +x or via a small python3 wrapper).
         """
+        here = os.path.dirname(os.path.abspath(__file__))
+        native_candidates = []
+        if tabit_dir:
+            native_candidates.append(os.path.join(tabit_dir, "sudo_askpass"))
+        native_candidates.extend([
+            os.path.expanduser("~/.local/share/tabit/sudo_askpass"),
+            os.path.join(here, "sudo_askpass"),
+            os.path.join(here, "rust", "target", "release", "sudo_askpass"),
+        ])
+        for npath in native_candidates:
+            if npath and os.path.isfile(npath) and os.access(npath, os.X_OK):
+                return npath
+
         candidates = []
         if tabit_dir:
             candidates.append(os.path.join(tabit_dir, "sudo_askpass.py"))
         candidates.extend([
             os.path.expanduser("~/.local/share/tabit/sudo_askpass.py"),
-            os.path.expanduser("~/.local/share/tabit/sudo_askpass.py"),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "sudo_askpass.py"),
+            os.path.join(here, "sudo_askpass.py"),
             os.path.expanduser("~/tabit/sudo_askpass.py"),
         ])
         py = None

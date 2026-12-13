@@ -5,10 +5,13 @@ members = [
     "tabit-core",
     "tabit-tabs",
     "grok_status_hook",
+    "tabit-chat",
+    "tabit-vte",
+    "sudo_askpass",
 ]
 
 [workspace.package]
-version = "3.0.0-dev.3"
+version = "3.0.0-dev.4"
 edition = "2021"
 license = "MIT"
 
@@ -17,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 regex = "1"
+base64 = "0.22"
+libc = "0.2"
 
 [profile.release]
 opt-level = "s"

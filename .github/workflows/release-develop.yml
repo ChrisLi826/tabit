@@ -38,6 +38,11 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install GTK3 and VTE dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libvte-2.91-dev
+
       - name: Test and build Rust workspace
         run: |
           cargo test --manifest-path rust/Cargo.toml --workspace
@@ -55,10 +60,11 @@ jobs:
           cp rust/target/release/tty_shim "dist/${PKG}/tty_shim"
           cp rust/target/release/tabit-tabs "dist/${PKG}/tabit-tabs"
           cp rust/target/release/grok_status_hook "dist/${PKG}/grok_status_hook"
+          cp rust/target/release/sudo_askpass "dist/${PKG}/sudo_askpass"
           chmod 755 "dist/${PKG}/install.sh" "dist/${PKG}/tabit.py" \
                     "dist/${PKG}/tty_shim" "dist/${PKG}/tty_shim.py" \
                     "dist/${PKG}/tabit-tabs" "dist/${PKG}/grok_status_hook" \
-                    "dist/${PKG}/sudo_askpass.py"
+                    "dist/${PKG}/sudo_askpass" "dist/${PKG}/sudo_askpass.py"
           cp -a agent-detection vendor "dist/${PKG}/"
           tar -C dist -czf "dist/tabit-linux-x86_64.tar.gz" "${PKG}"
 

@@ -74,6 +74,11 @@ else
 fi
 install -m 644 tabit.svg tabit-app.svg tabit-remote.svg tabit-remote-app.svg "$HOME/.local/share/tabit/"
 install -m 755 sudo_askpass.py "$HOME/.local/share/tabit/sudo_askpass.py"
+if [ -x "./sudo_askpass" ]; then
+    install -m 755 "./sudo_askpass" "$HOME/.local/share/tabit/sudo_askpass"
+elif [ -x "./rust/target/release/sudo_askpass" ]; then
+    install -m 755 "./rust/target/release/sudo_askpass" "$HOME/.local/share/tabit/sudo_askpass"
+fi
 rm -rf "$HOME/.local/share/tabit/agent-detection" "$HOME/.local/share/tabit/vendor"
 cp -a agent-detection "$HOME/.local/share/tabit/agent-detection"
 cp -a vendor "$HOME/.local/share/tabit/vendor"
