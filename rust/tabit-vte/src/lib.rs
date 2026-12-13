@@ -5,9 +5,15 @@
 //! `vte_terminal_get_text_range_format` so one Ubuntu 22.04 binary runs cleanly
 //! on both Ubuntu 22.04 (VTE 0.68) and 24.04 (VTE 0.76+).
 
-use libc::{c_char, c_double, c_int, c_long, c_void};
+pub mod events;
+pub mod gtk;
+pub mod optional;
+
+use libc::{c_char, c_double, c_int, c_long, c_uint, c_void};
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
@@ -131,6 +137,87 @@ extern "C" {
         user_data: *const c_void,
         attributes: *mut c_void,
     ) -> *mut c_char;
+    fn vte_terminal_get_text(
+        terminal: *mut c_void,
+        is_selected: *const c_void,
+        user_data: *const c_void,
+        attributes: *mut c_void,
+    ) -> *mut c_char;
+    fn vte_terminal_spawn_async(
+        terminal: *mut c_void,
+        pty_flags: c_int,
+        working_directory: *const c_char,
+        argv: *const *const c_char,
+        envv: *const *const c_char,
+        spawn_flags: c_int,
+        child_setup: *const c_void,
+        child_setup_data: *mut c_void,
+        child_setup_destroy: *const c_void,
+        timeout: c_int,
+        cancellable: *mut c_void,
+        callback: Option<extern "C" fn(*mut c_void, c_int, *mut GErrorRaw, *mut c_void)>,
+        user_data: *mut c_void,
+    );
+    fn vte_terminal_copy_clipboard_format(terminal: *mut c_void, format: c_int);
+    fn vte_terminal_paste_clipboard(terminal: *mut c_void);
+    fn vte_terminal_get_has_selection(terminal: *mut c_void) -> c_int;
+    fn vte_terminal_get_cursor_position(terminal: *mut c_void, col: *mut c_long, row: *mut c_long);
+    fn vte_terminal_set_font_scale(terminal: *mut c_void, scale: c_double);
+    fn vte_terminal_get_font_scale(terminal: *mut c_void) -> c_double;
+    fn vte_terminal_reset(terminal: *mut c_void, clear_tabstops: c_int, clear_history: c_int);
+    fn vte_terminal_set_audible_bell(terminal: *mut c_void, is_audible: c_int);
+    fn vte_terminal_set_scroll_on_output(terminal: *mut c_void, scroll: c_int);
+    fn vte_terminal_set_scroll_on_keystroke(terminal: *mut c_void, scroll: c_int);
+    fn vte_terminal_set_mouse_autohide(terminal: *mut c_void, setting: c_int);
+    fn vte_regex_new_for_search(
+        pattern: *const c_char,
+        pattern_length: isize,
+        flags: c_uint,
+        error: *mut *mut GErrorRaw,
+    ) -> *mut c_void;
+    fn vte_regex_new_for_match(
+        pattern: *const c_char,
+        pattern_length: isize,
+        flags: c_uint,
+        error: *mut *mut GErrorRaw,
+    ) -> *mut c_void;
+    fn vte_regex_unref(regex: *mut c_void) -> *mut c_void;
+    fn vte_terminal_search_set_regex(terminal: *mut c_void, regex: *mut c_void, flags: c_uint);
+    fn vte_terminal_search_set_wrap_around(terminal: *mut c_void, wrap_around: c_int);
+    fn vte_terminal_search_find_previous(terminal: *mut c_void) -> c_int;
+    fn vte_terminal_search_find_next(terminal: *mut c_void) -> c_int;
+    fn vte_terminal_match_add_regex(terminal: *mut c_void, regex: *mut c_void, flags: c_uint) -> c_int;
+    fn gtk_scrollable_get_vadjustment(scrollable: *mut c_void) -> *mut c_void;
+}
+
+#[repr(C)]
+struct GErrorRaw {
+    _domain: u32,
+    _code: c_int,
+    message: *const c_char,
+}
+
+const PCRE2_CASELESS: c_uint = 0x0000_0008;
+const PCRE2_MULTILINE: c_uint = 0x0000_0400;
+
+extern "C" fn spawn_async_trampoline<F: FnOnce(Result<i32, String>)>(
+    _term: *mut c_void,
+    pid: c_int,
+    err: *mut GErrorRaw,
+    data: *mut c_void,
+) {
+    if data.is_null() {
+        return;
+    }
+    let cb = unsafe { Box::from_raw(data as *mut F) };
+    if !err.is_null() {
+        let msg = unsafe { gtk::ptr_to_string((*err).message) };
+        cb(Err(msg));
+    } else if pid < 0 {
+        cb(Err("spawn failed (pid < 0)".to_string()));
+    } else {
+        cb(Ok(pid));
+    }
 }
 
 static GTK_READY: AtomicBool = AtomicBool::new(false);
@@ -186,6 +273,9 @@ fn get_text_range_format_fn() -> Option<GetTextRangeFormatFn> {
 pub struct OptionalLib {
     handle: *mut c_void,
 }
+
+unsafe impl Send for OptionalLib {}
+unsafe impl Sync for OptionalLib {}
 
 impl OptionalLib {
     pub fn open_first(candidates: &[&str]) -> Option<Self> {
@@ -370,6 +460,258 @@ impl VteTerminal {
             g_free(raw as *mut c_void);
         }
         Some(s)
+    }
+
+    pub fn text_all(&self) -> Option<String> {
+        let raw = unsafe {
+            vte_terminal_get_text(self.ptr, ptr::null(), ptr::null(), ptr::null_mut())
+        };
+        if raw.is_null() {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        unsafe {
+            g_free(raw as *mut c_void);
+        }
+        Some(s)
+    }
+
+    pub fn cursor_position(&self) -> (c_long, c_long) {
+        let mut col = 0;
+        let mut row = 0;
+        unsafe { vte_terminal_get_cursor_position(self.ptr, &mut col, &mut row) };
+        (col, row)
+    }
+
+    /// Read bottom `n_lines` ending near the cursor row for AI status detection.
+    pub fn bottom_lines(&self, n_lines: usize) -> Vec<String> {
+        let (_col, cur_row) = self.cursor_position();
+        let rows = self.row_count().max(1);
+        let cols = self.column_count().max(2);
+        let end_row = cur_row.max(rows - 1);
+        let start_row = (end_row + 1).saturating_sub(n_lines as c_long);
+        let Some(txt) = self.text_range(start_row, 0, end_row, cols) else {
+            return Vec::new();
+        };
+        let mut lines: Vec<String> = txt.lines().map(str::to_string).collect();
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        if lines.len() > n_lines {
+            lines.drain(0..(lines.len() - n_lines));
+        }
+        lines
+    }
+
+    pub fn vadjustment(&self) -> *mut c_void {
+        unsafe { gtk_scrollable_get_vadjustment(self.ptr) }
+    }
+
+    pub fn set_audible_bell(&self, audible: bool) {
+        unsafe { vte_terminal_set_audible_bell(self.ptr, i32::from(audible)) }
+    }
+
+    pub fn set_scroll_on_output(&self, scroll: bool) {
+        unsafe { vte_terminal_set_scroll_on_output(self.ptr, i32::from(scroll)) }
+    }
+
+    pub fn set_scroll_on_keystroke(&self, scroll: bool) {
+        unsafe { vte_terminal_set_scroll_on_keystroke(self.ptr, i32::from(scroll)) }
+    }
+
+    pub fn set_mouse_autohide(&self, autohide: bool) {
+        unsafe { vte_terminal_set_mouse_autohide(self.ptr, i32::from(autohide)) }
+    }
+
+    pub fn copy_clipboard(&self) {
+        unsafe { vte_terminal_copy_clipboard_format(self.ptr, 1) }
+    }
+
+    pub fn paste_clipboard(&self) {
+        unsafe { vte_terminal_paste_clipboard(self.ptr) }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        unsafe { vte_terminal_get_has_selection(self.ptr) != 0 }
+    }
+
+    pub fn set_font_scale(&self, scale: f64) {
+        unsafe { vte_terminal_set_font_scale(self.ptr, scale) }
+    }
+
+    pub fn font_scale(&self) -> f64 {
+        unsafe { vte_terminal_get_font_scale(self.ptr) }
+    }
+
+    pub fn reset(&self, clear_tabstops: bool, clear_history: bool) {
+        unsafe {
+            vte_terminal_reset(
+                self.ptr,
+                i32::from(clear_tabstops),
+                i32::from(clear_history),
+            )
+        }
+    }
+
+    pub fn search_set_pattern(&self, pattern: &str, wrap_around: bool) -> bool {
+        unsafe {
+            vte_terminal_search_set_wrap_around(self.ptr, i32::from(wrap_around));
+            if pattern.is_empty() {
+                vte_terminal_search_set_regex(self.ptr, ptr::null_mut(), 0);
+                return true;
+            }
+            let cs = gtk::cstr(pattern);
+            let mut err: *mut GErrorRaw = ptr::null_mut();
+            let rx = vte_regex_new_for_search(cs.as_ptr(), -1, PCRE2_CASELESS | PCRE2_MULTILINE, &mut err);
+            if !err.is_null() {
+                gtk::g_error_free(err as *mut c_void);
+            }
+            if rx.is_null() {
+                return false;
+            }
+            vte_terminal_search_set_regex(self.ptr, rx, 0);
+            vte_regex_unref(rx);
+            true
+        }
+    }
+
+    pub fn search_find_previous(&self) -> bool {
+        unsafe { vte_terminal_search_find_previous(self.ptr) != 0 }
+    }
+
+    pub fn search_find_next(&self) -> bool {
+        unsafe { vte_terminal_search_find_next(self.ptr) != 0 }
+    }
+
+    pub fn match_add_url_regex(&self) {
+        let pat = r"https?://[^\s<>()\[\]{}]+";
+        let cs = gtk::cstr(pat);
+        let mut err: *mut GErrorRaw = ptr::null_mut();
+        unsafe {
+            let rx = vte_regex_new_for_match(cs.as_ptr(), -1, PCRE2_MULTILINE, &mut err);
+            if !err.is_null() {
+                gtk::g_error_free(err as *mut c_void);
+            }
+            if !rx.is_null() {
+                vte_terminal_match_add_regex(self.ptr, rx, 0);
+                vte_regex_unref(rx);
+            }
+        }
+    }
+
+    /// Spawn a child command asynchronously in a real PTY (`G_SPAWN_SEARCH_PATH`).
+    pub fn spawn_async<F>(
+        &self,
+        cwd: Option<&str>,
+        argv: &[String],
+        envv: &[String],
+        on_spawn: F,
+    ) where
+        F: FnOnce(Result<i32, String>) + 'static,
+    {
+        let c_cwd = cwd.map(gtk::cstr);
+        let c_argv: Vec<CString> = argv.iter().map(|s| gtk::cstr(s)).collect();
+        let mut p_argv: Vec<*const c_char> = c_argv.iter().map(|s| s.as_ptr()).collect();
+        p_argv.push(ptr::null());
+
+        let c_envv: Vec<CString> = envv.iter().map(|s| gtk::cstr(s)).collect();
+        let mut p_envv: Vec<*const c_char> = c_envv.iter().map(|s| s.as_ptr()).collect();
+        p_envv.push(ptr::null());
+
+        let data = Box::into_raw(Box::new(on_spawn)) as *mut c_void;
+        unsafe {
+            vte_terminal_spawn_async(
+                self.ptr,
+                0, // VTE_PTY_DEFAULT
+                c_cwd.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                p_argv.as_ptr(),
+                if envv.is_empty() {
+                    ptr::null()
+                } else {
+                    p_envv.as_ptr()
+                },
+                4, // G_SPAWN_SEARCH_PATH
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                -1,
+                ptr::null_mut(),
+                Some(spawn_async_trampoline::<F>),
+                data,
+            );
+        }
+    }
+}
+
+/// Composite terminal layout widget: `GtkBox(HORIZONTAL)` containing
+/// `[VteTerminal | GtkScrollbar(VERTICAL, vte.vadjustment())]` with exact grid
+/// resize synchronization and zero `GtkScrolledWindow` or `GtkStack` clipping.
+pub struct TerminalPane {
+    pub container: *mut c_void,
+    pub term: Rc<VteTerminal>,
+    pub last_grid: Rc<Cell<(c_long, c_long)>>,
+}
+
+impl TerminalPane {
+    pub fn new(scrollback_lines: c_long, line_spacing: f64, font_family: &str, font_size: i32) -> Self {
+        let term = Rc::new(VteTerminal::new());
+        term.set_scrollback_lines(scrollback_lines);
+        term.set_allow_hyperlink(true);
+        term.set_rewrap_on_resize(true);
+        term.set_cell_height_scale(line_spacing);
+        term.set_font(font_family, font_size);
+        term.set_audible_bell(false);
+        term.set_scroll_on_output(false);
+        term.set_scroll_on_keystroke(true);
+        term.set_mouse_autohide(true);
+        term.match_add_url_regex();
+
+        let container = unsafe { gtk::gtk_box_new(gtk::GTK_ORIENTATION_HORIZONTAL, 0) };
+        unsafe {
+            gtk::g_object_ref_sink(container);
+            gtk::gtk_widget_set_hexpand(container, 1);
+            gtk::gtk_widget_set_vexpand(container, 1);
+            gtk::gtk_widget_set_size_request(container, 1, 1);
+            gtk::gtk_box_pack_start(container, term.as_ptr(), 1, 1, 0);
+            let sb = gtk::gtk_scrollbar_new(gtk::GTK_ORIENTATION_VERTICAL, term.vadjustment());
+            gtk::gtk_box_pack_start(container, sb, 0, 0, 0);
+        }
+
+        let last_grid = Rc::new(Cell::new((0, 0)));
+        let t_weak = Rc::downgrade(&term);
+        let grid_cell = Rc::clone(&last_grid);
+        events::connect_size_allocate(term.as_ptr(), move |alloc| {
+            let Some(t) = t_weak.upgrade() else {
+                return;
+            };
+            let cw = t.char_width();
+            let ch = t.char_height();
+            if let Some(sz) = compute_grid_size(alloc.width, alloc.height, cw, ch) {
+                let prev = grid_cell.get();
+                if prev != (sz.cols, sz.rows) {
+                    grid_cell.set((sz.cols, sz.rows));
+                    t.set_size(sz.cols, sz.rows);
+                }
+            }
+        });
+
+        Self {
+            container,
+            term,
+            last_grid,
+        }
+    }
+}
+
+impl Drop for TerminalPane {
+    fn drop(&mut self) {
+        if !self.container.is_null() {
+            unsafe {
+                gtk::gtk_widget_destroy(self.container);
+                gtk::g_object_unref(self.container);
+            }
+            self.container = ptr::null_mut();
+        }
     }
 }
 

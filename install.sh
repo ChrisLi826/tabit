@@ -23,7 +23,22 @@ fi
 # Non-interactive apt (no more config prompts during GUI update).
 export DEBIAN_FRONTEND=noninteractive
 
-if ! dpkg -s python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
+HAS_NATIVE_GUI=0
+if [ -x "./tabit" ] && file "./tabit" 2>/dev/null | grep -q "ELF"; then
+    HAS_NATIVE_GUI=1
+elif [ -x "./rust/target/release/tabit" ]; then
+    HAS_NATIVE_GUI=1
+fi
+
+if [ "$HAS_NATIVE_GUI" = "1" ]; then
+    if ! dpkg -s libgtk-3-0 libvte-2.91-0 picocom screen >/dev/null 2>&1; then
+        $SUDO apt-get install -y libgtk-3-0 libvte-2.91-0 picocom screen
+        $SUDO apt-get install -y libgtksourceview-4-0 libnotify4 >/dev/null 2>&1 || true
+        $SUDO apt-get install -y libwebkit2gtk-4.1-0 \
+            || $SUDO apt-get install -y libwebkit2gtk-4.0-37 \
+            || echo "WebKit2 not found; note Markdown preview will be disabled"
+    fi
+elif ! dpkg -s python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
     gir1.2-gtksource-4 gir1.2-notify-0.7 python3-markdown python3-yaml \
     picocom screen >/dev/null 2>&1; then
     $SUDO apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 \
@@ -39,7 +54,13 @@ fi
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
          "$HOME/.local/share/tabit"
-install -m 755 tabit.py "$HOME/.local/bin/tabit"
+if [ -x "./tabit" ] && file "./tabit" 2>/dev/null | grep -q "ELF"; then
+    install -m 755 "./tabit" "$HOME/.local/bin/tabit"
+elif [ -x "./rust/target/release/tabit" ]; then
+    install -m 755 "./rust/target/release/tabit" "$HOME/.local/bin/tabit"
+else
+    install -m 755 tabit.py "$HOME/.local/bin/tabit"
+fi
 if [ -x "./tty_shim" ]; then
     install -m 755 "./tty_shim" "$HOME/.local/bin/tty_shim"
 elif [ -x "./rust/target/release/tty_shim" ]; then

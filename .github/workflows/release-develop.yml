@@ -57,11 +57,12 @@ jobs:
              agent_status.py grok_status_hook.py tabit_chrome.toml \
              release-codenames.json tabit.svg tabit-app.svg \
              tabit-remote.svg tabit-remote-app.svg "dist/${PKG}/"
+          cp rust/target/release/tabit "dist/${PKG}/tabit"
           cp rust/target/release/tty_shim "dist/${PKG}/tty_shim"
           cp rust/target/release/tabit-tabs "dist/${PKG}/tabit-tabs"
           cp rust/target/release/grok_status_hook "dist/${PKG}/grok_status_hook"
           cp rust/target/release/sudo_askpass "dist/${PKG}/sudo_askpass"
-          chmod 755 "dist/${PKG}/install.sh" "dist/${PKG}/tabit.py" \
+          chmod 755 "dist/${PKG}/install.sh" "dist/${PKG}/tabit" "dist/${PKG}/tabit.py" \
                     "dist/${PKG}/tty_shim" "dist/${PKG}/tty_shim.py" \
                     "dist/${PKG}/tabit-tabs" "dist/${PKG}/grok_status_hook" \
                     "dist/${PKG}/sudo_askpass" "dist/${PKG}/sudo_askpass.py"

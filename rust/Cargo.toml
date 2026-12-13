@@ -8,11 +8,12 @@ members = [
     "tabit-chat",
     "tabit-vte",
     "tabit-server",
+    "tabit-gui",
     "sudo_askpass",
 ]
 
 [workspace.package]
-version = "3.0.0-dev.5"
+version = "3.0.0-dev.6"
 edition = "2021"
 license = "MIT"
 
