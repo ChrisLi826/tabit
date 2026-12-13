@@ -6,6 +6,7 @@ mod bridge_impl;
 mod note;
 mod session;
 mod settings_dialog;
+mod shortcuts;
 mod theme;
 
 use app::TabitApp;

@@ -1,7 +1,8 @@
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
@@ -10,8 +11,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tabit_server::bridge::mock::MockBridge;
-use tabit_server::{AppRouter, ChatService, ServerConfig, TabitBridge, TabitServer};
+use tabit_server::bridge::mock::{MockBridge, MockTab};
+use tabit_server::{AppRouter, ChatService, MirrorPoller, ServerConfig, TabitBridge, TabitServer};
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -541,5 +542,132 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     }
 
     server.stop();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn mirror_poller_incremental_and_roster_test() {
+    let base = temp_dir("mirror");
+    let bridge = MockBridge::new(base.clone());
+    let tx_file = base.join("tx-1.jsonl");
+    fs::write(
+        &tx_file,
+        concat!(
+            r#"{"type":"user","message":{"role":"user","content":"initial question"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"initial reply"}]}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    {
+        let mut tabs = bridge.tabs.lock().unwrap();
+        tabs.get_mut("tab-1").unwrap().transcript = tx_file.to_string_lossy().into_owned();
+        tabs.insert(
+            "tab-2".to_string(),
+            MockTab {
+                id: "tab-2".to_string(),
+                title: "codex-helper".to_string(),
+                sub: "~/work".to_string(),
+                kind: "ai".to_string(),
+                ai_status: "idle".to_string(),
+                group: "green".to_string(),
+                transcript: String::new(),
+                lines: Vec::new(),
+            },
+        );
+    }
+
+    let sock = base.join("mirror.sock");
+    let chat = ChatService::new(bridge.clone(), sock, "chris".into());
+    let b_dyn: Arc<dyn TabitBridge> = bridge.clone();
+    let roster_dir = base.join("rosters");
+
+    let mut missed = HashMap::new();
+    let mut written_rosters = HashMap::new();
+    let mut init_chats = HashSet::new();
+
+    // Tick 1: initial sync creates mirrored chats + writes .roster + tails tx-1.jsonl
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        Some(&roster_dir),
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    let r1 = roster_dir.join("tab-1.roster");
+    assert!(r1.is_file());
+    let r_raw = fs::read_to_string(&r1).unwrap();
+    assert!(r_raw.contains("@codex-helper"));
+
+    let targets = chat.mirrored_targets();
+    let cid1 = targets
+        .iter()
+        .find(|(_, tid, _)| tid == "tab-1")
+        .unwrap()
+        .0
+        .clone();
+    let (_, hist1) = chat.chat_history(false, &cid1, 100);
+    let evs1 = hist1["events"].as_array().unwrap();
+    assert!(evs1.iter().any(|e| e["text"] == "initial question" && e["replay"] == true));
+    assert!(evs1.iter().any(|e| e["text"] == "initial reply" && e["replay"] == true));
+    let count_after_t1 = evs1.len();
+
+    // Tick 2 with no new JSONL data: must NOT duplicate events
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        Some(&roster_dir),
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    let (_, hist2) = chat.chat_history(false, &cid1, 100);
+    assert_eq!(hist2["events"].as_array().unwrap().len(), count_after_t1);
+
+    // Append a live user/assistant turn and tick again: must emit non-replay incremental events
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"user","message":{{"role":"user","content":"follow up"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"follow reply"}}]}}}}"#
+        )
+        .unwrap();
+    }
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        Some(&roster_dir),
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    let (_, hist3) = chat.chat_history(false, &cid1, 100);
+    let evs3 = hist3["events"].as_array().unwrap();
+    assert_eq!(evs3.len(), count_after_t1 + 2);
+    assert!(evs3.iter().any(|e| e["text"] == "follow up" && e.get("replay").is_none()));
+    assert!(evs3.iter().any(|e| e["text"] == "follow reply" && e.get("replay").is_none()));
+
+    // Removing tab-2 deletes tab-1.roster & tab-1.roster.sent because no peers remain
+    fs::write(roster_dir.join("tab-1.roster.sent"), "x").unwrap();
+    bridge.tabs.lock().unwrap().remove("tab-2");
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        Some(&roster_dir),
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    assert!(!r1.exists());
+    assert!(!roster_dir.join("tab-1.roster.sent").exists());
+
     let _ = fs::remove_dir_all(&base);
 }

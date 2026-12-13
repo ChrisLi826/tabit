@@ -240,6 +240,295 @@ impl ChatService {
         Some(out)
     }
 
+    /// Snapshot `(chat_id, tab_id, cli)` of all active mirrored chats.
+    pub fn mirrored_targets(&self) -> Vec<(String, String, String)> {
+        let st = self.inner.lock().unwrap();
+        let mut out = Vec::new();
+        for c in st.store.chats.values() {
+            if let Some(tid) = c
+                .meta
+                .get("tab")
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                let cli = c
+                    .meta
+                    .get("tab")
+                    .and_then(|t| t.get("cli"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("claude")
+                    .to_string();
+                out.push((c.id.clone(), tid.to_string(), cli));
+            }
+        }
+        out
+    }
+
+    /// Synchronize mirrored chats against live AI tabs and return roster list
+    /// `(tab_id, key, at_name, group, cli)` for Claude `.roster` hook generation.
+    pub fn sync_mirrored_tabs(
+        &self,
+        tabs: &[Value],
+        missed: &mut HashMap<String, usize>,
+        gone_after: usize,
+    ) -> Vec<(String, String, String, String, String)> {
+        let mut st = self.inner.lock().unwrap();
+        let mut live_ids = HashSet::new();
+        let mut have_tab_to_cid: HashMap<String, String> = st
+            .store
+            .chats
+            .iter()
+            .filter_map(|(cid, c)| {
+                c.meta
+                    .get("tab")
+                    .and_then(|t| t.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(|tid| (tid.to_string(), cid.clone()))
+            })
+            .collect();
+
+        let mut changed = false;
+        for tab in tabs {
+            let Some(tid) = tab.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            live_ids.insert(tid.to_string());
+            let title_raw = tab.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let name: String = title_raw.chars().take(80).collect();
+            let name = if name.is_empty() {
+                "Tab".to_string()
+            } else {
+                name
+            };
+            let cli = tab.get("cli").and_then(|v| v.as_str()).unwrap_or("claude");
+            let group = tab.get("group").and_then(|v| v.as_str()).unwrap_or("");
+            let color = tab.get("color").and_then(|v| v.as_str()).unwrap_or("");
+            let account = tab.get("account").and_then(|v| v.as_str()).unwrap_or("");
+            let effort = tab.get("effort").and_then(|v| v.as_str()).unwrap_or("");
+
+            if let Some(cid) = have_tab_to_cid.get(tid).cloned() {
+                if let Some(chat) = st.store.chats.get_mut(&cid) {
+                    let prev_model = chat
+                        .meta
+                        .get("tab")
+                        .and_then(|t| t.get("model"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let want_tab = json!({
+                        "id": tid,
+                        "title": title_raw,
+                        "group": group,
+                        "color": color,
+                        "account": account,
+                        "cli": cli,
+                        "effort": effort,
+                        "model": prev_model,
+                    });
+                    if chat.meta.get("title").and_then(|v| v.as_str()) != Some(&name)
+                        || chat.meta.get("tab") != Some(&want_tab)
+                    {
+                        chat.meta.insert("title".into(), json!(name));
+                        chat.meta.insert("tab".into(), want_tab);
+                        let _ = Self::save_meta(&chat.log.dir, &chat.meta);
+                        changed = true;
+                    }
+                }
+            } else {
+                let cid = new_hex_id("", 12);
+                let mut meta = Map::new();
+                meta.insert("id".into(), json!(cid));
+                meta.insert("title".into(), json!(name));
+                meta.insert("titled".into(), json!(true));
+                meta.insert("cwd".into(), json!("~"));
+                meta.insert("mode".into(), json!("ask"));
+                meta.insert("model".into(), json!(""));
+                meta.insert("session".into(), json!(new_uuid_v4_like()));
+                meta.insert("started".into(), json!(false));
+                meta.insert("created".into(), json!(now_epoch()));
+                meta.insert(
+                    "tab".into(),
+                    json!({
+                        "id": tid,
+                        "title": title_raw,
+                        "group": group,
+                        "color": color,
+                        "account": account,
+                        "cli": cli,
+                        "effort": effort,
+                        "model": "",
+                    }),
+                );
+                let dir = self.bridge.share_dir().join("chats").join(&cid);
+                if fs::create_dir_all(&dir).is_ok() && Self::save_meta(&dir, &meta).is_ok() {
+                    let log = EventLog::load_from_dir(&dir);
+                    st.store.chats.insert(
+                        cid.clone(),
+                        ChatRecord {
+                            id: cid.clone(),
+                            meta,
+                            log,
+                        },
+                    );
+                    st.rt.insert(cid.clone(), ChatRuntime::new());
+                    have_tab_to_cid.insert(tid.to_string(), cid);
+                    changed = true;
+                }
+            }
+        }
+
+        // Clean missing mirrored tabs after `gone_after` scans
+        let existing: Vec<(String, String)> = have_tab_to_cid
+            .iter()
+            .map(|(tid, cid)| (tid.clone(), cid.clone()))
+            .collect();
+        for (tid, cid) in existing {
+            if live_ids.contains(&tid) {
+                missed.remove(&cid);
+            } else {
+                let n = missed.entry(cid.clone()).or_insert(0);
+                *n += 1;
+                if *n >= gone_after {
+                    missed.remove(&cid);
+                    st.rt.remove(&cid);
+                    if let Some(chat) = st.store.chats.remove(&cid) {
+                        let _ = fs::remove_dir_all(&chat.log.dir);
+                    }
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            self.cond.notify_all();
+        }
+
+        let name_to_cid = Self::tab_names_locked(&st);
+        let cid_to_at: HashMap<String, String> =
+            name_to_cid.into_iter().map(|(k, v)| (v, k)).collect();
+
+        tabs.iter()
+            .filter_map(|t| {
+                let tid = t.get("id").and_then(|v| v.as_str())?;
+                let key = t.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let cli = t.get("cli").and_then(|v| v.as_str()).unwrap_or("claude");
+                let group = t.get("group").and_then(|v| v.as_str()).unwrap_or("");
+                let cid = have_tab_to_cid.get(tid)?;
+                let at_name = cid_to_at.get(cid).cloned().unwrap_or_default();
+                Some((
+                    tid.to_string(),
+                    key.to_string(),
+                    at_name,
+                    group.to_string(),
+                    cli.to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Update runtime status/background tasks for a mirrored chat; notifies SSE on change.
+    pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>) {
+        let mut st = self.inner.lock().unwrap();
+        let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+        let mapped = match state {
+            "working" | "blocked" => "working",
+            "background" => "idle",
+            _ => "idle",
+        };
+        if rt.state != mapped || rt.tab_bg != bg {
+            rt.state = mapped.to_string();
+            rt.tab_bg = bg;
+            rt.live_ver += 1;
+            self.cond.notify_all();
+        }
+    }
+
+    /// Get persisted mirror `(path, offset, seen)` cursor for incremental JSONL tailing.
+    pub fn mirror_cursor(&self, cid: &str) -> Option<(String, u64, HashMap<String, u64>)> {
+        let st = self.inner.lock().unwrap();
+        let chat = st.store.chats.get(cid)?;
+        let mirror = chat.meta.get("mirror").and_then(|v| v.as_object());
+        let path = mirror
+            .and_then(|m| m.get("path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let offset = mirror
+            .and_then(|m| m.get("offset"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let seen = chat
+            .meta
+            .get("seen")
+            .and_then(|v| v.as_object())
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((path, offset, seen))
+    }
+
+    /// Persist mirror cursor + emit newly translated transcript events atomically.
+    pub fn commit_mirror_batch(
+        &self,
+        cid: &str,
+        real_path: &str,
+        new_offset: u64,
+        seen: HashMap<String, u64>,
+        notice: Option<&str>,
+        events: Vec<Value>,
+    ) {
+        let mut st = self.inner.lock().unwrap();
+        let mut clear_handoff = false;
+        {
+            let Some(chat) = st.store.chats.get_mut(cid) else {
+                return;
+            };
+            chat.meta.insert(
+                "mirror".into(),
+                json!({ "path": real_path, "offset": new_offset, "queue": [] }),
+            );
+            let mut seen_obj = Map::new();
+            for (k, v) in seen.into_iter().take(8) {
+                seen_obj.insert(k, json!(v));
+            }
+            chat.meta.insert("seen".into(), Value::Object(seen_obj));
+            let _ = Self::save_meta(&chat.log.dir, &chat.meta);
+
+            if let Some(msg) = notice {
+                let mut nev = Map::new();
+                nev.insert("t".into(), json!("notice"));
+                nev.insert("text".into(), json!(msg));
+                chat.log.emit(nev);
+            }
+            for ev in events {
+                if let Some(mut m) = ev.as_object().cloned() {
+                    let is_user = m.get("t").and_then(|v| v.as_str()) == Some("user");
+                    let is_replay = m.get("replay").and_then(|v| v.as_bool()) == Some(true);
+                    if is_user && !is_replay {
+                        let txt = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        if !txt.trim_start().starts_with("[from @") {
+                            clear_handoff = true;
+                        }
+                    }
+                    if !is_replay {
+                        m.remove("replay");
+                    }
+                    chat.log.emit(m);
+                }
+            }
+        }
+        if clear_handoff {
+            st.tab_hops.remove(cid);
+            if let Some(rt) = st.rt.get_mut(cid) {
+                rt.pending_handoff = None;
+            }
+        }
+        self.cond.notify_all();
+    }
+
     pub fn handle_chats_api(
         self: &Arc<Self>,
         method: &str,

@@ -1,10 +1,12 @@
 //! Session persistence (`sessions.json`), tty_shim wrapping, tmux helpers,
 //! and asset/binary path lookup preserving 100% Python compatibility.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tabit_core::config::{load_sessions, save_sessions, share_dir};
+use tabit_core::config::{config_dir, load_sessions, save_sessions, share_dir, write_json_atomic};
 
 #[derive(Debug, Clone)]
 pub struct SavedTab {
@@ -279,4 +281,182 @@ pub fn expand_tilde(raw: &str) -> String {
     } else {
         raw.to_string()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickCmd {
+    pub cmd: String,
+    #[serde(default = "default_true")]
+    pub enter: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn load_commands(path: &Path) -> Vec<QuickCmd> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_commands(path: &Path, cmds: &[QuickCmd]) {
+    if let Ok(val) = serde_json::to_value(cmds) {
+        let _ = write_json_atomic(path, &val, Some(0o600));
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TelegramSecrets {
+    #[serde(default)]
+    pub bot_token: String,
+    #[serde(default)]
+    pub chat_id: String,
+}
+
+pub fn load_telegram_secrets() -> TelegramSecrets {
+    let p = config_dir().join("telegram.json");
+    let Ok(raw) = fs::read_to_string(p) else {
+        return TelegramSecrets::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_telegram_secrets(token: &str, chat_id: &str) {
+    let p = config_dir().join("telegram.json");
+    let sec = TelegramSecrets {
+        bot_token: token.trim().to_string(),
+        chat_id: chat_id.trim().to_string(),
+    };
+    if let Ok(val) = serde_json::to_value(sec) {
+        let _ = write_json_atomic(&p, &val, Some(0o600));
+    }
+}
+
+/// Detect connected USB/ACM serial ports (`/dev/ttyUSB*`, `/dev/ttyACM*`).
+pub fn detect_serial_ports() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir("/dev") {
+        for ent in rd.flatten() {
+            if let Some(name) = ent.file_name().to_str() {
+                if name.starts_with("ttyUSB") || name.starts_with("ttyACM") {
+                    out.push(format!("/dev/{name}"));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn ssh_tool_dir() -> PathBuf {
+    PathBuf::from(expand_tilde("~/senao-tools/ssh_tool"))
+}
+
+pub fn has_ssh_tool() -> bool {
+    let d = ssh_tool_dir();
+    d.is_dir() && (d.join("connect.sh").is_file() || d.join("connect.py").is_file())
+}
+
+pub fn ssh_tool_envs() -> Vec<String> {
+    let py = ssh_tool_dir().join("connect.py");
+    if !py.is_file() {
+        return Vec::new();
+    }
+    let Ok(out) = Command::new("python3")
+        .arg(py)
+        .arg("--list-envs")
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Resolve transcript JSONL path for a mirrored AI tab (hook `.tx` / line 2, Codex rollout, or Agy log).
+pub fn resolve_tab_transcript(hooks_dir: &Path, key: &str, cli: &str, argv: &[String]) -> Option<String> {
+    if !key.is_empty() {
+        let tx = hooks_dir.join(format!("{key}.tx"));
+        if let Ok(raw) = fs::read_to_string(&tx) {
+            let p = raw.trim();
+            if !p.is_empty() && Path::new(p).is_file() {
+                return Some(p.to_string());
+            }
+        }
+        let hook_f = hooks_dir.join(key);
+        if let Ok(raw) = fs::read_to_string(&hook_f) {
+            if let Some(line2) = raw.lines().nth(1) {
+                let p = line2.trim();
+                if p.starts_with('/') && Path::new(p).is_file() {
+                    return Some(p.to_string());
+                }
+            }
+        }
+    }
+
+    // Extract UUIDs from argv or `<key>.codex`
+    let mut sids: Vec<String> = Vec::new();
+    for tok in argv {
+        if tok.len() == 36 && tok.chars().filter(|&c| c == '-').count() == 4 {
+            sids.push(tok.clone());
+        }
+    }
+    if cli == "codex" && !key.is_empty() {
+        if let Ok(raw) = fs::read_to_string(hooks_dir.join(format!("{key}.codex"))) {
+            for s in raw.split_whitespace() {
+                sids.push(s.to_string());
+            }
+        }
+        let sessions_root = PathBuf::from(expand_tilde("~/.codex/sessions"));
+        for sid in sids.iter().rev() {
+            if let Some(found) = find_file_containing(&sessions_root, sid, 4) {
+                return Some(found.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if cli == "agy" {
+        let brain = PathBuf::from(expand_tilde("~/.gemini/antigravity-cli/brain"));
+        for sid in sids.iter().rev() {
+            let p = brain.join(sid).join(".system_generated/logs/transcript.jsonl");
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn find_file_containing(dir: &Path, needle: &str, depth: usize) -> Option<PathBuf> {
+    if depth == 0 || !dir.is_dir() {
+        return None;
+    }
+    let rd = fs::read_dir(dir).ok()?;
+    let mut newest: Option<PathBuf> = None;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            if let Some(hit) = find_file_containing(&p, needle, depth - 1) {
+                if newest.as_ref().is_none_or(|n| hit > *n) {
+                    newest = Some(hit);
+                }
+            }
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(needle) && n.ends_with(".jsonl"))
+            && newest.as_ref().is_none_or(|n| p > *n)
+        {
+            newest = Some(p);
+        }
+    }
+    newest
 }

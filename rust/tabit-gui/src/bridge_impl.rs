@@ -44,6 +44,7 @@ pub type DispatchFn = Box<dyn Fn(GuiCommand) -> Result<(u16, Value), String> + S
 
 pub struct GtkTabitBridge {
     pub share: PathBuf,
+    pub assets: PathBuf,
     pub uploads: PathBuf,
     pub config: PathBuf,
     pub planner_md: PathBuf,
@@ -52,12 +53,13 @@ pub struct GtkTabitBridge {
 }
 
 impl GtkTabitBridge {
-    pub fn new(share: PathBuf, config: PathBuf, dispatch: DispatchFn) -> Self {
+    pub fn new(share: PathBuf, assets: PathBuf, config: PathBuf, dispatch: DispatchFn) -> Self {
         let uploads = share.join("uploads");
         let planner_md = share.join("planner.md");
         let planner_json = share.join("planner.json");
         Self {
             share,
+            assets,
             uploads,
             config,
             planner_md,
@@ -137,7 +139,11 @@ impl TabitBridge for GtkTabitBridge {
     }
 
     fn new_options(&self) -> Value {
-        json!({ "serial": [], "connect": false })
+        json!({
+            "serial": crate::session::detect_serial_ports(),
+            "connect": crate::session::has_ssh_tool(),
+            "connect_envs": crate::session::ssh_tool_envs(),
+        })
     }
 
     fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
@@ -160,6 +166,10 @@ impl TabitBridge for GtkTabitBridge {
 
     fn share_dir(&self) -> PathBuf {
         self.share.clone()
+    }
+
+    fn asset_dir(&self) -> PathBuf {
+        self.assets.clone()
     }
 
     fn upload_dir(&self) -> PathBuf {

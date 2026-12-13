@@ -93,6 +93,7 @@ extern "C" {
     pub fn gtk_overlay_add_overlay(overlay: *mut c_void, widget: *mut c_void);
     pub fn gtk_notebook_new() -> *mut c_void;
     pub fn gtk_notebook_append_page(nb: *mut c_void, child: *mut c_void, tab_label: *mut c_void) -> c_int;
+    pub fn gtk_notebook_get_current_page(nb: *mut c_void) -> c_int;
 
     // ListBox & Rows
     pub fn gtk_list_box_new() -> *mut c_void;

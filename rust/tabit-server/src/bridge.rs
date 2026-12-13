@@ -42,6 +42,9 @@ pub trait TabitBridge: Send + Sync {
     fn files_enabled(&self) -> bool;
 
     fn share_dir(&self) -> PathBuf;
+    fn asset_dir(&self) -> PathBuf {
+        self.share_dir()
+    }
     fn upload_dir(&self) -> PathBuf;
     fn config_dir(&self) -> PathBuf;
     fn planner_file(&self) -> PathBuf;
@@ -64,6 +67,7 @@ pub mod mock {
         pub kind: String,
         pub ai_status: String,
         pub group: String,
+        pub transcript: String,
         pub lines: Vec<String>,
     }
 
@@ -100,6 +104,7 @@ pub mod mock {
                     kind: "ai".to_string(),
                     ai_status: "idle".to_string(),
                     group: "blue".to_string(),
+                    transcript: String::new(),
                     lines: vec![
                         "┌────────┬────────┐".to_string(),
                         "│項目名稱│記憶體量│".to_string(),
@@ -263,6 +268,26 @@ pub mod mock {
         fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
             match op {
                 "groups" => (200, json!({})),
+                "list_ai" => {
+                    let tabs = self.tabs.lock().unwrap();
+                    let list: Vec<Value> = tabs
+                        .values()
+                        .filter(|t| t.kind == "ai")
+                        .map(|t| {
+                            json!({
+                                "id": t.id,
+                                "cli": "claude",
+                                "key": t.id,
+                                "account": "",
+                                "effort": "",
+                                "title": t.title,
+                                "group": t.group,
+                                "color": t.group,
+                            })
+                        })
+                        .collect();
+                    (200, json!({ "tabs": list }))
+                }
                 "hook" => {
                     let Some(id) = target else {
                         return (404, json!({ "error": "no such tab" }));
@@ -276,6 +301,8 @@ pub mod mock {
                                 "title": t.title,
                                 "cli": "claude",
                                 "status": t.ai_status,
+                                "transcript": t.transcript,
+                                "bg": [],
                             }),
                         )
                     } else {

@@ -276,11 +276,6 @@ impl AppRouter {
         }
         if parts.len() == 3 && parts[0] == "api" && parts[1] == "admin" && parts[2] != "state" {
             let op = pct_decode(parts[2]);
-            if op == "uploads-clean" {
-                let stats = self.chat.upload_stats();
-                writer.send_json(200, &json!({ "deleted": { "files": 0, "bytes": 0 }, "uploads": stats }));
-                return;
-            }
             let (code, res) = self.bridge.admin(&op, &body);
             writer.send_json(code, &res);
             return;
@@ -427,10 +422,12 @@ impl AppRouter {
     }
 
     fn read_asset(&self, name: &str) -> Option<Vec<u8>> {
+        let assets = self.bridge.asset_dir();
         let share = self.bridge.share_dir();
-        fs::read(share.join(name))
+        fs::read(assets.join(name))
             .ok()
-            .or_else(|| share.parent().and_then(|p| fs::read(p.join(name)).ok()))
+            .or_else(|| fs::read(share.join(name)).ok())
+            .or_else(|| assets.parent().and_then(|p| fs::read(p.join(name)).ok()))
     }
 
     fn serve_icon(&self, path: &str, writer: &mut StreamWriter) {

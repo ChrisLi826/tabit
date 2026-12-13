@@ -1,13 +1,16 @@
 //! Tabbed Settings & Updates dialog: Appearance (live Theme / Font /
 //! Line Spacing), AI & Memory, Remote & Chat, and About + Stable/Develop updater.
 
+use crate::session::{load_telegram_secrets, save_telegram_secrets};
+use crate::shortcuts::show_shortcuts_dialog;
 use libc::c_void;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::time::{Duration, SystemTime};
 use tabit_core::config::{config_dir, load_settings, save_settings};
 use tabit_core::version::{
     normalize_update_channel, pick_release_asset, select_channel_releases, ReleaseInfo,
@@ -231,7 +234,44 @@ where
         for w in [chk_tmux, chk_psi, chk_notify, chk_rem, chk_send, chk_files] {
             gtk_box_pack_start(page_ai, w, 0, 0, 2);
         }
+        let shortcuts_btn = gtk_button_new_with_label(cstr("Keyboard Shortcuts...").as_ptr());
+        connect_void(shortcuts_btn, "clicked", move || {
+            show_shortcuts_dialog(dlg, |_| {});
+        });
+        gtk_box_pack_start(page_ai, shortcuts_btn, 0, 0, 4);
         gtk_notebook_append_page(nb, page_ai, gtk_label_new(cstr("AI & Remote").as_ptr()));
+    }
+
+    // Tab 3: Telegram
+    let page_tg = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
+    let tg_sec = load_telegram_secrets();
+    let chk_tg = unsafe { gtk_check_button_new_with_label(cstr("Enable Telegram bot notifications & remote reply").as_ptr()) };
+    let chk_tg_reply = unsafe { gtk_check_button_new_with_label(cstr("Allow replying to tabs from Telegram").as_ptr()) };
+    let combo_tg_when = unsafe { gtk_combo_box_text_new() };
+    unsafe {
+        gtk_combo_box_text_append(combo_tg_when, cstr("away").as_ptr(), cstr("Only when away / remote").as_ptr());
+        gtk_combo_box_text_append(combo_tg_when, cstr("always").as_ptr(), cstr("Always").as_ptr());
+        gtk_combo_box_set_active_id(
+            combo_tg_when,
+            cstr(cur.get("telegram_when").and_then(|v| v.as_str()).unwrap_or("away")).as_ptr(),
+        );
+        gtk_toggle_button_set_active(chk_tg, i32::from(cur.get("telegram_enabled").and_then(|v| v.as_bool()).unwrap_or(false)));
+        gtk_toggle_button_set_active(chk_tg_reply, i32::from(cur.get("telegram_reply").and_then(|v| v.as_bool()).unwrap_or(false)));
+    }
+    let ent_tg_tok = unsafe { gtk_entry_new() };
+    let ent_tg_chat = unsafe { gtk_entry_new() };
+    unsafe {
+        gtk_entry_set_text(ent_tg_tok, cstr(&tg_sec.bot_token).as_ptr());
+        gtk_entry_set_text(ent_tg_chat, cstr(&tg_sec.chat_id).as_ptr());
+        gtk_box_pack_start(page_tg, chk_tg, 0, 0, 2);
+        gtk_box_pack_start(page_tg, chk_tg_reply, 0, 0, 2);
+        gtk_box_pack_start(page_tg, gtk_label_new(cstr("When to notify:").as_ptr()), 0, 0, 2);
+        gtk_box_pack_start(page_tg, combo_tg_when, 0, 0, 2);
+        gtk_box_pack_start(page_tg, gtk_label_new(cstr("Bot token (stored 0o600 in telegram.json):").as_ptr()), 0, 0, 2);
+        gtk_box_pack_start(page_tg, ent_tg_tok, 0, 0, 2);
+        gtk_box_pack_start(page_tg, gtk_label_new(cstr("Chat ID:").as_ptr()), 0, 0, 2);
+        gtk_box_pack_start(page_tg, ent_tg_chat, 0, 0, 2);
+        gtk_notebook_append_page(nb, page_tg, gtk_label_new(cstr("Telegram").as_ptr()));
     }
 
     // Tab 3: About & Updates
@@ -332,6 +372,15 @@ where
             if !ch.is_empty() {
                 patch.insert("update_channel".into(), json!(ch));
             }
+            patch.insert("telegram_enabled".into(), json!(gtk_toggle_button_get_active(chk_tg) != 0));
+            patch.insert("telegram_reply".into(), json!(gtk_toggle_button_get_active(chk_tg_reply) != 0));
+            let tg_w = ptr_to_string(gtk_combo_box_get_active_id(combo_tg_when));
+            if !tg_w.is_empty() {
+                patch.insert("telegram_when".into(), json!(tg_w));
+            }
+            let tok = ptr_to_string(gtk_entry_get_text(ent_tg_tok));
+            let cid = ptr_to_string(gtk_entry_get_text(ent_tg_chat));
+            save_telegram_secrets(&tok, &cid);
         }
         let _ = save_settings(&cfg_path, &patch);
         let merged = load_settings(&cfg_path);
@@ -362,4 +411,43 @@ pub fn ensure_local_key_file(path: &PathBuf) -> String {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
     key
+}
+
+/// Remove uploaded files older than `keep_days` and prune empty daily folders.
+pub fn uploads_clean(upload_dir: &Path, keep_days: u64) -> (u64, u64) {
+    let mut del_files = 0u64;
+    let mut del_bytes = 0u64;
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(keep_days.saturating_mul(86400)))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let Ok(days) = fs::read_dir(upload_dir) else {
+        return (0, 0);
+    };
+    for day_ent in days.flatten() {
+        let day_path = day_ent.path();
+        if !day_path.is_dir() {
+            continue;
+        }
+        let mut remaining = 0usize;
+        if let Ok(entries) = fs::read_dir(&day_path) {
+            for f in entries.flatten() {
+                let fp = f.path();
+                if let Ok(md) = fp.metadata() {
+                    if md.is_file() {
+                        let old = md.modified().is_ok_and(|mt| mt < cutoff);
+                        if old && fs::remove_file(&fp).is_ok() {
+                            del_files += 1;
+                            del_bytes += md.len();
+                            continue;
+                        }
+                    }
+                }
+                remaining += 1;
+            }
+        }
+        if remaining == 0 {
+            let _ = fs::remove_dir(&day_path);
+        }
+    }
+    (del_files, del_bytes)
 }

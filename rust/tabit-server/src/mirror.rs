@@ -1,0 +1,353 @@
+//! Mirrored AI-tab JSONL transcript poller and deduplicated `.roster` writer.
+//!
+//! Tails transcript files incrementally (whole `\n`-terminated lines only),
+//! translates events for Claude / Codex / Grok / Antigravity using
+//! `tabit-chat`, and updates `EventLog` + SSE without generating extra prompts.
+
+use crate::bridge::TabitBridge;
+use crate::chat_service::ChatService;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tabit_chat::translate::transcript_events;
+
+const MIRROR_EVERY: Duration = Duration::from_secs(2);
+const SYNC_EVERY: Duration = Duration::from_secs(10);
+const GONE_AFTER: usize = 6;
+const MIRROR_TAIL: u64 = 262_144;
+const MIRROR_STEP: usize = 524_288;
+const MIRROR_FIRST: usize = 40;
+
+const ROSTER_TEMPLATE: &str = "You are @{me} in Tabit. Other active AI tabs you can message with `tabit-tabs send <tab> <msg>` or via @mentions in replies: {others}";
+
+pub struct MirrorPoller {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    bridge: Arc<dyn TabitBridge>,
+    chat: Arc<ChatService>,
+    roster_dir: Option<PathBuf>,
+}
+
+impl MirrorPoller {
+    pub fn start(
+        bridge: Arc<dyn TabitBridge>,
+        chat: Arc<ChatService>,
+        roster_dir: Option<PathBuf>,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut worker = Self {
+            stop: Arc::clone(&stop),
+            handle: None,
+            bridge: Arc::clone(&bridge),
+            chat: Arc::clone(&chat),
+            roster_dir: roster_dir.clone(),
+        };
+
+        let s_flag = Arc::clone(&stop);
+        let b2 = Arc::clone(&bridge);
+        let c2 = Arc::clone(&chat);
+        let handle = thread::spawn(move || {
+            let mut last_sync = Instant::now() - SYNC_EVERY;
+            let mut missed: HashMap<String, usize> = HashMap::new();
+            let mut written_rosters: HashMap<String, String> = HashMap::new();
+            let mut initialized_chats: HashSet<String> = HashSet::new();
+
+            while !s_flag.load(Ordering::Relaxed) {
+                if last_sync.elapsed() >= SYNC_EVERY {
+                    last_sync = Instant::now();
+                    Self::sync_once(&b2, &c2, roster_dir.as_deref(), &mut missed, &mut written_rosters);
+                }
+                Self::poll_all_once(&b2, &c2, &mut initialized_chats);
+
+                let deadline = Instant::now() + MIRROR_EVERY;
+                while Instant::now() < deadline {
+                    if s_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        worker.handle = Some(handle);
+        worker
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// Run one synchronous sync + poll cycle (deterministic entry point for tests).
+    pub fn tick_once(
+        bridge: &Arc<dyn TabitBridge>,
+        chat: &Arc<ChatService>,
+        roster_dir: Option<&Path>,
+        missed: &mut HashMap<String, usize>,
+        written_rosters: &mut HashMap<String, String>,
+        initialized_chats: &mut HashSet<String>,
+    ) {
+        Self::sync_once(bridge, chat, roster_dir, missed, written_rosters);
+        Self::poll_all_once(bridge, chat, initialized_chats);
+    }
+
+    fn sync_once(
+        bridge: &Arc<dyn TabitBridge>,
+        chat: &Arc<ChatService>,
+        roster_dir: Option<&Path>,
+        missed: &mut HashMap<String, usize>,
+        written_rosters: &mut HashMap<String, String>,
+    ) {
+        let (code, payload) = bridge.tab_ops("list_ai", None, &json!({}));
+        if code != 200 {
+            return;
+        }
+        let Some(tabs) = payload.get("tabs").and_then(|v| v.as_array()) else {
+            return;
+        };
+        let rows = chat.sync_mirrored_tabs(tabs, missed, GONE_AFTER);
+        if let Some(rdir) = roster_dir {
+            Self::write_rosters(rdir, &rows, written_rosters);
+        }
+    }
+
+    fn write_rosters(
+        rdir: &Path,
+        rows: &[(String, String, String, String, String)],
+        written: &mut HashMap<String, String>,
+    ) {
+        let _ = fs::create_dir_all(rdir);
+        let key_re = Regex::new(r"^[\w.-]{1,80}$").unwrap();
+        let mut want: HashMap<String, String> = HashMap::new();
+
+        for (tid, key, me, _group, cli) in rows {
+            if cli != "claude" || key.is_empty() || me.is_empty() || !key_re.is_match(key) {
+                continue;
+            }
+            let others: Vec<String> = rows
+                .iter()
+                .filter(|(oid, _, oname, _, _)| oid != tid && !oname.is_empty())
+                .map(|(_, _, oname, ogrp, _)| {
+                    if ogrp.is_empty() {
+                        format!("@{oname}")
+                    } else {
+                        format!("@{oname} (group {ogrp})")
+                    }
+                })
+                .collect();
+            if !others.is_empty() {
+                let text = ROSTER_TEMPLATE
+                    .replace("{me}", me)
+                    .replace("{others}", &others.join(", "));
+                want.insert(key.clone(), text);
+            }
+        }
+
+        // Remove stale .roster & .roster.sent files from disk or cache
+        let mut on_disk = HashSet::new();
+        if let Ok(rd) = fs::read_dir(rdir) {
+            for ent in rd.flatten() {
+                if let Some(name) = ent.file_name().to_str() {
+                    if let Some(stem) = name.strip_suffix(".roster") {
+                        on_disk.insert(stem.to_string());
+                    }
+                }
+            }
+        }
+        let stale: Vec<String> = written
+            .keys()
+            .cloned()
+            .chain(on_disk)
+            .filter(|k| !want.contains_key(k))
+            .collect();
+        for key in stale {
+            for suf in [".roster", ".roster.sent"] {
+                let _ = fs::remove_file(rdir.join(format!("{key}{suf}")));
+            }
+            written.remove(&key);
+        }
+
+        for (key, text) in want {
+            if written.get(&key).map(String::as_str) == Some(&text) {
+                continue;
+            }
+            let dest = rdir.join(format!("{key}.roster"));
+            let tmp = rdir.join(format!("{key}.roster.tmp"));
+            let payload = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": text,
+                }
+            });
+            if let Ok(bytes) = serde_json::to_vec(&payload) {
+                if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &dest).is_ok() {
+                    written.insert(key, text);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+        }
+    }
+
+    fn poll_all_once(
+        bridge: &Arc<dyn TabitBridge>,
+        chat: &Arc<ChatService>,
+        initialized_chats: &mut HashSet<String>,
+    ) {
+        let targets = chat.mirrored_targets();
+        for (cid, tid, cli) in targets {
+            let (code, info) = bridge.tab_ops("hook", Some(&tid), &json!({}));
+            if code != 200 || info.get("error").is_some() {
+                continue;
+            }
+            let status = info
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("idle");
+            let bg = info
+                .get("bg")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            chat.update_mirror_runtime(&cid, status, bg);
+
+            let tx_path = info
+                .get("transcript")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !tx_path.is_empty() {
+                Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats);
+            }
+        }
+    }
+
+    fn poll_file(
+        chat: &Arc<ChatService>,
+        cid: &str,
+        cli: &str,
+        raw_path: &str,
+        initialized_chats: &mut HashSet<String>,
+    ) {
+        let p = Path::new(raw_path);
+        let Ok(real_pb) = fs::canonicalize(p) else {
+            return;
+        };
+        let real_path = real_pb.to_string_lossy().into_owned();
+        let Ok(md) = fs::metadata(&real_pb) else {
+            return;
+        };
+        let size = md.len();
+
+        let Some((prev_path, mut prev_off, mut seen)) = chat.mirror_cursor(cid) else {
+            return;
+        };
+        let prev_real = if prev_path.is_empty() {
+            String::new()
+        } else {
+            fs::canonicalize(&prev_path)
+                .map(|x| x.to_string_lossy().into_owned())
+                .unwrap_or(prev_path.clone())
+        };
+
+        let mut switched_conv = false;
+        if !prev_real.is_empty() && prev_real != real_path {
+            seen.insert(prev_real.clone(), prev_off);
+            if let Some(&back) = seen.get(&real_path) {
+                if size >= back {
+                    seen.remove(&real_path);
+                    prev_off = back;
+                } else {
+                    switched_conv = true;
+                }
+            } else {
+                switched_conv = true;
+            }
+        }
+
+        let is_first_attach = prev_real.is_empty() || !initialized_chats.contains(cid);
+        let fresh = prev_real.is_empty() || (prev_real != real_path && switched_conv) || size < prev_off;
+        let mut start = if fresh {
+            size.saturating_sub(MIRROR_TAIL)
+        } else {
+            prev_off
+        };
+        if size <= start {
+            initialized_chats.insert(cid.to_string());
+            return;
+        }
+
+        let Ok(mut f) = File::open(&real_pb) else {
+            return;
+        };
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return;
+        }
+        let to_read = ((size - start) as usize).min(MIRROR_STEP);
+        let mut buf = vec![0u8; to_read];
+        let Ok(n) = f.read(&mut buf) else {
+            return;
+        };
+        buf.truncate(n);
+        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+            return;
+        };
+        let new_offset = start + (last_nl as u64) + 1;
+        let mut chunk = &buf[..=last_nl];
+        if fresh && start > 0 {
+            if let Some(first_nl) = chunk.iter().position(|&b| b == b'\n') {
+                chunk = &chunk[(first_nl + 1)..];
+            }
+        }
+        start = new_offset;
+
+        let mut events = Vec::new();
+        for line_bytes in chunk.split(|&b| b == b'\n') {
+            if line_bytes.is_empty() {
+                continue;
+            }
+            let Ok(raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
+                continue;
+            };
+            events.extend(transcript_events(&raw_val, cli));
+        }
+
+        let notice = if fresh && !is_first_attach && switched_conv {
+            Some("The tab started a new conversation.")
+        } else {
+            None
+        };
+        if fresh && events.len() > MIRROR_FIRST {
+            let skip = events.len() - MIRROR_FIRST;
+            events.drain(0..skip);
+        }
+        if fresh {
+            for ev in &mut events {
+                if let Some(m) = ev.as_object_mut() {
+                    m.insert("replay".into(), json!(true));
+                }
+            }
+        }
+        initialized_chats.insert(cid.to_string());
+        if events.is_empty() && notice.is_none() && prev_real == real_path {
+            // Persist offset advance so partial/non-message lines are not re-scanned.
+            chat.commit_mirror_batch(cid, &real_path, start, seen, None, Vec::new());
+            return;
+        }
+        chat.commit_mirror_batch(cid, &real_path, start, seen, notice, events);
+    }
+}
+
+impl Drop for MirrorPoller {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = (&self.bridge, &self.chat, &self.roster_dir);
+    }
+}
