@@ -229,26 +229,33 @@ impl ChatStore {
             chats: HashMap::new(),
             groups: HashMap::new(),
         };
-        let Ok(entries) = fs::read_dir(root) else {
-            return store;
-        };
-        for entry in entries.flatten() {
-            let dir = entry.path();
+        let load_entry = |dir: &Path, expect_group: bool, store: &mut Self| {
             if !dir.is_dir() {
-                continue;
+                return;
+            }
+            let Some(folder_name) = dir.file_name().and_then(|n| n.to_str()) else {
+                return;
+            };
+            if folder_name.starts_with('.') || folder_name.starts_with('_') {
+                return;
             }
             let meta_path = dir.join("meta.json");
             let Ok(raw) = fs::read_to_string(&meta_path) else {
-                continue;
+                return;
             };
             let Ok(Value::Object(meta)) = serde_json::from_str::<Value>(&raw) else {
-                continue;
+                return;
             };
             let Some(id) = meta.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
-                continue;
+                return;
             };
-            let log = EventLog::load_from_dir(&dir);
-            if meta.get("kind").and_then(|v| v.as_str()) == Some("group") {
+            // Skip *.retired* / *.deleted* folders where folder name != id
+            if folder_name != id {
+                return;
+            }
+            let log = EventLog::load_from_dir(dir);
+            let is_group = meta.get("kind").and_then(|v| v.as_str()) == Some("group");
+            if is_group || expect_group {
                 store.groups.insert(
                     id.clone(),
                     GroupRecord {
@@ -261,6 +268,17 @@ impl ChatStore {
                 );
             } else {
                 store.chats.insert(id.clone(), ChatRecord { id, meta, log });
+            }
+        };
+
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                load_entry(&entry.path(), false, &mut store);
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&root.join("_groups")) {
+            for entry in entries.flatten() {
+                load_entry(&entry.path(), true, &mut store);
             }
         }
         let _ = ai_label("claude");

@@ -392,23 +392,47 @@ where
 pub fn ensure_local_key_file(path: &PathBuf) -> String {
     if let Ok(raw) = fs::read_to_string(path) {
         let trimmed = raw.trim();
-        if !trimmed.is_empty() {
+        if trimmed.len() >= 16 {
             return trimmed.to_string();
         }
     }
     let mut bytes = [0u8; 24];
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        let _ = std::io::Read::read_exact(&mut f, &mut bytes);
+    let ok = fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    if !ok || bytes.iter().all(|&b| b == 0) {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let mut x = nanos ^ (pid.wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ 0x517cc1b727220a95;
+        for b in &mut bytes {
+            *b = (x & 0xff) as u8;
+            x = x.rotate_right(7).wrapping_add(0x41);
+        }
     }
     let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     if let Some(p) = path.parent() {
         let _ = fs::create_dir_all(p);
     }
-    let _ = fs::write(path, format!("{key}\n"));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+        {
+            let _ = f.write_all(format!("{key}\n").as_bytes());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fs::write(path, format!("{key}\n"));
     }
     key
 }

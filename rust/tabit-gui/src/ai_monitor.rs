@@ -27,8 +27,11 @@ fn default_pack() -> &'static PatternPack {
 }
 
 pub fn hooks_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".cache").join("tabit-ai-hooks")
+    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(rt).join("tabit-agent");
+    }
+    let uid = unsafe { libc::getuid() };
+    std::env::temp_dir().join(format!("tabit-agent-{uid}"))
 }
 
 /// Read hook status word (`working`, `waiting`, `asking`, `idle`) if written for a tmux session.

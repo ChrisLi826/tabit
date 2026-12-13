@@ -237,6 +237,28 @@ fn run_layout_smoke_test() -> Result<(), String> {
     Ok(())
 }
 
+fn acquire_single_instance_lock() -> Result<std::fs::File, String> {
+    let lock_path = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(tabit_core::config::config_dir)
+        .join("tabit.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("cannot open lock file {}: {e}", lock_path.display()))?;
+    use std::os::unix::io::AsRawFd;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return Err("another tabit instance is already running".to_string());
+    }
+    Ok(file)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
@@ -252,6 +274,14 @@ fn main() -> ExitCode {
             }
         };
     }
+
+    let _instance_lock = match acquire_single_instance_lock() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("tabit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     if !init_gtk() {
         eprintln!("tabit: cannot open GTK display");

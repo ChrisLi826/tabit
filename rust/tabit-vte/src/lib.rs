@@ -898,4 +898,13 @@ mod tests {
             "unexpected anon_rwxp growth: {before} KB -> {after} KB"
         );
     }
+
+    #[test]
+    fn gtk_text_iter_alignment_matches_pointer() {
+        assert_eq!(std::mem::size_of::<gtk::GtkTextIter>(), 80);
+        assert_eq!(
+            std::mem::align_of::<gtk::GtkTextIter>(),
+            std::mem::align_of::<*const c_void>()
+        );
+    }
 }

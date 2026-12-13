@@ -4,10 +4,10 @@ use crate::ai_monitor::{hooks_dir, AiTracker, PressureGuard};
 use crate::bridge_impl::{GuiCommand, GtkTabitBridge};
 use crate::note::NotePane;
 use crate::session::{
-    detect_serial_ports, expand_tilde, has_ssh_tool, load_commands, load_saved_tabs,
-    load_telegram_secrets, resolve_data_dir, resolve_tab_transcript, save_commands,
-    spawn_argv_for, ssh_tool_dir, ssh_tool_envs, tmux_capture_pane, tmux_kill_session,
-    write_saved_tabs, QuickCmd, SavedTab,
+    default_shell, detect_serial_ports, expand_tilde, generate_tab_id, has_ssh_tool,
+    load_commands, load_saved_tabs, load_telegram_secrets, resolve_data_dir,
+    resolve_tab_transcript, save_commands, spawn_argv_for, ssh_tool_dir, ssh_tool_envs,
+    tmux_capture_pane, tmux_kill_session, write_saved_tabs, QuickCmd, SavedTab,
 };
 use crate::settings_dialog::{
     check_latest_for_channel, ensure_local_key_file, run_release_upgrade, show_settings_dialog,
@@ -15,7 +15,7 @@ use crate::settings_dialog::{
 };
 use crate::shortcuts::KeyMap;
 use crate::theme::{all_group_colors, build_theme_css, get_theme, group_hex_map, group_label};
-use libc::{c_long, c_void};
+use libc::c_void;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -141,12 +141,11 @@ pub struct TabitApp {
     pub keys: KeyMap,
     pub commands: Vec<QuickCmd>,
     pub tabs: Vec<TabEntry>,
-    pub group_header_rows: Vec<*mut c_void>,
     pub active_left: Option<String>,
     pub active_right: Option<String>,
     pub split_on: bool,
     pub focus_pane: &'static str,
-    pub next_id_seq: usize,
+    pub sessions_unreadable: bool,
     pub filter_text: String,
     pub pressure_guard: PressureGuard,
     pub server: Option<TabitServer>,
@@ -346,12 +345,11 @@ impl TabitApp {
             keys,
             commands,
             tabs: Vec::new(),
-            group_header_rows: Vec::new(),
             active_left: None,
             active_right: None,
             split_on,
             focus_pane: "left",
-            next_id_seq: 1,
+            sessions_unreadable: false,
             filter_text: String::new(),
             pressure_guard: PressureGuard::new(),
             server: None,
@@ -398,7 +396,9 @@ impl TabitApp {
         timeout_add(2000, || {
             GTK_APP.with(|cell| {
                 if let Some(ref a) = *cell.borrow() {
-                    a.borrow_mut().tick_ai_monitor();
+                    if let Ok(mut app) = a.try_borrow_mut() {
+                        app.tick_ai_monitor();
+                    }
                 }
             });
             true
@@ -456,28 +456,32 @@ impl TabitApp {
         let a_flt = Rc::clone(app);
         connect_void(search_entry, "changed", move || {
             let txt = unsafe { ptr_to_string(gtk_entry_get_text(search_entry)) };
-            a_flt.borrow_mut().apply_filter(&txt);
+            if let Ok(mut m) = a_flt.try_borrow_mut() {
+                m.apply_filter(&txt);
+            }
         });
 
         let a_sh = Rc::clone(app);
         connect_void(btn_shell, "clicked", move || {
-            a_sh.borrow_mut().prompt_new_shell();
+            Self::run_prompt_new_shell(&a_sh);
         });
         let a_ai = Rc::clone(app);
         connect_void(btn_ai, "clicked", move || {
-            a_ai.borrow_mut().prompt_new_ai();
+            Self::run_prompt_new_ai(&a_ai);
         });
         let a_nt = Rc::clone(app);
         connect_void(btn_note, "clicked", move || {
-            a_nt.borrow_mut().prompt_new_note();
+            Self::run_prompt_new_note(&a_nt);
         });
         let a_cn = Rc::clone(app);
         connect_void(btn_connect, "clicked", move || {
-            a_cn.borrow_mut().prompt_new_connect();
+            Self::run_prompt_new_connect(&a_cn);
         });
         let a_sp = Rc::clone(app);
         connect_void(btn_split, "clicked", move || {
-            a_sp.borrow_mut().toggle_split();
+            if let Ok(mut m) = a_sp.try_borrow_mut() {
+                m.toggle_split();
+            }
         });
         let settings_ui = Rc::clone(app);
         let a_keys = Rc::clone(app);
@@ -485,40 +489,50 @@ impl TabitApp {
             let win_ptr = settings_ui.borrow().win;
             let a_cb = Rc::clone(&a_keys);
             show_settings_dialog(win_ptr, move |updated| {
-                let mut app_m = a_cb.borrow_mut();
-                app_m.apply_settings(updated);
-                app_m.keys = KeyMap::load(&app_m.cfg_dir.join("keys.json"));
+                if let Ok(mut app_m) = a_cb.try_borrow_mut() {
+                    app_m.apply_settings(updated);
+                    app_m.keys = KeyMap::load(&app_m.cfg_dir.join("keys.json"));
+                }
             });
         });
         let a_ch = Rc::clone(app);
         connect_void(btn_chat, "clicked", move || {
-            a_ch.borrow().open_remote_browser();
+            if let Ok(b) = a_ch.try_borrow() {
+                b.open_remote_browser();
+            }
         });
 
         let a_fp = Rc::clone(app);
         connect_void(find_prev_btn, "clicked", move || {
-            a_fp.borrow().terminal_find(false);
+            if let Ok(b) = a_fp.try_borrow() {
+                b.terminal_find(false);
+            }
         });
         let a_fn = Rc::clone(app);
         connect_void(find_next_btn, "clicked", move || {
-            a_fn.borrow().terminal_find(true);
+            if let Ok(b) = a_fn.try_borrow() {
+                b.terminal_find(true);
+            }
         });
         let a_fa = Rc::clone(app);
         connect_void(find_entry, "activate", move || {
-            a_fa.borrow().terminal_find(true);
+            if let Ok(b) = a_fa.try_borrow() {
+                b.terminal_find(true);
+            }
         });
         let a_fc = Rc::clone(app);
         connect_void(find_close_btn, "clicked", move || {
-            let b = a_fc.borrow();
-            unsafe { gtk_widget_hide(b.find_bar) };
-            b.focus_active_content();
+            if let Ok(b) = a_fc.try_borrow() {
+                unsafe { gtk_widget_hide(b.find_bar) };
+                b.focus_active_content();
+            }
         });
 
-        // Keyboard shortcuts on main window
+        // Keyboard shortcuts on main window (drops any RefCell borrow before modal dialogs)
         let a_key = Rc::clone(app);
         connect_event(win, "key-press-event", move |ev| {
             let (kv, state) = event_key(ev);
-            a_key.borrow_mut().handle_window_key(kv, state)
+            Self::dispatch_window_key(&a_key, kv, state)
         });
     }
 
@@ -570,8 +584,10 @@ impl TabitApp {
                         let Some(ref rc) = *b else {
                             return (503, json!({ "error": "shutting down" }));
                         };
-                        let res = rc.borrow_mut().handle_bridge_cmd(cmd);
-                        res
+                        let Ok(mut app) = rc.try_borrow_mut() else {
+                            return (503, json!({ "error": "tabit busy" }));
+                        };
+                        app.handle_bridge_cmd(cmd)
                     })
                 })
             }),
@@ -613,26 +629,21 @@ impl TabitApp {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 
-    pub fn next_id(&mut self) -> String {
-        let id = format!("tab-{}", self.next_id_seq);
-        self.next_id_seq += 1;
-        id
-    }
-
     pub fn restore_sessions(&mut self) {
-        let saved = load_saved_tabs(&self.cfg_dir.join("sessions.json"));
-        if saved.is_empty() {
+        let (saved, unreadable) = load_saved_tabs(&self.cfg_dir.join("sessions.json"));
+        self.sessions_unreadable = unreadable;
+        if saved.is_empty() && !unreadable {
             let def = SavedTab {
                 label: "bash".to_string(),
                 sub: "~".to_string(),
                 icon: "utilities-terminal-symbolic".to_string(),
-                argv: vec![],
+                argv: vec![default_shell()],
                 cwd: "~".to_string(),
                 color: None,
                 asleep: false,
                 preview: false,
                 ai_sessions: None,
-                tg: false,
+                tg: None,
                 hunt: false,
                 track_cwd: false,
                 extra: Map::new(),
@@ -647,8 +658,21 @@ impl TabitApp {
         self.rebuild_sidebar();
     }
 
-    pub fn add_tab(&mut self, saved: SavedTab, spawn_now: bool) -> String {
-        let id = self.next_id();
+    pub fn add_tab(&mut self, mut saved: SavedTab, spawn_now: bool) -> String {
+        let candidate = saved.tg_id().map(str::to_string);
+        let id = match candidate {
+            Some(c) if !self.tabs.iter().any(|t| t.id == c) => c,
+            _ => {
+                let mut gen = generate_tab_id();
+                while self.tabs.iter().any(|t| t.id == gen) {
+                    gen = generate_tab_id();
+                }
+                gen
+            }
+        };
+        if saved.tg_id() != Some(id.as_str()) {
+            saved.tg = Some(json!(id));
+        }
         let row = unsafe { gtk_list_box_row_new() };
         unsafe { g_object_ref_sink(row) };
 
@@ -695,7 +719,9 @@ impl TabitApp {
         connect_void(close_btn, "clicked", move || {
             GTK_APP.with(|cell| {
                 if let Some(ref rc) = *cell.borrow() {
-                    rc.borrow_mut().close_tab(&id_close, true);
+                    if let Ok(mut app) = rc.try_borrow_mut() {
+                        app.close_tab(&id_close, true);
+                    }
                 }
             });
         });
@@ -706,7 +732,9 @@ impl TabitApp {
             if btn == 3 {
                 GTK_APP.with(|cell| {
                     if let Some(ref rc) = *cell.borrow() {
-                        rc.borrow().show_tab_context_menu(&id_ctx, ev);
+                        if let Ok(app) = rc.try_borrow() {
+                            app.show_tab_context_menu(&id_ctx, ev);
+                        }
                     }
                 });
                 return true;
@@ -720,17 +748,7 @@ impl TabitApp {
                 .get("note_wrap")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let path = saved
-                .extra
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    saved
-                        .label
-                        .starts_with('/')
-                        .then_some(saved.label.as_str())
-                })
-                .map(|p| PathBuf::from(expand_tilde(p)));
+            let path = saved.note_path().map(PathBuf::from);
             Some(TabContent::Note(NotePane::new(path, wrap, saved.preview)))
         } else if spawn_now {
             Some(TabContent::Terminal(self.build_and_spawn_terminal(&id, &saved)))
@@ -789,7 +807,9 @@ impl TabitApp {
         connect_int(pane.term.as_ptr(), "child-exited", move |_status| {
             GTK_APP.with(|cell| {
                 if let Some(ref rc) = *cell.borrow() {
-                    rc.borrow_mut().mark_exited(&id_exit);
+                    if let Ok(mut app) = rc.try_borrow_mut() {
+                        app.mark_exited(&id_exit);
+                    }
                 }
             });
         });
@@ -818,9 +838,6 @@ impl TabitApp {
 
     pub fn rebuild_sidebar(&mut self) {
         container_clear(self.listbox);
-        for hdr in self.group_header_rows.drain(..) {
-            unsafe { gtk_widget_destroy(hdr) };
-        }
         let filter = self.filter_text.to_ascii_lowercase();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for t in &self.tabs {
@@ -868,14 +885,15 @@ impl TabitApp {
                         if btn == 1 {
                             GTK_APP.with(|cell| {
                                 if let Some(ref rc) = *cell.borrow() {
-                                    rc.borrow_mut().toggle_group_collapse(&c_click);
+                                    if let Ok(mut app) = rc.try_borrow_mut() {
+                                        app.toggle_group_collapse(&c_click);
+                                    }
                                 }
                             });
                             return true;
                         }
                         false
                     });
-                    self.group_header_rows.push(hdr_row);
                 }
                 if self.collapsed_groups.contains(color) && filter.is_empty() {
                     continue;
@@ -992,7 +1010,7 @@ impl TabitApp {
         };
         let removed = self.tabs.remove(pos);
         if kill_tmux {
-            if let Some(sess) = removed.saved.tmux_session() {
+            if let Some(ref sess) = removed.saved.tmux_session() {
                 tmux_kill_session(sess);
             }
         }
@@ -1124,7 +1142,7 @@ impl TabitApp {
                 continue;
             }
             let is_sel = selected_id.as_deref() == Some(t.id.as_str());
-            let sess = t.saved.tmux_session().map(str::to_string);
+            let sess = t.saved.tmux_session();
             let lines = t
                 .vte()
                 .map(|v| v.bottom_lines(18))
@@ -1224,34 +1242,39 @@ impl TabitApp {
             connect_void(mi, "activate", move || {
                 GTK_APP.with(|cell| {
                     if let Some(ref rc) = *cell.borrow() {
-                        let mut app = rc.borrow_mut();
                         match op_s.as_str() {
-                            "rename" => app.prompt_rename_tab(&id_c),
-                            "up" => app.move_tab(&id_c, -1),
-                            "down" => app.move_tab(&id_c, 1),
-                            "color" => app.prompt_set_group_color(&id_c),
-                            "close" => app.close_tab(&id_c, true),
-                            "sleep" => {
-                                if let Some(t) = app.tabs.iter_mut().find(|x| x.id == id_c) {
-                                    t.saved.asleep = true;
-                                    t.content = None;
-                                    t.started = false;
-                                    t.last_status = "asleep".to_string();
-                                    unsafe { gtk_label_set_text(t.status_lbl, cstr("zz").as_ptr()) };
+                            "rename" => Self::run_prompt_rename_tab(rc, &id_c),
+                            "color" => Self::run_prompt_set_group_color(rc, &id_c),
+                            _ => {
+                                if let Ok(mut app) = rc.try_borrow_mut() {
+                                    match op_s.as_str() {
+                                        "up" => app.move_tab(&id_c, -1),
+                                        "down" => app.move_tab(&id_c, 1),
+                                        "close" => app.close_tab(&id_c, true),
+                                        "sleep" => {
+                                            if let Some(t) = app.tabs.iter_mut().find(|x| x.id == id_c) {
+                                                t.saved.asleep = true;
+                                                t.content = None;
+                                                t.started = false;
+                                                t.last_status = "asleep".to_string();
+                                                unsafe { gtk_label_set_text(t.status_lbl, cstr("zz").as_ptr()) };
+                                            }
+                                        }
+                                        "split" => {
+                                            app.active_right = Some(id_c.clone());
+                                            if !app.split_on {
+                                                app.toggle_split();
+                                            } else {
+                                                let prev = app.focus_pane;
+                                                app.focus_pane = "right";
+                                                app.mount_tab_in_focused_pane(&id_c);
+                                                app.focus_pane = prev;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
-                            "split" => {
-                                app.active_right = Some(id_c.clone());
-                                if !app.split_on {
-                                    app.toggle_split();
-                                } else {
-                                    let prev = app.focus_pane;
-                                    app.focus_pane = "right";
-                                    app.mount_tab_in_focused_pane(&id_c);
-                                    app.focus_pane = prev;
-                                }
-                            }
-                            _ => {}
                         }
                     }
                 });
@@ -1326,11 +1349,21 @@ impl TabitApp {
         }
     }
 
-    fn prompt_set_group_color(&mut self, id: &str) {
+    fn run_prompt_set_group_color(app: &Rc<RefCell<TabitApp>>, id: &str) {
+        let (win, gnames, cur) = {
+            let b = app.borrow();
+            let cur = b
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.saved.color.clone())
+                .unwrap_or_default();
+            (b.win, b.group_names.clone(), cur)
+        };
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
             gtk_window_set_title(dlg, cstr("Set Group Color").as_ptr());
-            gtk_window_set_transient_for(dlg, self.win);
+            gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
             gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
@@ -1339,17 +1372,12 @@ impl TabitApp {
         let area = unsafe { gtk_dialog_get_content_area(dlg) };
         let cb = unsafe { gtk_combo_box_text_new() };
         unsafe { gtk_combo_box_text_append(cb, cstr("").as_ptr(), cstr("(ungrouped)").as_ptr()) };
+        let gn_val = Value::Object(gnames);
         for (c, hx) in all_group_colors() {
-            let lbl = format!("{} ({hx})", group_label(c, Some(&Value::Object(self.group_names.clone()))));
+            let lbl = format!("{} ({hx})", group_label(c, Some(&gn_val)));
             unsafe { gtk_combo_box_text_append(cb, cstr(c).as_ptr(), cstr(&lbl).as_ptr()) };
         }
-        let cur = self
-            .tabs
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.saved.color.as_deref())
-            .unwrap_or("");
-        unsafe { gtk_combo_box_set_active_id(cb, cstr(cur).as_ptr()) };
+        unsafe { gtk_combo_box_set_active_id(cb, cstr(&cur).as_ptr()) };
         let name_e = unsafe { gtk_entry_new() };
         unsafe {
             gtk_entry_set_placeholder_text(name_e, cstr("Optional custom group label").as_ptr());
@@ -1358,16 +1386,21 @@ impl TabitApp {
             gtk_box_pack_start(area, name_e, 0, 0, 2);
             gtk_widget_show_all(dlg);
         }
-        if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
+        let apply = if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
             let col = unsafe { ptr_to_string(gtk_combo_box_get_active_id(cb)) };
             let gn = unsafe { ptr_to_string(gtk_entry_get_text(name_e)) };
-            self.set_tab_group_color(
+            Some((col, gn))
+        } else {
+            None
+        };
+        unsafe { gtk_widget_destroy(dlg) };
+        if let Some((col, gn)) = apply {
+            app.borrow_mut().set_tab_group_color(
                 id,
                 (!col.is_empty()).then_some(col),
                 (!gn.trim().is_empty()).then_some(gn),
             );
         }
-        unsafe { gtk_widget_destroy(dlg) };
     }
 
     pub fn rebuild_cmd_bar(&self) {
@@ -1384,15 +1417,16 @@ impl TabitApp {
             connect_void(btn, "clicked", move || {
                 GTK_APP.with(|cell| {
                     if let Some(ref rc) = *cell.borrow() {
-                        let app = rc.borrow();
-                        if let Some(vte) = app.active_vte() {
-                            let bytes = if enter {
-                                format!("{cmd}\r")
-                            } else {
-                                cmd.clone()
-                            };
-                            vte.feed_child(bytes.as_bytes());
-                            app.focus_active_content();
+                        if let Ok(app) = rc.try_borrow() {
+                            if let Some(vte) = app.active_vte() {
+                                let bytes = if enter {
+                                    format!("{cmd}\r")
+                                } else {
+                                    cmd.clone()
+                                };
+                                vte.feed_child(bytes.as_bytes());
+                                app.focus_active_content();
+                            }
                         }
                     }
                 });
@@ -1406,15 +1440,17 @@ impl TabitApp {
         connect_void(add_btn, "clicked", || {
             GTK_APP.with(|cell| {
                 if let Some(ref rc) = *cell.borrow() {
-                    rc.borrow_mut().prompt_add_quick_cmd();
+                    Self::run_prompt_add_quick_cmd(rc);
                 }
             });
         });
         unsafe { gtk_widget_show_all(self.cmd_bar) };
     }
 
-    fn prompt_add_quick_cmd(&mut self) {
-        if let Some((cmd, send_enter)) = self.prompt_two_fields(
+    fn run_prompt_add_quick_cmd(app: &Rc<RefCell<TabitApp>>) {
+        let win = app.borrow().win;
+        if let Some((cmd, send_enter)) = prompt_two_fields_win(
+            win,
             "Add Quick Command",
             "Command text:",
             "",
@@ -1424,19 +1460,62 @@ impl TabitApp {
             let trimmed = cmd.trim();
             if !trimmed.is_empty() {
                 let enter = !matches!(send_enter.trim().to_ascii_lowercase().as_str(), "no" | "n" | "false" | "0");
-                self.commands.push(QuickCmd {
+                let mut m = app.borrow_mut();
+                m.commands.push(QuickCmd {
                     cmd: trimmed.to_string(),
                     enter,
                 });
-                save_commands(&self.cfg_dir.join("commands.json"), &self.commands);
-                self.rebuild_cmd_bar();
+                save_commands(&m.cfg_dir.join("commands.json"), &m.commands);
+                m.rebuild_cmd_bar();
             }
         }
     }
 
-    fn handle_window_key(&mut self, kv: u32, state: u32) -> bool {
-        if let Some(act) = self.keys.match_action(kv, state).map(str::to_string) {
-            match act.as_str() {
+    fn dispatch_window_key(app: &Rc<RefCell<TabitApp>>, kv: u32, state: u32) -> bool {
+        let act = {
+            let Ok(b) = app.try_borrow() else {
+                return false;
+            };
+            b.keys.match_action(kv, state).map(str::to_string)
+        };
+        if let Some(ref a) = act {
+            match a.as_str() {
+                "new_shell" => {
+                    Self::run_prompt_new_shell(app);
+                    return true;
+                }
+                "new_ai" => {
+                    Self::run_prompt_new_ai(app);
+                    return true;
+                }
+                "new_note" => {
+                    Self::run_prompt_new_note(app);
+                    return true;
+                }
+                "new_connect" | "new_serial" => {
+                    Self::run_prompt_new_connect(app);
+                    return true;
+                }
+                "rename_session" => {
+                    let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());
+                    if let Some(id) = fid {
+                        Self::run_prompt_rename_tab(app, &id);
+                        return true;
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        let Ok(mut m) = app.try_borrow_mut() else {
+            return false;
+        };
+        m.handle_non_dialog_key(act.as_deref(), kv, state)
+    }
+
+    fn handle_non_dialog_key(&mut self, act: Option<&str>, kv: u32, state: u32) -> bool {
+        if let Some(act) = act {
+            match act {
                 "copy" => {
                     if let Some(vte) = self.active_vte() {
                         vte.copy_clipboard();
@@ -1496,31 +1575,9 @@ impl TabitApp {
                         }
                     }
                 }
-                "new_shell" => {
-                    self.prompt_new_shell();
-                    return true;
-                }
-                "new_ai" => {
-                    self.prompt_new_ai();
-                    return true;
-                }
-                "new_note" => {
-                    self.prompt_new_note();
-                    return true;
-                }
-                "new_connect" | "new_serial" => {
-                    self.prompt_new_connect();
-                    return true;
-                }
                 "close_session" => {
                     if let Some(id) = self.focused_tab_id() {
                         self.close_tab(&id, true);
-                        return true;
-                    }
-                }
-                "rename_session" => {
-                    if let Some(id) = self.focused_tab_id() {
-                        self.prompt_rename_tab(&id);
                         return true;
                     }
                 }
@@ -1633,72 +1690,42 @@ impl TabitApp {
         }
     }
 
-    fn prompt_two_fields(&self, title: &str, l1: &str, v1: &str, l2: &str, v2: &str) -> Option<(String, String)> {
-        let dlg = unsafe { gtk_dialog_new() };
-        unsafe {
-            gtk_window_set_title(dlg, cstr(title).as_ptr());
-            gtk_window_set_transient_for(dlg, self.win);
-            gtk_window_set_modal(dlg, 1);
-            gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-            gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-            gtk_dialog_add_button(dlg, cstr("OK").as_ptr(), GTK_RESPONSE_OK);
-        }
-        let area = unsafe { gtk_dialog_get_content_area(dlg) };
-        let e1 = unsafe { gtk_entry_new() };
-        let e2 = unsafe { gtk_entry_new() };
-        unsafe {
-            gtk_entry_set_text(e1, cstr(v1).as_ptr());
-            gtk_entry_set_text(e2, cstr(v2).as_ptr());
-            gtk_box_pack_start(area, gtk_label_new(cstr(l1).as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, e1, 0, 0, 4);
-            gtk_box_pack_start(area, gtk_label_new(cstr(l2).as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, e2, 0, 0, 4);
-            gtk_widget_show_all(dlg);
-        }
-        let r = unsafe { gtk_dialog_run(dlg) };
-        let res = if r == GTK_RESPONSE_OK {
-            let a = unsafe { ptr_to_string(gtk_entry_get_text(e1)) };
-            let b = unsafe { ptr_to_string(gtk_entry_get_text(e2)) };
-            Some((a, b))
-        } else {
-            None
-        };
-        unsafe { gtk_widget_destroy(dlg) };
-        res
-    }
-
-    fn prompt_new_shell(&mut self) {
-        if let Some((name, cwd)) = self.prompt_two_fields("New Shell", "Title:", "bash", "Folder:", "~") {
+    fn run_prompt_new_shell(app: &Rc<RefCell<TabitApp>>) {
+        let win = app.borrow().win;
+        if let Some((name, cwd)) = prompt_two_fields_win(win, "New Shell", "Title:", "bash", "Folder:", "~") {
             let saved = SavedTab {
                 label: if name.trim().is_empty() { "bash".into() } else { name.trim().into() },
                 sub: cwd.trim().into(),
                 icon: "utilities-terminal-symbolic".into(),
-                argv: vec![],
+                argv: vec![default_shell()],
                 cwd: if cwd.trim().is_empty() { "~".into() } else { cwd.trim().into() },
                 color: None,
                 asleep: false,
                 preview: false,
                 ai_sessions: None,
-                tg: false,
+                tg: None,
                 hunt: false,
                 track_cwd: true,
                 extra: Map::new(),
             };
-            let id = self.add_tab(saved, true);
-            self.rebuild_sidebar();
-            if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-                unsafe { gtk_list_box_select_row(self.listbox, row) };
-            }
-            self.mount_tab_in_focused_pane(&id);
-            self.save_state_soon();
+            app.borrow_mut().create_and_focus_tab(saved);
         }
     }
 
-    fn prompt_new_ai(&mut self) {
+    fn run_prompt_new_ai(app: &Rc<RefCell<TabitApp>>) {
+        let (win, gnames, use_tmux, bypass) = {
+            let b = app.borrow();
+            (
+                b.win,
+                b.group_names.clone(),
+                b.settings.get("ai_use_tmux").and_then(|v| v.as_bool()).unwrap_or(true),
+                b.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false),
+            )
+        };
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
             gtk_window_set_title(dlg, cstr("New AI Session").as_ptr());
-            gtk_window_set_transient_for(dlg, self.win);
+            gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
             gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
@@ -1715,8 +1742,9 @@ impl TabitApp {
         unsafe { gtk_entry_set_text(cwd_e, cstr("~").as_ptr()) };
         let grp_cb = unsafe { gtk_combo_box_text_new() };
         unsafe { gtk_combo_box_text_append(grp_cb, cstr("").as_ptr(), cstr("(none)").as_ptr()) };
+        let gn_val = Value::Object(gnames);
         for (c, _) in all_group_colors().iter().take(20) {
-            let lbl = group_label(c, Some(&Value::Object(self.group_names.clone())));
+            let lbl = group_label(c, Some(&gn_val));
             unsafe { gtk_combo_box_text_append(grp_cb, cstr(c).as_ptr(), cstr(&lbl).as_ptr()) };
         }
         unsafe {
@@ -1731,16 +1759,17 @@ impl TabitApp {
             gtk_box_pack_start(area, grp_cb, 0, 0, 2);
             gtk_widget_show_all(dlg);
         }
-        if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
+        let picked = if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
             let cli = unsafe { ptr_to_string(gtk_combo_box_get_active_id(cli_cb)) };
             let title = unsafe { ptr_to_string(gtk_entry_get_text(name_e)) };
             let cwd = unsafe { ptr_to_string(gtk_entry_get_text(cwd_e)) };
             let grp = unsafe { ptr_to_string(gtk_combo_box_get_active_id(grp_cb)) };
-            let use_tmux = self
-                .settings
-                .get("ai_use_tmux")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
+            Some((cli, title, cwd, grp))
+        } else {
+            None
+        };
+        unsafe { gtk_widget_destroy(dlg) };
+        if let Some((cli, title, cwd, grp)) = picked {
             let sess_name = format!(
                 "ai-{}-{}",
                 cli,
@@ -1749,18 +1778,7 @@ impl TabitApp {
                     .map(|d| d.as_secs())
                     .unwrap_or(0)
             );
-            let argv = if use_tmux {
-                vec![
-                    "tmux".to_string(),
-                    "new-session".to_string(),
-                    "-A".to_string(),
-                    "-s".to_string(),
-                    sess_name,
-                    cli.clone(),
-                ]
-            } else {
-                vec![cli.clone()]
-            };
+            let argv = build_ai_argv(&cli, &sess_name, use_tmux, bypass);
             let saved = SavedTab {
                 label: if title.trim().is_empty() { cli } else { title.trim().into() },
                 sub: cwd.trim().into(),
@@ -1775,48 +1793,36 @@ impl TabitApp {
                 asleep: false,
                 preview: false,
                 ai_sessions: None,
-                tg: false,
+                tg: None,
                 hunt: false,
                 track_cwd: false,
                 extra: Map::new(),
             };
-            let id = self.add_tab(saved, true);
-            self.rebuild_sidebar();
-            if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-                unsafe { gtk_list_box_select_row(self.listbox, row) };
-            }
-            self.mount_tab_in_focused_pane(&id);
-            self.save_state_soon();
+            app.borrow_mut().create_and_focus_tab(saved);
         }
-        unsafe { gtk_widget_destroy(dlg) };
     }
 
-    fn prompt_new_note(&mut self) {
-        if let Some((title, path)) = self.prompt_two_fields("New Note", "Title:", "note", "File path:", "~/note.md") {
-            let mut extra = Map::new();
-            extra.insert("file_path".into(), json!(path.trim()));
+    fn run_prompt_new_note(app: &Rc<RefCell<TabitApp>>) {
+        let win = app.borrow().win;
+        if let Some((title, path)) = prompt_two_fields_win(win, "New Note", "Title:", "note", "File path:", "~/note.md") {
+            let fp = path.trim();
+            let resolved = expand_tilde(if fp.is_empty() { "~/note.md" } else { fp });
             let saved = SavedTab {
                 label: if title.trim().is_empty() { "note".into() } else { title.trim().into() },
-                sub: path.trim().into(),
+                sub: fp.into(),
                 icon: "text-x-generic-symbolic".into(),
-                argv: vec![],
+                argv: vec!["__tabit_note__".into(), resolved],
                 cwd: "~".into(),
                 color: None,
                 asleep: false,
                 preview: false,
                 ai_sessions: None,
-                tg: false,
+                tg: None,
                 hunt: false,
                 track_cwd: false,
-                extra,
+                extra: Map::new(),
             };
-            let id = self.add_tab(saved, true);
-            self.rebuild_sidebar();
-            if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-                unsafe { gtk_list_box_select_row(self.listbox, row) };
-            }
-            self.mount_tab_in_focused_pane(&id);
-            self.save_state_soon();
+            app.borrow_mut().create_and_focus_tab(saved);
         }
     }
 
@@ -1831,11 +1837,15 @@ impl TabitApp {
         id
     }
 
-    fn prompt_new_connect(&mut self) {
+    fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
+        let (win, cfg_dir) = {
+            let b = app.borrow();
+            (b.win, b.cfg_dir.clone())
+        };
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
             gtk_window_set_title(dlg, cstr("New Connection").as_ptr());
-            gtk_window_set_transient_for(dlg, self.win);
+            gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
             gtk_window_set_default_size(dlg, 400, -1);
@@ -1936,7 +1946,7 @@ impl TabitApp {
                 let baud_raw = unsafe { ptr_to_string(gtk_entry_get_text(baud_e)) };
                 let baud = if baud_raw.trim().is_empty() { "115200" } else { baud_raw.trim() };
                 let title = unsafe { ptr_to_string(gtk_entry_get_text(ser_title_e)) };
-                let screen_sh = self.cfg_dir.join("screen.sh");
+                let screen_sh = cfg_dir.join("screen.sh");
                 let argv = if screen_sh.is_file() {
                     vec!["bash".into(), screen_sh.to_string_lossy().into(), dev.clone(), baud.into()]
                 } else {
@@ -1956,7 +1966,7 @@ impl TabitApp {
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
-                    tg: false,
+                    tg: None,
                     hunt: false,
                     track_cwd: false,
                     extra: Map::new(),
@@ -1986,7 +1996,7 @@ impl TabitApp {
                         asleep: false,
                         preview: false,
                         ai_sessions: None,
-                        tg: false,
+                        tg: None,
                         hunt: false,
                         track_cwd: false,
                         extra: Map::new(),
@@ -2009,7 +2019,7 @@ impl TabitApp {
                         asleep: false,
                         preview: false,
                         ai_sessions: None,
-                        tg: false,
+                        tg: None,
                         hunt: false,
                         track_cwd: false,
                         extra: Map::new(),
@@ -2021,28 +2031,35 @@ impl TabitApp {
         };
         unsafe { gtk_widget_destroy(dlg) };
         if let Some(saved) = maybe_saved {
-            self.create_and_focus_tab(saved);
+            app.borrow_mut().create_and_focus_tab(saved);
         }
     }
 
-    fn prompt_rename_tab(&mut self, id: &str) {
-        let Some(cur) = self.tabs.iter().find(|t| t.id == id).map(|t| t.saved.label.clone()) else {
-            return;
+    fn run_prompt_rename_tab(app: &Rc<RefCell<TabitApp>>, id: &str) {
+        let (win, cur) = {
+            let b = app.borrow();
+            let Some(cur) = b.tabs.iter().find(|t| t.id == id).map(|t| t.saved.label.clone()) else {
+                return;
+            };
+            (b.win, cur)
         };
-        if let Some((new_name, _)) = self.prompt_two_fields("Rename Tab", "Name:", &cur, "Subtitle (optional):", "") {
+        if let Some((new_name, _)) = prompt_two_fields_win(win, "Rename Tab", "Name:", &cur, "Subtitle (optional):", "") {
             if !new_name.trim().is_empty() {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                let mut m = app.borrow_mut();
+                if let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) {
                     t.saved.label = new_name.trim().to_string();
                     unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
                 }
-                self.save_state_soon();
+                m.save_state_soon();
             }
         }
     }
 
     pub fn save_state_soon(&mut self) {
-        let tabs: Vec<SavedTab> = self.tabs.iter().map(|t| t.saved.clone()).collect();
-        write_saved_tabs(&self.cfg_dir.join("sessions.json"), &tabs);
+        if !self.sessions_unreadable {
+            let tabs: Vec<SavedTab> = self.tabs.iter().map(|t| t.saved.clone()).collect();
+            write_saved_tabs(&self.cfg_dir.join("sessions.json"), &tabs);
+        }
         let mut patch = Map::new();
         patch.insert("split_enabled".into(), json!(self.split_on));
         let pos = unsafe { gtk_paned_get_position(self.content_paned) };
@@ -2130,23 +2147,17 @@ impl TabitApp {
                     .get("ai_use_tmux")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
+                let bypass = self
+                    .settings
+                    .get("ai_claude_bypass")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let ts = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let sess_name = format!("ai-{cli}-{ts}");
-                let argv = if use_tmux {
-                    vec![
-                        "tmux".into(),
-                        "new-session".into(),
-                        "-A".into(),
-                        "-s".into(),
-                        sess_name,
-                        cli.into(),
-                    ]
-                } else {
-                    vec![cli.into()]
-                };
+                let argv = build_ai_argv(cli, &sess_name, use_tmux, bypass);
                 SavedTab {
                     label: if name.is_empty() { cli.into() } else { name.into() },
                     sub: cwd.into(),
@@ -2161,7 +2172,7 @@ impl TabitApp {
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
-                    tg: false,
+                    tg: None,
                     hunt: false,
                     track_cwd: false,
                     extra: Map::new(),
@@ -2173,22 +2184,21 @@ impl TabitApp {
                     .and_then(|v| v.as_str())
                     .unwrap_or("~/note.md")
                     .trim();
-                let mut extra = Map::new();
-                extra.insert("file_path".into(), json!(fp));
+                let resolved = expand_tilde(if fp.is_empty() { "~/note.md" } else { fp });
                 SavedTab {
                     label: if name.is_empty() { "note".into() } else { name.into() },
                     sub: fp.into(),
                     icon: "text-x-generic-symbolic".into(),
-                    argv: vec![],
+                    argv: vec!["__tabit_note__".into(), resolved],
                     cwd: "~".into(),
                     color,
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
-                    tg: false,
+                    tg: None,
                     hunt: false,
                     track_cwd: false,
-                    extra,
+                    extra: Map::new(),
                 }
             }
             "serial" => {
@@ -2223,7 +2233,7 @@ impl TabitApp {
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
-                    tg: false,
+                    tg: None,
                     hunt: false,
                     track_cwd: false,
                     extra: Map::new(),
@@ -2257,7 +2267,7 @@ impl TabitApp {
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
-                    tg: false,
+                    tg: None,
                     hunt: false,
                     track_cwd: false,
                     extra: Map::new(),
@@ -2267,13 +2277,13 @@ impl TabitApp {
                 label: if name.is_empty() { "bash".into() } else { name.into() },
                 sub: cwd.into(),
                 icon: "utilities-terminal-symbolic".into(),
-                argv: vec![],
+                argv: vec![default_shell()],
                 cwd: cwd.into(),
                 color,
                 asleep: false,
                 preview: false,
                 ai_sessions: None,
-                tg: false,
+                tg: None,
                 hunt: false,
                 track_cwd: true,
                 extra: Map::new(),
@@ -2354,13 +2364,13 @@ impl TabitApp {
                 id,
                 color,
                 back,
-                cols,
-                rows,
+                cols: _cols,
+                rows: _rows,
             } => {
                 let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
                     return (404, json!({ "error": "no such tab" }));
                 };
-                if let Some(sess) = t.saved.tmux_session() {
+                if let Some(ref sess) = t.saved.tmux_session() {
                     if let Some(lines) = tmux_capture_pane(sess, color, back) {
                         return (
                             200,
@@ -2375,9 +2385,6 @@ impl TabitApp {
                     }
                 }
                 if let Some(vte) = t.vte() {
-                    if let (Some(c), Some(r)) = (cols, rows) {
-                        vte.set_size(c as c_long, r as c_long);
-                    }
                     let txt = vte.text_all().unwrap_or_default();
                     let lines: Vec<&str> = txt.lines().collect();
                     return (
@@ -2401,6 +2408,17 @@ impl TabitApp {
                     }
                     return (404, json!({ "error": "no such tab" }));
                 }
+                let remote_send = self
+                    .settings
+                    .get("remote_send")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !remote_send {
+                    return (
+                        403,
+                        json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                }
                 let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
                     return (404, json!({ "error": "no such tab" }));
                 };
@@ -2409,16 +2427,41 @@ impl TabitApp {
                 };
                 match op.as_str() {
                     "send" => {
-                        let txt = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        if txt.trim().is_empty() {
-                            return (400, json!({ "error": "write something first" }));
+                        let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(clean) = sanitize_remote_text(raw) else {
+                            return (400, json!({ "error": "text must be 1..20000 characters" }));
+                        };
+                        if clean.contains('\n') || clean.len() > 120 {
+                            let bracketed = format!("\x1b[200~{clean}\x1b[201~");
+                            vte.feed_child(bracketed.as_bytes());
+                            let tid = id.clone();
+                            timeout_add(40, move || {
+                                GTK_APP.with(|cell| {
+                                    if let Some(ref rc) = *cell.borrow() {
+                                        if let Ok(b) = rc.try_borrow() {
+                                            if let Some(v) = b.tabs.iter().find(|t| t.id == tid).and_then(|t| t.vte()) {
+                                                v.feed_child(b"\r");
+                                            }
+                                        }
+                                    }
+                                });
+                                false
+                            });
+                        } else {
+                            vte.feed_child(format!("{clean}\r").as_bytes());
                         }
-                        vte.feed_child(format!("{txt}\r").as_bytes());
                         (200, json!({ "ok": true }))
                     }
                     "type" => {
-                        let txt = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        vte.feed_child(txt.as_bytes());
+                        let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let clean: String = raw
+                            .chars()
+                            .filter(|&c| c >= ' ' && c != '\x7f')
+                            .collect();
+                        if clean.is_empty() || clean.chars().count() > 2000 {
+                            return (400, json!({ "error": "text must be 1..2000 characters" }));
+                        }
+                        vte.feed_child(clean.as_bytes());
                         (200, json!({ "ok": true }))
                     }
                     "key" => {
@@ -2447,7 +2490,19 @@ impl TabitApp {
                     _ => (200, json!({ "ok": true })),
                 }
             }
-            GuiCommand::Manage { op, target, body } => match op.as_str() {
+            GuiCommand::Manage { op, target, body } => {
+                let remote_send = self
+                    .settings
+                    .get("remote_send")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !remote_send {
+                    return (
+                        403,
+                        json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                    );
+                }
+                match op.as_str() {
                 "new" => {
                     let saved = self.build_saved_tab_from_api(&body);
                     let id = self.create_and_focus_tab(saved);
@@ -2551,7 +2606,8 @@ impl TabitApp {
                     }
                 }
                 _ => (200, json!({ "ok": true })),
-            },
+                }
+            }
             GuiCommand::TabOps { op, target, body } => match op.as_str() {
                 "list_ai" => {
                     let gnames = Value::Object(self.group_names.clone());
@@ -2561,7 +2617,8 @@ impl TabitApp {
                         .filter(|t| t.saved.is_ai())
                         .map(|t| {
                             let color = t.saved.color.clone().unwrap_or_default();
-                            let key = t.saved.tmux_session().unwrap_or(&t.id);
+                            let sess = t.saved.tmux_session();
+                            let key = sess.as_deref().unwrap_or(&t.id);
                             json!({
                                 "id": t.id,
                                 "title": t.saved.label,
@@ -2614,8 +2671,17 @@ impl TabitApp {
                         return (404, json!({ "error": "no such tab" }));
                     };
                     let cli = t.cli_hint();
-                    let key = t.saved.tmux_session().unwrap_or(&t.id);
+                    let sess = t.saved.tmux_session();
+                    let key = sess.as_deref().unwrap_or(&t.id);
                     let transcript = resolve_tab_transcript(&hooks_dir(), key, cli, &t.saved.argv);
+                    let screen = if matches!(t.last_status.as_str(), "blocked" | "asking" | "waiting") {
+                        sess.as_deref()
+                            .and_then(|s| tmux_capture_pane(s, false, 40))
+                            .or_else(|| t.vte().map(|v| v.bottom_lines(40)))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     (
                         200,
                         json!({
@@ -2627,6 +2693,7 @@ impl TabitApp {
                             "exited": t.exited,
                             "bg": [],
                             "transcript": transcript,
+                            "screen": screen,
                         }),
                     )
                 }
@@ -2644,7 +2711,7 @@ impl TabitApp {
                     if !self.tabs[idx].saved.is_ai() {
                         return (404, json!({ "error": "that is not an AI tab" }));
                     }
-                    if let Some(old_sess) = self.tabs[idx].saved.tmux_session().map(str::to_string) {
+                    if let Some(old_sess) = self.tabs[idx].saved.tmux_session() {
                         tmux_kill_session(&old_sess);
                     }
                     let use_tmux = self
@@ -2652,22 +2719,16 @@ impl TabitApp {
                         .get("ai_use_tmux")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
+                    let bypass = self
+                        .settings
+                        .get("ai_claude_bypass")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    self.tabs[idx].saved.argv = if use_tmux {
-                        vec![
-                            "tmux".into(),
-                            "new-session".into(),
-                            "-A".into(),
-                            "-s".into(),
-                            format!("ai-{cli}-{ts}"),
-                            cli.into(),
-                        ]
-                    } else {
-                        vec![cli.into()]
-                    };
+                    self.tabs[idx].saved.argv = build_ai_argv(cli, &format!("ai-{cli}-{ts}"), use_tmux, bypass);
                     self.respawn_tab_terminal(&id);
                     self.save_state_soon();
                     (200, json!({ "ok": true, "resumed": false }))
@@ -2697,7 +2758,19 @@ impl TabitApp {
                 }),
                 _ => (404, json!({ "error": "unknown action" })),
             },
-            GuiCommand::Admin { op, body } => match op.as_str() {
+            GuiCommand::Admin { op, body } => {
+                let remote_send = self
+                    .settings
+                    .get("remote_send")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !remote_send {
+                    return (
+                        403,
+                        json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                }
+                match op.as_str() {
                 "state" => {
                     let up_dir = share_dir().join("uploads");
                     let (files, bytes) = upload_stats(&up_dir);
@@ -2735,14 +2808,21 @@ impl TabitApp {
                     )
                 }
                 "set" => {
-                    if let Some(m) = body.as_object() {
-                        let _ = save_settings(&self.cfg_dir.join("settings.json"), m);
-                        let updated = load_settings(&self.cfg_dir.join("settings.json"));
-                        self.apply_settings(&updated);
-                        (200, json!({ "ok": true }))
-                    } else {
-                        (400, json!({ "error": "invalid body" }))
+                    let Some(m) = body.as_object() else {
+                        return (400, json!({ "error": "invalid body" }));
+                    };
+                    if m.is_empty() || !validate_remote_settings_patch(m) {
+                        return (
+                            400,
+                            json!({
+                                "error": "only the AI defaults (true or false), release channel (stable or develop), and upload cleaning (1..3650 days)"
+                            }),
+                        );
                     }
+                    let _ = save_settings(&self.cfg_dir.join("settings.json"), m);
+                    let updated = load_settings(&self.cfg_dir.join("settings.json"));
+                    self.apply_settings(&updated);
+                    (200, json!({ "ok": true }))
                 }
                 "uploads-clean" => {
                     let keep_days = body
@@ -2829,9 +2909,98 @@ impl TabitApp {
                     (200, json!({ "ok": true }))
                 }
                 _ => (404, json!({ "error": "not found" })),
-            },
+                }
+            }
         }
     }
+}
+
+fn prompt_two_fields_win(win: *mut c_void, title: &str, l1: &str, v1: &str, l2: &str, v2: &str) -> Option<(String, String)> {
+    let dlg = unsafe { gtk_dialog_new() };
+    unsafe {
+        gtk_window_set_title(dlg, cstr(title).as_ptr());
+        gtk_window_set_transient_for(dlg, win);
+        gtk_window_set_modal(dlg, 1);
+        gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
+        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr("OK").as_ptr(), GTK_RESPONSE_OK);
+    }
+    let area = unsafe { gtk_dialog_get_content_area(dlg) };
+    let e1 = unsafe { gtk_entry_new() };
+    let e2 = unsafe { gtk_entry_new() };
+    unsafe {
+        gtk_entry_set_text(e1, cstr(v1).as_ptr());
+        gtk_entry_set_text(e2, cstr(v2).as_ptr());
+        gtk_box_pack_start(area, gtk_label_new(cstr(l1).as_ptr()), 0, 0, 2);
+        gtk_box_pack_start(area, e1, 0, 0, 4);
+        gtk_box_pack_start(area, gtk_label_new(cstr(l2).as_ptr()), 0, 0, 2);
+        gtk_box_pack_start(area, e2, 0, 0, 4);
+        gtk_widget_show_all(dlg);
+    }
+    let r = unsafe { gtk_dialog_run(dlg) };
+    let res = if r == GTK_RESPONSE_OK {
+        let a = unsafe { ptr_to_string(gtk_entry_get_text(e1)) };
+        let b = unsafe { ptr_to_string(gtk_entry_get_text(e2)) };
+        Some((a, b))
+    } else {
+        None
+    };
+    unsafe { gtk_widget_destroy(dlg) };
+    res
+}
+
+fn build_ai_argv(cli: &str, sess_name: &str, use_tmux: bool, bypass: bool) -> Vec<String> {
+    let mut inner = vec![cli.to_string()];
+    if cli == "claude" {
+        if bypass {
+            inner.push("--dangerously-skip-permissions".into());
+        }
+        let hooks = share_dir().join("claude-hooks.json");
+        if hooks.is_file() {
+            inner.push("--settings".into());
+            inner.push(hooks.to_string_lossy().into_owned());
+        }
+    }
+    if use_tmux {
+        let mut argv = vec![
+            "tmux".into(),
+            "new-session".into(),
+            "-A".into(),
+            "-s".into(),
+            sess_name.into(),
+        ];
+        argv.extend(inner);
+        argv
+    } else {
+        inner
+    }
+}
+
+fn sanitize_remote_text(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\x7f'))
+        .collect();
+    if clean.trim().is_empty() || clean.chars().count() > 20_000 {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
+    m.iter().all(|(k, v)| match k.as_str() {
+        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" => {
+            v.is_boolean()
+        }
+        "update_channel" => v
+            .as_str()
+            .is_some_and(|s| s == "stable" || s == "develop"),
+        "uploads_keep_days" => v
+            .as_u64()
+            .is_some_and(|n| (1..=3650).contains(&n)),
+        _ => false,
+    })
 }
 
 fn upload_stats(dir: &std::path::Path) -> (u64, u64) {
@@ -2856,5 +3025,11 @@ fn upload_stats(dir: &std::path::Path) -> (u64, u64) {
 }
 
 pub fn touch_hooks_dir() {
-    let _ = fs::create_dir_all(hooks_dir());
+    let dir = hooks_dir();
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
 }

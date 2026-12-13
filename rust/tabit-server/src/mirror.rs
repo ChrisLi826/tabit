@@ -22,7 +22,7 @@ const MIRROR_EVERY: Duration = Duration::from_secs(2);
 const SYNC_EVERY: Duration = Duration::from_secs(10);
 const GONE_AFTER: usize = 6;
 const MIRROR_TAIL: u64 = 262_144;
-const MIRROR_STEP: usize = 524_288;
+const MIRROR_STEP: usize = 4 * 1024 * 1024;
 const MIRROR_FIRST: usize = 40;
 
 const ROSTER_TEMPLATE: &str = "You are @{me} in Tabit. Other active AI tabs you can message with `tabit-tabs send <tab> <msg>` or via @mentions in replies: {others}";
@@ -81,9 +81,7 @@ impl MirrorPoller {
 
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.handle.take();
     }
 
     /// Run one synchronous sync + poll cycle (deterministic entry point for tests).
@@ -297,6 +295,26 @@ impl MirrorPoller {
         };
         buf.truncate(n);
         let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+            // If a single line exceeds MIRROR_STEP (4 MB), skip forward to the next '\n'
+            // instead of stalling this chat forever.
+            if n == MIRROR_STEP {
+                let mut skip_off = start + (n as u64);
+                let mut scan = [0u8; 65_536];
+                loop {
+                    let Ok(m) = f.read(&mut scan) else {
+                        break;
+                    };
+                    if m == 0 {
+                        break;
+                    }
+                    if let Some(nl) = scan[..m].iter().position(|&b| b == b'\n') {
+                        let next = skip_off + (nl as u64) + 1;
+                        chat.commit_mirror_batch(cid, &real_path, next, seen, None, Vec::new());
+                        break;
+                    }
+                    skip_off += m as u64;
+                }
+            }
             return;
         };
         let new_offset = start + (last_nl as u64) + 1;

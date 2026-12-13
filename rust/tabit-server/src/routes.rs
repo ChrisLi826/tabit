@@ -109,14 +109,21 @@ impl AppRouter {
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(0)
                 .min(3000);
-            let cols = q
-                .get("cols")
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&c| (20..=300).contains(&c));
-            let rows = q
-                .get("rows")
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&r| (5..=120).contains(&r));
+            let can_send = self.bridge.send_enabled();
+            let cols = if can_send {
+                q.get("cols")
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .filter(|&c| (20..=300).contains(&c))
+            } else {
+                None
+            };
+            let rows = if can_send {
+                q.get("rows")
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .filter(|&r| (5..=120).contains(&r))
+            } else {
+                None
+            };
             let (code, body) = self.bridge.tab_screen(&tab_id, color, back, cols, rows);
             writer.send_json(code, &body);
             return;
@@ -199,8 +206,15 @@ impl AppRouter {
                 self.stream_status(writer, stop);
             }
             "/api/admin/state" => {
-                let (code, body) = self.bridge.admin("state", &json!({}));
-                writer.send_json(code, &body);
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                } else {
+                    let (code, body) = self.bridge.admin("state", &json!({}));
+                    writer.send_json(code, &body);
+                }
             }
             "/api/file" => {
                 self.serve_file(&q, &mut writer);
@@ -270,17 +284,38 @@ impl AppRouter {
             return;
         }
         if parts == ["api", "new"] {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
             let (code, res) = self.bridge.tab_manage("new", None, &body);
             writer.send_json(code, &res);
             return;
         }
         if parts.len() == 3 && parts[0] == "api" && parts[1] == "admin" && parts[2] != "state" {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
             let op = pct_decode(parts[2]);
             let (code, res) = self.bridge.admin(&op, &body);
             writer.send_json(code, &res);
             return;
         }
         if parts.len() == 3 && parts[0] == "api" && parts[1] == "groups" {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
             let color = pct_decode(parts[2]);
             let (code, res) = self.bridge.tab_manage("groupop", Some(&color), &body);
             writer.send_json(code, &res);
@@ -290,11 +325,25 @@ impl AppRouter {
             let tid = pct_decode(parts[2]);
             let op = parts[3];
             if matches!(op, "close" | "group" | "move" | "rename" | "account") {
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                    );
+                    return;
+                }
                 let (code, res) = self.bridge.tab_manage(op, Some(&tid), &body);
                 writer.send_json(code, &res);
                 return;
             }
             if matches!(op, "send" | "key" | "type" | "ack") {
+                if op != "ack" && !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                    return;
+                }
                 let (code, res) = self.bridge.tab_act(&tid, op, &body);
                 writer.send_json(code, &res);
                 return;

@@ -671,3 +671,219 @@ fn mirror_poller_incremental_and_roster_test() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn phase2_3c_regression_send_disabled_gates() {
+    let base = temp_dir("p23c-gate");
+    let sock = base.join("tabit-remote.sock");
+    let owner = "alice@example.com";
+
+    let mut bridge_arc = MockBridge::new(base.clone());
+    Arc::get_mut(&mut bridge_arc).unwrap().send_on = false;
+    let b_dyn: Arc<dyn TabitBridge> = bridge_arc;
+    let chat = ChatService::new(Arc::clone(&b_dyn), sock.clone(), owner.into());
+    let router = Arc::new(AppRouter::new(Arc::clone(&b_dyn), Arc::clone(&chat)));
+    let srv = TabitServer::start(
+        router,
+        ServerConfig {
+            unix_sock: Some(sock.clone()),
+            owner: owner.into(),
+            local_bind: None,
+            local_key: "k".into(),
+        },
+    )
+    .unwrap();
+
+    // send_enabled == false gates /api/new, /api/tabs/*/send, /api/tabs/*/close, /api/admin/*
+    let body_new = serde_json::to_string(&json!({ "kind": "shell" })).unwrap();
+    let r_new = unix_req(
+        &sock,
+        format!(
+            "POST /api/new HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body_new}",
+            body_new.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(r_new.status, 403);
+    assert_eq!(r_new.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
+
+    let r_adm = unix_req(
+        &sock,
+        format!("GET /api/admin/state HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n\r\n")
+            .as_bytes(),
+    );
+    assert_eq!(r_adm.status, 403);
+
+    let hi_body = r#"{"text":"hi"}"#;
+    let r_send = unix_req(
+        &sock,
+        format!(
+            "POST /api/tabs/tab-1/send HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{hi_body}",
+            hi_body.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(r_send.status, 403);
+
+    let r_close = unix_req(
+        &sock,
+        format!(
+            "POST /api/tabs/tab-1/close HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(r_close.status, 403);
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn phase2_3c_regression_usage_commands_retire_groups_and_large_line() {
+    let base = temp_dir("p23c");
+    let sock = base.join("tabit-remote.sock");
+    let owner = "alice@example.com";
+
+    let bridge = MockBridge::new(base.clone());
+    let b_dyn: Arc<dyn TabitBridge> = bridge.clone();
+    let chat = ChatService::new(Arc::clone(&b_dyn), sock.clone(), owner.into());
+    let router = Arc::new(AppRouter::new(Arc::clone(&b_dyn), Arc::clone(&chat)));
+    let srv = TabitServer::start(
+        router,
+        ServerConfig {
+            unix_sock: Some(sock.clone()),
+            owner: owner.into(),
+            local_bind: None,
+            local_key: "k".into(),
+        },
+    )
+    .unwrap();
+
+    // /api/chats has usage:[]
+    let chats_list = unix_req(
+        &sock,
+        format!("GET /api/chats HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n\r\n")
+            .as_bytes(),
+    );
+    assert_eq!(chats_list.status, 200);
+    let chats_v: Value = serde_json::from_slice(&chats_list.body).unwrap();
+    assert!(chats_v["usage"].is_array());
+
+    // Mirrored tab + sync_mirrored_tabs + blocked state 409 guard + >4 MB line skip
+    let big_tx = base.join("big-tx.jsonl");
+    {
+        let mut f = fs::File::create(&big_tx).unwrap();
+        let junk = "x".repeat(4 * 1024 * 1024 + 512);
+        writeln!(f, "{junk}").unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"after big line"}}]}}}}"#
+        )
+        .unwrap();
+    }
+    bridge.tabs.lock().unwrap().insert(
+        "abc123".into(),
+        MockTab {
+            id: "abc123".into(),
+            title: "claude-work".into(),
+            sub: "".into(),
+            kind: "ai".into(),
+            ai_status: "blocked".into(),
+            group: "blue".into(),
+            transcript: big_tx.to_string_lossy().into_owned(),
+            lines: vec!["ok".into()],
+        },
+    );
+    let mut missed = HashMap::new();
+    let mut written_rosters = HashMap::new();
+    let mut init_chats = HashSet::new();
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        None,
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    MirrorPoller::tick_once(
+        &b_dyn,
+        &chat,
+        None,
+        &mut missed,
+        &mut written_rosters,
+        &mut init_chats,
+    );
+    let cid = chat
+        .mirrored_targets()
+        .into_iter()
+        .find(|(_, tid, _)| tid == "abc123")
+        .unwrap()
+        .0;
+
+    let cmd_r = unix_req(
+        &sock,
+        format!("GET /api/chats/{cid}/commands HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n\r\n")
+            .as_bytes(),
+    );
+    assert_eq!(cmd_r.status, 200);
+    let cmd_v: Value = serde_json::from_slice(&cmd_r.body).unwrap();
+    assert_eq!(cmd_v["cli"], "claude");
+    assert!(cmd_v["builtins"].as_array().is_some_and(|b| !b.is_empty()));
+    assert!(cmd_v["skills"].is_array());
+
+    // Blocked mirrored tab must reject phone sends with 409 (never press Enter on prompt)
+    let hi_body = r#"{"text":"hi"}"#;
+    let blk_send = unix_req(
+        &sock,
+        format!(
+            "POST /api/chats/{cid}/send HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{hi_body}",
+            hi_body.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(blk_send.status, 409);
+
+    // Group creation saves inside chats/_groups/<gid>
+    let cid2 = chat
+        .mirrored_targets()
+        .into_iter()
+        .find(|(_, tid, _)| tid == "tab-1")
+        .unwrap()
+        .0;
+    let grp_body = serde_json::to_string(&json!({ "title": "team", "members": [cid, cid2] })).unwrap();
+    let grp_r = unix_req(
+        &sock,
+        format!(
+            "POST /api/chat-groups HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{grp_body}",
+            grp_body.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(grp_r.status, 200);
+    let gid = serde_json::from_slice::<Value>(&grp_r.body).unwrap()["group"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(base.join("share/chats/_groups").join(&gid).join("meta.json").is_file());
+
+    // Missing tab 6 ticks -> retired via rename, NOT remove_dir_all, and ignored by ChatStore::load
+    bridge.tabs.lock().unwrap().clear();
+    for _ in 0..6 {
+        MirrorPoller::tick_once(
+            &b_dyn,
+            &chat,
+            None,
+            &mut missed,
+            &mut written_rosters,
+            &mut init_chats,
+        );
+    }
+    let retired = base.join("share/chats").join(format!("{cid}.retired"));
+    assert!(retired.is_dir());
+    let reloaded = tabit_chat::manager::ChatStore::load(&base.join("share/chats"));
+    assert!(!reloaded.chats.contains_key(&cid));
+    assert!(reloaded.groups.contains_key(&gid));
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&base);
+}

@@ -17,10 +17,10 @@ use tabit_chat::manager::{ChatRecord, ChatStore, GroupRecord, RouteOutcome};
 use tabit_chat::planner::{planner_apply, planner_parse, PlannerError};
 use tabit_chat::translate::{
     ai_label, ask_of, handoff_text, has_unanswered_user, mentions, quoted, slug, translate,
-    unpaste,
+    unpaste, HANDOFF_SEP,
 };
 
-const MODES: &[&str] = &["ask", "auto", "plan", "bypass"];
+const MODES: &[&str] = &["ask", "edits", "plan", "bypass"];
 const MODELS: &[&str] = &["", "opus", "sonnet", "haiku", "fable"];
 const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
 const MIRROR_CLIS: &[&str] = &["claude", "codex", "grok", "agy"];
@@ -392,7 +392,16 @@ impl ChatService {
                     missed.remove(&cid);
                     st.rt.remove(&cid);
                     if let Some(chat) = st.store.chats.remove(&cid) {
-                        let _ = fs::remove_dir_all(&chat.log.dir);
+                        let base = chat.log.dir.clone();
+                        let mut retired = PathBuf::from(format!("{}.retired", base.display()));
+                        if retired.exists() {
+                            retired = PathBuf::from(format!(
+                                "{}.retired.{}",
+                                base.display(),
+                                now_epoch() as u64
+                            ));
+                        }
+                        let _ = fs::rename(&base, &retired);
                     }
                     changed = true;
                 }
@@ -431,7 +440,8 @@ impl ChatService {
         let mut st = self.inner.lock().unwrap();
         let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
         let mapped = match state {
-            "working" | "blocked" => "working",
+            "working" => "working",
+            "blocked" | "asking" => "blocked",
             "background" => "idle",
             _ => "idle",
         };
@@ -587,10 +597,15 @@ impl ChatService {
                     let tasks = st.rt.get(cid).map(|r| r.tab_bg.clone()).unwrap_or_default();
                     (200, json!({ "tasks": tasks }))
                 }
-                "commands" => (
-                    200,
-                    json!({ "commands": ["compact", "clear", "status"] }),
-                ),
+                "commands" => {
+                    let cli = chat
+                        .meta
+                        .get("tab")
+                        .and_then(|t| t.get("cli"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("claude");
+                    (200, builtins_for_cli(chat.mirrored(), cli))
+                }
                 _ => (404, json!({ "error": "not found" })),
             };
         }
@@ -600,6 +615,12 @@ impl ChatService {
         }
 
         if parts.len() >= 4 && op == "tabs" && parts[3] == "send" {
+            if !self.bridge.send_enabled() {
+                return (
+                    403,
+                    json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                );
+            }
             let tab_id = parts[2];
             let txt = text_field(body, "text");
             if txt.trim().is_empty() || txt.chars().count() > 8000 {
@@ -707,7 +728,7 @@ impl ChatService {
                         seen_ver = Some(0);
                         view["events"] = Value::Array(evs);
                         view["older"] = Value::Bool(older);
-                        Some((sent, "group", view))
+                        Some((sent, "chat", view))
                     } else {
                         None
                     }
@@ -1218,7 +1239,7 @@ impl ChatService {
             "models": MODELS,
             "efforts": EFFORTS,
             "clis": clis,
-            "usage": {},
+            "usage": [],
             "nearby": false,
             "planner": planner_mgr,
         })
@@ -1529,7 +1550,7 @@ impl ChatService {
             return (400, json!({ "error": "that message is too long" }));
         }
 
-        let (mirrored, tab_id, reply_obj, pending_handoff, has_procs) = {
+        let (mirrored, tab_id, reply_obj, pending_handoff, has_procs, is_blocked) = {
             let mut st = self.inner.lock().unwrap();
             let Some(chat) = st.store.chats.get_mut(cid) else {
                 return (404, json!({ "error": "no such chat" }));
@@ -1554,40 +1575,51 @@ impl ChatService {
                 .rt
                 .get(cid)
                 .is_some_and(|r| r.proc_stdin.is_some());
-            (mirrored, tab_id, reply, ho, has_proc)
+            let is_blocked = st
+                .rt
+                .get(cid)
+                .is_some_and(|r| r.state == "blocked");
+            (mirrored, tab_id, reply, ho, has_proc, is_blocked)
         };
 
         let wire_text = quoted(reply_obj.as_ref(), &text);
 
         if mirrored {
+            let live_blocked = is_blocked || {
+                let (hc, hinfo) = self.bridge.tab_ops("hook", Some(&tab_id), &json!({}));
+                hc == 200
+                    && matches!(
+                        hinfo.get("status").and_then(|v| v.as_str()),
+                        Some("blocked" | "asking")
+                    )
+            };
+            if live_blocked {
+                return (
+                    409,
+                    json!({ "error": "Tab is waiting on a question or permission prompt; answer it in the terminal or screen first." }),
+                );
+            }
             // Check wake state; preserve handoff until send passes (prevents losing handoff on wake failure)
-            let payload = if let Some(ref ho) = pending_handoff {
-                if ho.len() + wire_text.len() + 2 <= MAX_SEND && !wire_text.starts_with("[from @") {
-                    format!("{ho}\n\n{wire_text}")
+            let (payload, used_ho) = if let Some(ref ho) = pending_handoff {
+                let total_chars =
+                    ho.chars().count() + HANDOFF_SEP.chars().count() + wire_text.chars().count();
+                if total_chars <= MAX_SEND && !wire_text.starts_with("[from @") {
+                    (format!("{ho}{HANDOFF_SEP}{wire_text}"), true)
                 } else {
-                    wire_text.clone()
+                    (wire_text.clone(), false)
                 }
             } else {
-                wire_text.clone()
+                (wire_text.clone(), false)
             };
             let (code, out) = self.bridge.tab_ops("send", Some(&tab_id), &json!({ "text": payload }));
             if code != 200 {
                 return (code, out);
             }
-            let mut st = self.inner.lock().unwrap();
-            if let Some(r) = st.rt.get_mut(cid) {
-                if pending_handoff.is_some() && !wire_text.starts_with("[from @") {
+            if used_ho {
+                let mut st = self.inner.lock().unwrap();
+                if let Some(r) = st.rt.get_mut(cid) {
                     r.pending_handoff = None;
                 }
-            }
-            if let Some(c) = st.store.chats.get_mut(cid) {
-                let mut ev = Map::new();
-                ev.insert("t".into(), json!("user"));
-                ev.insert("text".into(), json!(text));
-                if let Some(r) = reply_obj {
-                    ev.insert("reply".into(), r);
-                }
-                c.log.emit(ev);
             }
             self.cond.notify_all();
             return (200, json!({ "ok": true }));
@@ -2098,7 +2130,7 @@ impl ChatService {
         meta.insert("briefed".into(), json!([]));
         meta.insert("created".into(), json!(now_epoch()));
 
-        let dir = self.bridge.share_dir().join("chats").join(&gid);
+        let dir = self.bridge.share_dir().join("chats").join("_groups").join(&gid);
         if let Err(e) = fs::create_dir_all(&dir).and_then(|_| Self::save_meta(&dir, &meta)) {
             return (500, json!({ "error": format!("could not save group: {e}") }));
         }
@@ -2140,22 +2172,48 @@ impl ChatService {
             }
             g.log.emit(ev);
 
+            let g_title = g.meta.get("title").and_then(|v| v.as_str()).unwrap_or("Group").to_string();
+            let briefed: HashSet<String> = g
+                .meta
+                .get("briefed")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
             let mentioned: HashSet<String> = mentions(&text).into_iter().collect();
             let ids = g.member_ids();
+            let roster_aliases: Vec<String> = ids.iter().map(|id| format!("@{}", g.alias_of(id))).collect();
             let all = mentioned.is_empty();
             let mut targets = Vec::new();
+            let mut newly_briefed = false;
             for mid in ids {
                 let alias = g.alias_of(&mid);
                 if all || mentioned.contains(&alias.to_ascii_lowercase()) {
-                    targets.push((mid, alias));
+                    let intro = if !briefed.contains(&mid) {
+                        newly_briefed = true;
+                        format!(
+                            "[Group \"{g_title}\" | members: {} | you are @{alias}]\n[user]: {text}",
+                            roster_aliases.join(", ")
+                        )
+                    } else {
+                        format!("[user]: {text}")
+                    };
+                    if let Some(arr) = g.meta.get_mut("briefed").and_then(|v| v.as_array_mut()) {
+                        if !briefed.contains(&mid) {
+                            arr.push(json!(mid));
+                        }
+                    }
+                    targets.push((mid, intro));
                 }
+            }
+            if newly_briefed {
+                let _ = Self::save_meta(&g.log.dir, &g.meta);
             }
             self.cond.notify_all();
             targets
         };
 
-        for (cid, _alias) in deliveries {
-            let _ = self.send_chat(&cid, &json!({ "text": text }));
+        for (cid, msg_text) in deliveries {
+            let _ = self.send_chat(&cid, &json!({ "text": msg_text }));
         }
         (200, json!({ "ok": true }))
     }
@@ -2314,7 +2372,7 @@ impl ChatService {
                 .and_then(|v| v.as_str())
                 .unwrap_or("ask");
             let perm_mode = match mode_key {
-                "auto" => "acceptEdits",
+                "auto" | "edits" => "acceptEdits",
                 "plan" => "plan",
                 "bypass" => "bypassPermissions",
                 _ => "default",
@@ -2406,13 +2464,13 @@ impl ChatService {
                     let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
-                    if let Some((rid, name, detail, input, _)) = ask_of(&msg) {
+                    if let Some((rid, name, input, suggestions, _)) = ask_of(&msg) {
                         let ev = json!({
                             "t": "ask",
                             "rid": rid,
                             "name": name,
-                            "detail": detail,
                             "input": input,
+                            "suggestions": suggestions,
                         });
                         let mut st = svc.inner.lock().unwrap();
                         if let Some(r) = st.rt.get_mut(&chat_id) {
@@ -2445,10 +2503,27 @@ impl ChatService {
                                 }
                             }
                             Some("done") => {
+                                let mut next_queued = None;
                                 if let Some(r) = st.rt.get_mut(&chat_id) {
                                     r.live.clear();
                                     r.live_ver += 1;
-                                    r.state = "idle".to_string();
+                                    if let Some((_, qtxt)) = r.queued.pop_front() {
+                                        if let Some(ref mut stdin) = r.proc_stdin {
+                                            let msg_val = json!({
+                                                "type": "user",
+                                                "message": { "role": "user", "content": qtxt },
+                                            });
+                                            if let Ok(line) = serde_json::to_string(&msg_val) {
+                                                if writeln!(stdin, "{line}").is_ok() && stdin.flush().is_ok() {
+                                                    r.state = "working".to_string();
+                                                    next_queued = Some(qtxt);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if next_queued.is_none() {
+                                        r.state = "idle".to_string();
+                                    }
                                 }
                                 if let Some(c) = st.store.chats.get_mut(&chat_id) {
                                     if c.meta.get("started").and_then(|v| v.as_bool()) != Some(true)
@@ -2505,4 +2580,51 @@ impl ChatService {
         }
         json!({ "files": files, "bytes": bytes })
     }
+}
+
+fn builtins_for_cli(mirrored: bool, cli: &str) -> Value {
+    if !mirrored {
+        return json!({ "cli": "claude", "builtins": [], "skills": [] });
+    }
+    let rows: &[(&str, &str, &str)] = match cli {
+        "claude" => &[
+            ("compact", "Free up context by summarizing the conversation so far", "chat"),
+            ("clear", "Start a new conversation", "chat"),
+            ("context", "Show what fills the context window", "chat"),
+            ("init", "Write a CLAUDE.md with notes about this project", "chat"),
+            ("btw", "Ask a side question without stopping the work", "tab"),
+            ("usage", "Show plan usage and cost", "tab"),
+            ("status", "Show version, model, account and connections", "tab"),
+            ("diff", "View uncommitted changes", "tab"),
+            ("tasks", "View what runs in the background", "tab"),
+            ("mcp", "Manage MCP servers", "tab"),
+            ("skills", "List the skills", "tab"),
+            ("plan", "Turn on plan mode", "tab"),
+            ("rename", "Rename the conversation", "tab"),
+            ("help", "Show help and the commands", "tab"),
+        ],
+        "codex" => &[
+            ("review", "Review my current changes and find issues", "chat"),
+            ("init", "Write an AGENTS.md with notes for Codex", "chat"),
+            ("new", "Start a new conversation", "chat"),
+            ("compact", "Summarize the conversation to free up context", "tab"),
+            ("status", "Show the session's settings and token use", "tab"),
+            ("diff", "Show the git diff, untracked files too", "tab"),
+            ("usage", "Show account usage", "tab"),
+            ("plan", "Switch to plan mode", "tab"),
+            ("ps", "List background terminals", "tab"),
+            ("stop", "Stop all background terminals", "tab"),
+            ("skills", "Pick a skill", "tab"),
+        ],
+        _ => &[],
+    };
+    let builtins: Vec<Value> = rows
+        .iter()
+        .map(|(n, d, w)| json!({ "name": n, "description": d, "shows": w }))
+        .collect();
+    json!({
+        "cli": cli,
+        "builtins": builtins,
+        "skills": [],
+    })
 }

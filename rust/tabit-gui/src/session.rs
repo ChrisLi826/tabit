@@ -19,15 +19,96 @@ pub struct SavedTab {
     pub asleep: bool,
     pub preview: bool,
     pub ai_sessions: Option<Value>,
-    pub tg: bool,
+    pub tg: Option<Value>,
     pub hunt: bool,
     pub track_cwd: bool,
     pub extra: Map<String, Value>,
 }
 
+pub fn default_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/bash".to_string())
+}
+
+pub fn generate_tab_id() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut raw = [0u8; 6];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut raw))
+        .is_ok();
+    if !ok {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let mut x = nanos ^ (pid.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        for b in &mut raw {
+            *b = (x & 0xff) as u8;
+            x = x.rotate_right(8).wrapping_add(31);
+        }
+    }
+    raw.iter()
+        .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+        .collect()
+}
+
+fn extract_tmux_session_from_shell(cmd: &str) -> Option<String> {
+    if !cmd.contains("tmux") {
+        return None;
+    }
+    let toks: Vec<&str> = cmd.split_whitespace().collect();
+    for (idx, tok) in toks.iter().enumerate() {
+        if *tok == "has-session" || *tok == "attach-session" || *tok == "attach" || *tok == "new-session" {
+            for j in (idx + 1)..toks.len().min(idx + 6) {
+                if toks[j] == "-t" || toks[j] == "-s" {
+                    if let Some(val) = toks.get(j + 1) {
+                        let clean = val
+                            .trim_matches(|c: char| matches!(c, '\'' | '"' | ';' | ':' | '='));
+                        if !clean.is_empty() && clean != "$@"{
+                            return Some(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 impl SavedTab {
+    pub fn tg_id(&self) -> Option<&str> {
+        self.tg
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn is_note(&self) -> bool {
-        self.icon == "text-x-generic-symbolic" || self.argv.is_empty()
+        self.argv.first().map(String::as_str) == Some("__tabit_note__")
+            || self.icon == "text-x-generic-symbolic"
+    }
+
+    pub fn note_path(&self) -> Option<String> {
+        if self.argv.first().map(String::as_str) == Some("__tabit_note__") {
+            if let Some(p) = self.argv.get(1).filter(|s| !s.trim().is_empty()) {
+                return Some(expand_tilde(p));
+            }
+        }
+        if let Some(p) = self
+            .extra
+            .get("file_path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(expand_tilde(p));
+        }
+        if self.label.starts_with('/') {
+            return Some(self.label.clone());
+        }
+        None
     }
 
     pub fn is_ai(&self) -> bool {
@@ -38,11 +119,14 @@ impl SavedTab {
         self.icon == "tabit-connect-tmux"
     }
 
-    pub fn tmux_session(&self) -> Option<&str> {
+    pub fn tmux_session(&self) -> Option<String> {
         if self.argv.first().map(String::as_str) == Some("tmux") {
             if let Some(pos) = self.argv.iter().position(|a| a == "-s" || a == "-t") {
-                return self.argv.get(pos + 1).map(String::as_str);
+                return self.argv.get(pos + 1).map(|s| s.trim_start_matches('=').trim_end_matches(':').to_string());
             }
+        }
+        if self.argv.len() >= 3 && self.argv[0] == "/bin/sh" && self.argv[1] == "-c" {
+            return extract_tmux_session_from_shell(&self.argv[2]);
         }
         None
     }
@@ -75,8 +159,12 @@ impl SavedTab {
         if let Some(ref ai) = self.ai_sessions {
             m.insert("ai_sessions".into(), ai.clone());
         }
-        if self.tg {
-            m.insert("tg".into(), json!(true));
+        if let Some(ref tg) = self.tg {
+            if !tg.is_null() && tg != &Value::Bool(false) {
+                m.insert("tg".into(), tg.clone());
+            }
+        } else {
+            m.remove("tg");
         }
         if self.hunt {
             m.insert("hunt".into(), json!(true));
@@ -126,7 +214,10 @@ impl SavedTab {
         let asleep = obj.get("asleep").and_then(|x| x.as_bool()).unwrap_or(false);
         let preview = obj.get("preview").and_then(|x| x.as_bool()).unwrap_or(false);
         let ai_sessions = obj.get("ai_sessions").cloned();
-        let tg = obj.get("tg").and_then(|x| x.as_bool()).unwrap_or(false);
+        let tg = obj
+            .get("tg")
+            .filter(|v| !v.is_null() && *v != &Value::Bool(false))
+            .cloned();
         let hunt = obj.get("hunt").and_then(|x| x.as_bool()).unwrap_or(false);
         let track_cwd = obj
             .get("track_cwd")
@@ -171,9 +262,17 @@ impl SavedTab {
     }
 }
 
-pub fn load_saved_tabs(sessions_path: &Path) -> Vec<SavedTab> {
-    let raw = load_sessions(sessions_path).unwrap_or_default();
-    raw.iter().filter_map(SavedTab::from_json_value).collect()
+pub fn load_saved_tabs(sessions_path: &Path) -> (Vec<SavedTab>, bool) {
+    match load_sessions(sessions_path) {
+        Ok(raw) => (raw.iter().filter_map(SavedTab::from_json_value).collect(), false),
+        Err(e) => {
+            eprintln!(
+                "[tabit] cannot read {}; tabs will not be saved this run ({e})",
+                sessions_path.display()
+            );
+            (Vec::new(), true)
+        }
+    }
 }
 
 pub fn write_saved_tabs(sessions_path: &Path, tabs: &[SavedTab]) {
@@ -231,10 +330,14 @@ pub fn resolve_tty_shim() -> Option<String> {
 /// so DA queries are stripped and SIGWINCH reaches tmux reliably.
 pub fn spawn_argv_for(argv: &[String]) -> Vec<String> {
     if argv.is_empty() {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-        return vec![shell];
+        return vec![default_shell()];
     }
-    if argv.first().map(String::as_str) == Some("tmux") {
+    let uses_tmux = argv.first().map(String::as_str) == Some("tmux")
+        || (argv.len() >= 3
+            && argv[0] == "/bin/sh"
+            && argv[1] == "-c"
+            && argv[2].contains("tmux"));
+    if uses_tmux {
         if let Some(shim) = resolve_tty_shim() {
             let mut wrapped = vec![shim];
             wrapped.extend(argv.iter().cloned());
@@ -403,11 +506,13 @@ pub fn resolve_tab_transcript(hooks_dir: &Path, key: &str, cli: &str, argv: &[St
         }
     }
 
-    // Extract UUIDs from argv or `<key>.codex`
+    // Extract UUIDs from argv (including inside `/bin/sh -c` wrappers) or `<key>.codex`
     let mut sids: Vec<String> = Vec::new();
-    for tok in argv {
-        if tok.len() == 36 && tok.chars().filter(|&c| c == '-').count() == 4 {
-            sids.push(tok.clone());
+    for item in argv {
+        for tok in item.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            if tok.len() == 36 && tok.chars().filter(|&c| c == '-').count() == 4 {
+                sids.push(tok.to_string());
+            }
         }
     }
     if cli == "codex" && !key.is_empty() {
@@ -459,4 +564,54 @@ fn find_file_containing(dir: &Path, needle: &str, depth: usize) -> Option<PathBu
         }
     }
     newest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tg_string_and_tmux_wrapper_and_note_roundtrip() {
+        let ai_json = json!({
+            "label": "claude-test",
+            "sub": "~/repo",
+            "icon": "tabit-ai-tmux",
+            "argv": [
+                "/bin/sh",
+                "-c",
+                "tmux source-file ~/.tmux.conf; tmux has-session -t =ai-claude-ECC500-135b8e: 2>/dev/null || { set -- /bin/sh -c 'cd ~/repo; exec claude'; exec tmux new-session -s ai-claude-ECC500-135b8e \"$@\"; }; exec tmux attach-session -t =ai-claude-ECC500-135b8e"
+            ],
+            "cwd": "~/repo",
+            "color": "teal",
+            "tg": "mq74my"
+        });
+        let saved = SavedTab::from_json_value(&ai_json).unwrap();
+        assert_eq!(saved.tg_id(), Some("mq74my"));
+        assert_eq!(saved.tmux_session().as_deref(), Some("ai-claude-ECC500-135b8e"));
+        assert!(saved.is_ai());
+        assert!(!saved.is_note());
+        assert_eq!(saved.to_json_value()["tg"], json!("mq74my"));
+
+        let note_json = json!({
+            "label": "plan.md",
+            "sub": "/tmp",
+            "icon": "text-x-generic-symbolic",
+            "argv": ["__tabit_note__", "~/docs/plan.md"],
+            "cwd": "~",
+            "tg": "n12345"
+        });
+        let note = SavedTab::from_json_value(&note_json).unwrap();
+        assert!(note.is_note());
+        assert!(note.note_path().unwrap().ends_with("/docs/plan.md"));
+
+        let shell_empty_json = json!({
+            "label": "bash",
+            "sub": "~",
+            "icon": "utilities-terminal-symbolic",
+            "argv": [],
+            "cwd": "~"
+        });
+        let sh = SavedTab::from_json_value(&shell_empty_json).unwrap();
+        assert!(!sh.is_note());
+    }
 }

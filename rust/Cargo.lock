@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "grok_status_hook"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "serde_json",
 ]
@@ -213,7 +213,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sudo_askpass"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "libc",
 ]
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-chat"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "base64",
  "regex",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-core"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "regex",
  "serde",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-gui"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "libc",
  "serde",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-server"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "flate2",
  "libc",
@@ -278,14 +278,14 @@ dependencies = [
 
 [[package]]
 name = "tabit-tabs"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "tabit-vte"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 dependencies = [
  "libc",
 ]
@@ -333,7 +333,7 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tty_shim"
-version = "3.0.0-dev.7"
+version = "3.0.0-dev.8"
 
 [[package]]
 name = "unicode-ident"

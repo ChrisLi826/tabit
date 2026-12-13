@@ -37,12 +37,12 @@ pub struct GtkAllocation {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GtkTextIter {
-    dummy: [u8; 80],
+    dummy: [usize; 10],
 }
 
 impl Default for GtkTextIter {
     fn default() -> Self {
-        Self { dummy: [0u8; 80] }
+        Self { dummy: [0; 10] }
     }
 }
 

@@ -73,12 +73,24 @@ impl GtkTabitBridge {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         let (tx, rx) = sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let c_flag = Arc::clone(&cancelled);
         idle_add(move || {
+            if c_flag.load(Ordering::Acquire) {
+                return;
+            }
             let _ = tx.send(f());
         });
-        rx.recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "tabit busy".to_string())
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(v) => Ok(v),
+            Err(_) => {
+                cancelled.store(true, Ordering::Release);
+                Err("tabit busy".to_string())
+            }
+        }
     }
 
     fn call(&self, cmd: GuiCommand) -> (u16, Value) {
