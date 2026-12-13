@@ -7,11 +7,12 @@ members = [
     "grok_status_hook",
     "tabit-chat",
     "tabit-vte",
+    "tabit-server",
     "sudo_askpass",
 ]
 
 [workspace.package]
-version = "3.0.0-dev.4"
+version = "3.0.0-dev.5"
 edition = "2021"
 license = "MIT"
 
@@ -22,6 +23,7 @@ toml = "0.8"
 regex = "1"
 base64 = "0.22"
 libc = "0.2"
+flate2 = "1"
 
 [profile.release]
 opt-level = "s"

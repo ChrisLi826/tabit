@@ -1,0 +1,13 @@
+//! Native HTTP/1.1 + SSE + gzip + Tailscale + Chat + Planner server.
+
+pub mod bridge;
+pub mod chat_service;
+pub mod http;
+pub mod routes;
+pub mod tailscale;
+pub mod telegram;
+
+pub use bridge::TabitBridge;
+pub use chat_service::ChatService;
+pub use http::{ServerConfig, TabitServer};
+pub use routes::AppRouter;

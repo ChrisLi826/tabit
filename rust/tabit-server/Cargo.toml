@@ -1,0 +1,14 @@
+[package]
+name = "tabit-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tabit-core = { path = "../tabit-core" }
+tabit-chat = { path = "../tabit-chat" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+flate2 = { workspace = true }
+libc = { workspace = true }

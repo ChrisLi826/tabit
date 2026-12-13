@@ -1,0 +1,325 @@
+//! Decoupled bridge interface between `tabit-server` (HTTP / Chat / SSE)
+//! and the desktop GUI or headless test harness.
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub trait TabitBridge: Send + Sync {
+    /// Snapshot for `GET /api/status` and `/api/events` SSE loop.
+    fn snapshot(&self) -> Result<Value, (u16, Value)>;
+
+    /// Terminal screen capture (`GET /api/tabs/<id>/screen`).
+    fn tab_screen(
+        &self,
+        id: &str,
+        color: bool,
+        back: usize,
+        cols: Option<u16>,
+        rows: Option<u16>,
+    ) -> (u16, Value);
+
+    /// Input/state action (`send`, `key`, `type`, `ack`).
+    fn tab_act(&self, id: &str, op: &str, body: &Value) -> (u16, Value);
+
+    /// Tab/group management (`new`, `close`, `group`, `move`, `rename`, `account`, `groupop`).
+    fn tab_manage(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value);
+
+    /// Settings/admin operations (`state`, `set`, `update-check`, `update`, `restart`, `uploads-clean`, `login-*`).
+    fn admin(&self, op: &str, body: &Value) -> (u16, Value);
+
+    /// Serial ports and connect defaults for `GET /api/new-options`.
+    fn new_options(&self) -> Value;
+
+    /// Chat-to-tab operations (`groups`, `new`, `rename`, `close`, `send`, `wake`, `hook`, `sessions`, `clack`).
+    fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value);
+
+    /// Whether phone/remote typing, chat commands, uploads, and tab management are enabled.
+    fn send_enabled(&self) -> bool;
+
+    /// Whether `/api/file` read-only document/image access is enabled.
+    fn files_enabled(&self) -> bool;
+
+    fn share_dir(&self) -> PathBuf;
+    fn upload_dir(&self) -> PathBuf;
+    fn config_dir(&self) -> PathBuf;
+    fn planner_file(&self) -> PathBuf;
+    fn planner_conf(&self) -> PathBuf;
+
+    /// Optional SVG -> PNG rasterizer provided by GUI (`GdkPixbuf`).
+    fn render_svg_png(&self, _svg_bytes: &[u8], _size: i32) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+pub mod mock {
+    use super::*;
+
+    #[derive(Debug, Clone)]
+    pub struct MockTab {
+        pub id: String,
+        pub title: String,
+        pub sub: String,
+        pub kind: String,
+        pub ai_status: String,
+        pub group: String,
+        pub lines: Vec<String>,
+    }
+
+    pub struct MockBridge {
+        pub send_on: bool,
+        pub files_on: bool,
+        pub share: PathBuf,
+        pub uploads: PathBuf,
+        pub config: PathBuf,
+        pub planner_md: PathBuf,
+        pub planner_json: PathBuf,
+        pub tabs: Mutex<HashMap<String, MockTab>>,
+        pub sent: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl MockBridge {
+        pub fn new(base: PathBuf) -> Arc<Self> {
+            let share = base.join("share");
+            let uploads = share.join("uploads");
+            let config = base.join("config");
+            let planner_md = share.join("planner.md");
+            let planner_json = share.join("planner.json");
+            let _ = std::fs::create_dir_all(&share);
+            let _ = std::fs::create_dir_all(&uploads);
+            let _ = std::fs::create_dir_all(&config);
+
+            let mut tabs = HashMap::new();
+            tabs.insert(
+                "tab-1".to_string(),
+                MockTab {
+                    id: "tab-1".to_string(),
+                    title: "claude".to_string(),
+                    sub: "~/work".to_string(),
+                    kind: "ai".to_string(),
+                    ai_status: "idle".to_string(),
+                    group: "blue".to_string(),
+                    lines: vec![
+                        "┌────────┬────────┐".to_string(),
+                        "│項目名稱│記憶體量│".to_string(),
+                        "└────────┴────────┘".to_string(),
+                    ],
+                },
+            );
+            Arc::new(Self {
+                send_on: true,
+                files_on: true,
+                share,
+                uploads,
+                config,
+                planner_md,
+                planner_json,
+                tabs: Mutex::new(tabs),
+                sent: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl TabitBridge for MockBridge {
+        fn snapshot(&self) -> Result<Value, (u16, Value)> {
+            let tabs = self.tabs.lock().unwrap();
+            let list: Vec<Value> = tabs
+                .values()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "title": t.title,
+                        "sub": t.sub,
+                        "type": t.kind,
+                        "group": t.group,
+                        "exited": false,
+                        "ai_status": t.ai_status,
+                        "can_send": true,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "time": 1_700_000_000u64,
+                "version": env!("CARGO_PKG_VERSION"),
+                "send": self.send_on,
+                "files": self.files_on,
+                "connect": false,
+                "colors": ["red", "blue", "green"],
+                "color_hex": {},
+                "clis": ["claude"],
+                "accounts": [],
+                "groups": [],
+                "tabs": list,
+            }))
+        }
+
+        fn tab_screen(
+            &self,
+            id: &str,
+            _color: bool,
+            _back: usize,
+            _cols: Option<u16>,
+            _rows: Option<u16>,
+        ) -> (u16, Value) {
+            let tabs = self.tabs.lock().unwrap();
+            let Some(t) = tabs.get(id) else {
+                return (404, json!({ "error": "no such tab" }));
+            };
+            (
+                200,
+                json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "sub": t.sub,
+                    "type": t.kind,
+                    "ai_status": t.ai_status,
+                    "can_send": true,
+                    "lines": t.lines,
+                }),
+            )
+        }
+
+        fn tab_act(&self, id: &str, op: &str, body: &Value) -> (u16, Value) {
+            if !self.send_on {
+                return (403, json!({ "error": "typing from the phone is off" }));
+            }
+            if !self.tabs.lock().unwrap().contains_key(id) {
+                return (404, json!({ "error": "no such tab" }));
+            }
+            let payload = body
+                .get("text")
+                .or_else(|| body.get("key"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if op == "send" && payload.trim().is_empty() {
+                return (400, json!({ "error": "write something first" }));
+            }
+            self.sent
+                .lock()
+                .unwrap()
+                .push((id.to_string(), op.to_string(), payload));
+            (200, json!({ "ok": true }))
+        }
+
+        fn tab_manage(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+            if !self.send_on {
+                return (403, json!({ "error": "managing tabs from the phone is off" }));
+            }
+            match op {
+                "rename" => {
+                    let Some(id) = target else {
+                        return (400, json!({ "error": "missing id" }));
+                    };
+                    let mut tabs = self.tabs.lock().unwrap();
+                    let Some(tab) = tabs.get_mut(id) else {
+                        return (404, json!({ "error": "no such tab" }));
+                    };
+                    if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
+                        tab.title = name.to_string();
+                    }
+                    (200, json!({ "ok": true }))
+                }
+                _ => (200, json!({ "ok": true })),
+            }
+        }
+
+        fn admin(&self, op: &str, body: &Value) -> (u16, Value) {
+            if !self.send_on {
+                return (403, json!({ "error": "typing from the phone is off" }));
+            }
+            match op {
+                "state" => (
+                    200,
+                    json!({
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "update_channel": "develop",
+                        "settings": {
+                            "ai_use_tmux": true,
+                            "ai_claude_bypass": false,
+                            "ai_fresh_on_restore": false,
+                        },
+                        "uploads": { "files": 0, "bytes": 0, "auto": false, "keep_days": 30 },
+                        "accounts": [],
+                        "login": null,
+                        "update": null,
+                    }),
+                ),
+                "set" => {
+                    if !body.as_object().is_some_and(|m| !m.is_empty()) {
+                        return (400, json!({ "error": "empty settings patch" }));
+                    }
+                    (200, json!({ "ok": true }))
+                }
+                _ => (404, json!({ "error": "not found" })),
+            }
+        }
+
+        fn new_options(&self) -> Value {
+            json!({ "serial": [], "connect": false })
+        }
+
+        fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+            match op {
+                "groups" => (200, json!({})),
+                "hook" => {
+                    let Some(id) = target else {
+                        return (404, json!({ "error": "no such tab" }));
+                    };
+                    let tabs = self.tabs.lock().unwrap();
+                    if let Some(t) = tabs.get(id) {
+                        (
+                            200,
+                            json!({
+                                "id": t.id,
+                                "title": t.title,
+                                "cli": "claude",
+                                "status": t.ai_status,
+                            }),
+                        )
+                    } else {
+                        (404, json!({ "error": "no such tab" }))
+                    }
+                }
+                "rename" => self.tab_manage("rename", target, body),
+                "send" => {
+                    let Some(id) = target else {
+                        return (404, json!({ "error": "no such tab" }));
+                    };
+                    self.tab_act(id, "send", body)
+                }
+                "wake" => (200, json!({ "ok": true })),
+                _ => (200, json!({ "ok": true })),
+            }
+        }
+
+        fn send_enabled(&self) -> bool {
+            self.send_on
+        }
+
+        fn files_enabled(&self) -> bool {
+            self.files_on
+        }
+
+        fn share_dir(&self) -> PathBuf {
+            self.share.clone()
+        }
+
+        fn upload_dir(&self) -> PathBuf {
+            self.uploads.clone()
+        }
+
+        fn config_dir(&self) -> PathBuf {
+            self.config.clone()
+        }
+
+        fn planner_file(&self) -> PathBuf {
+            self.planner_md.clone()
+        }
+
+        fn planner_conf(&self) -> PathBuf {
+            self.planner_json.clone()
+        }
+    }
+}
