@@ -701,7 +701,7 @@ fn mirror_poller_incremental_and_roster_test() {
     // a poller left over from before (Remote off and on) commits from an old
     // cursor: its batch is dropped, so nothing shows twice
     let stale = json!({ "t": "text", "text": "follow reply" });
-    chat.commit_mirror_batch(&cid1, ("", 0), &tx_file.to_string_lossy(), 1, HashMap::new(), None, vec![stale]);
+    chat.commit_mirror_batch(&cid1, ("", 0), &tx_file.to_string_lossy(), 1, HashMap::new(), None, vec![stale], Vec::new());
     let (_, hist_stale) = chat.chat_history(false, &cid1, 100);
     assert_eq!(hist_stale["events"].as_array().unwrap().len(), count_after_t1 + 2);
 
@@ -988,5 +988,67 @@ fn unix_owner_can_be_set_once_remote_publishes() {
     assert_eq!(get("a@x"), 403);
     assert_eq!(get("b@y"), 200);
     server.stop();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn mirror_queue_tracks_claude_enqueue_dequeue_and_calm_clear() {
+    let base = temp_dir("mqueue");
+    let bridge = MockBridge::new(base.clone());
+    let tx_file = base.join("tx-q.jsonl");
+    fs::write(
+        &tx_file,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
+    {
+        let mut tabs = bridge.tabs.lock().unwrap();
+        let t1 = tabs.get_mut("tab-1").unwrap();
+        t1.transcript = tx_file.to_string_lossy().into_owned();
+        t1.ai_status = "working".to_string();
+    }
+    let chat = ChatService::new(bridge.clone(), base.join("q.sock"), "chris".into());
+    let b_dyn: Arc<dyn TabitBridge> = bridge.clone();
+    let mut missed = HashMap::new();
+    let mut written_rosters = HashMap::new();
+    let mut init_chats = HashSet::new();
+
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let cid = chat.mirrored_targets()[0].0.clone();
+
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(f, r#"{{"type":"queue-operation","operation":"enqueue","content":"next task"}}"#).unwrap();
+    }
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    let q = view["queued"].as_array().unwrap();
+    assert_eq!(q.len(), 1, "{view}");
+    assert_eq!(q[0]["text"], "next task");
+    assert_eq!(q[0]["key"].as_str().map(str::len), Some(12));
+    assert!(q[0].get("held").is_none());
+
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(f, r#"{{"type":"queue-operation","operation":"dequeue"}}"#).unwrap();
+    }
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    assert!(view["queued"].as_array().unwrap().is_empty(), "{view}");
+
+    // Second consecutive calm look clears stale queued lines even without a dequeue line
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(f, r#"{{"type":"queue-operation","operation":"enqueue","content":"second task"}}"#).unwrap();
+    }
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    assert_eq!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().len(), 1);
+
+    bridge.tabs.lock().unwrap().get_mut("tab-1").unwrap().ai_status = "idle".to_string();
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    assert_eq!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().len(), 1);
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    assert!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().is_empty());
+
     let _ = fs::remove_dir_all(&base);
 }

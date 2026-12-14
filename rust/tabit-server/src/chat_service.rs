@@ -5,7 +5,7 @@ use crate::bridge::TabitBridge;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,8 +23,9 @@ use tabit_chat::screen_menu::{
     screen_prompt, transcript_keys, unanswered_ask, Menu, BLOCK_NEAR, SCREEN_ROWS,
 };
 use tabit_chat::translate::{
-    ai_label, ask_of, cut, handoff_text, mention_body, middle_cut, has_unanswered_user, mentions, quoted, slug, tool_summary,
-    transcript_skills, translate, typed_event, unpaste, HANDOFF_SEP, KEEP_TEXT,
+    ai_label, ask_of, cut, handoff_text, has_unanswered_user, mention_body, mentions, middle_cut,
+    queue_key, queue_step, queue_text, quoted, slug, starts_not_typed, tool_summary,
+    transcript_skills, translate, typed_event, unpaste, HANDOFF_SEP, KEEP_TEXT, QUEUE_HINT,
 };
 
 const MODES: &[&str] = &["ask", "edits", "plan", "bypass"];
@@ -229,6 +230,8 @@ struct ChatRuntime {
     // the skills of the `/` menu and the (transcript, size) they were read at
     skills_at: Option<(String, i64)>,
     skills: Vec<Value>,
+    // consecutive calm looks (idle/ready/background/exited): 2nd clears mirror.queue
+    calm: u8,
 }
 
 impl ChatRuntime {
@@ -554,7 +557,7 @@ impl ChatService {
     /// Update runtime status/background tasks for a mirrored chat; notifies SSE on change.
     pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>) {
         let mut st = self.inner.lock().unwrap();
-        let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+        let state_mut = &mut *st;
         // the states the page knows, as Python's mirror_poll maps them: every
         // status but idle shows (done with a new reply, agents still running,
         // the tab gone), and a tab that asks is "waiting for you"
@@ -566,10 +569,41 @@ impl ChatService {
             "exited" => "exited",
             _ => "idle",
         };
-        if rt.state != mapped || rt.tab_bg != bg {
-            rt.state = mapped.to_string();
-            rt.tab_bg = bg;
-            rt.live_ver += 1;
+        let mut changed = false;
+        {
+            let rt = state_mut.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+            rt.calm = if matches!(state, "idle" | "ready" | "background" | "exited") {
+                rt.calm.saturating_add(1)
+            } else {
+                0
+            };
+            if rt.state != mapped || rt.tab_bg != bg {
+                rt.state = mapped.to_string();
+                rt.tab_bg = bg;
+                changed = true;
+            }
+            if rt.calm >= 2 {
+                if let Some(chat) = state_mut.store.chats.get_mut(cid) {
+                    let has_queue = chat
+                        .meta
+                        .get("mirror")
+                        .and_then(|m| m.get("queue"))
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| !a.is_empty());
+                    if has_queue {
+                        if let Some(m) = chat.meta.get_mut("mirror").and_then(|v| v.as_object_mut()) {
+                            m.insert("queue".into(), json!([]));
+                        }
+                        let _ = Self::save_meta(&chat.log.dir, &chat.meta);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                rt.live_ver += 1;
+            }
+        }
+        if changed {
             self.cond.notify_all();
         }
     }
@@ -947,8 +981,8 @@ impl ChatService {
         self.cond.notify_all();
     }
 
-    /// Get persisted mirror `(path, offset, seen)` cursor for incremental JSONL tailing.
-    pub fn mirror_cursor(&self, cid: &str) -> Option<(String, u64, HashMap<String, u64>)> {
+    /// Get persisted mirror `(path, offset, seen, queue)` cursor for incremental JSONL tailing.
+    pub fn mirror_cursor(&self, cid: &str) -> Option<(String, u64, HashMap<String, u64>, Vec<String>)> {
         let st = self.inner.lock().unwrap();
         let chat = st.store.chats.get(cid)?;
         let mirror = chat.meta.get("mirror").and_then(|v| v.as_object());
@@ -961,6 +995,11 @@ impl ChatService {
             .and_then(|m| m.get("offset"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
+        let queue = mirror
+            .and_then(|m| m.get("queue"))
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
         let seen = chat
             .meta
             .get("seen")
@@ -971,7 +1010,7 @@ impl ChatService {
                     .collect()
             })
             .unwrap_or_default();
-        Some((path, offset, seen))
+        Some((path, offset, seen, queue))
     }
 
     /// Persist mirror cursor + emit newly translated transcript events atomically.
@@ -988,6 +1027,7 @@ impl ChatService {
         seen: HashMap<String, u64>,
         notice: Option<&str>,
         events: Vec<Value>,
+        new_queue: Vec<String>,
     ) {
         let mut st = self.inner.lock().unwrap();
         let mut clear_handoff = false;
@@ -1015,9 +1055,15 @@ impl ChatService {
             if (now_path, now_off) != read_from {
                 return;
             }
+            let prev_queue: Vec<String> = mirror
+                .and_then(|m| m.get("queue"))
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let queue_changed = prev_queue != new_queue;
             chat.meta.insert(
                 "mirror".into(),
-                json!({ "path": real_path, "offset": new_offset, "queue": [] }),
+                json!({ "path": real_path, "offset": new_offset, "queue": new_queue }),
             );
             let mut seen_obj = Map::new();
             for (k, v) in seen.into_iter().take(8) {
@@ -1074,8 +1120,10 @@ impl ChatService {
                     }
                 }
             }
-            if let Some(r) = state.rt.get_mut(cid) {
-                r.group_turn = Some(group_turn);
+            let rt = state.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+            rt.group_turn = Some(group_turn);
+            if queue_changed {
+                rt.live_ver += 1;
             }
         }
         if clear_handoff {
@@ -2323,22 +2371,56 @@ when you have read it.",
         let pending: Vec<Value> = rt
             .map(|r| r.pending.values().map(|p| p.ev.clone()).collect())
             .unwrap_or_default();
-        let queued: Vec<Value> = rt
-            .map(|r| {
-                r.queued
-                    .iter()
-                    .chain(r.held.iter())
-                    .map(|(k, t)| {
-                        let shown = typed_event(t)
-                            .get("text")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| t.clone());
-                        json!({ "key": k, "text": shown })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let cli = chat
+            .meta
+            .get("tab")
+            .and_then(|t| t.get("cli"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("claude");
+        let mut queued: Vec<Value> = Vec::new();
+        if chat.mirrored() && cli == "claude" {
+            if let Some(arr) = chat
+                .meta
+                .get("mirror")
+                .and_then(|m| m.get("queue"))
+                .and_then(|v| v.as_array())
+            {
+                for item in arr {
+                    let Some(text) = item.as_str() else {
+                        continue;
+                    };
+                    let trimmed = text.trim_start();
+                    if text.trim().is_empty()
+                        || starts_not_typed(trimmed)
+                        || trimmed.starts_with("[from @")
+                    {
+                        continue;
+                    }
+                    let mut ev = typed_event(text);
+                    if let Some(m) = ev.as_object_mut() {
+                        m.insert("key".into(), json!(queue_key(text)));
+                    }
+                    queued.push(ev);
+                }
+            }
+        }
+        if let Some(r) = rt {
+            for (k, t) in &r.queued {
+                let mut ev = typed_event(t);
+                if let Some(m) = ev.as_object_mut() {
+                    m.insert("key".into(), json!(k));
+                }
+                queued.push(ev);
+            }
+            for (k, t) in &r.held {
+                let mut ev = typed_event(t);
+                if let Some(m) = ev.as_object_mut() {
+                    m.insert("key".into(), json!(k));
+                    m.insert("held".into(), json!(true));
+                }
+                queued.push(ev);
+            }
+        }
         json!({
             "state": state,
             "live": live,
@@ -3249,25 +3331,158 @@ when you have read it.",
         self.bridge.tab_ops("wake", Some(&tid), &json!({}))
     }
 
+    fn live_queue(
+        path: &str,
+        saved_path: &str,
+        saved_off: u64,
+        saved_queue: &[String],
+    ) -> Option<(Vec<String>, Vec<(String, String)>)> {
+        let real_live = fs::canonicalize(path).ok()?;
+        let real_saved = fs::canonicalize(saved_path).ok()?;
+        if real_live != real_saved {
+            return None;
+        }
+        let mut f = fs::File::open(real_live).ok()?;
+        f.seek(SeekFrom::Start(saved_off)).ok()?;
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).ok()?;
+        let mut queue = saved_queue.to_vec();
+        let mut steps = Vec::new();
+        for line in data.split(|&b| b == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(raw) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if queue_step(&mut queue, &raw) {
+                let op = raw
+                    .get("operation")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let text = queue_text(raw.get("content"));
+                steps.push((op, text));
+            }
+        }
+        Some((queue, steps))
+    }
+
     /// Take back a line that waits for Claude: the page puts its text back
     /// in the box (Python's Chat.unqueue gives {"ok", "text"}).
     fn unqueue_chat(&self, cid: &str, key: &str) -> (u16, Value) {
-        let mut st = self.inner.lock().unwrap();
-        let Some(rt) = st.rt.get_mut(cid) else {
-            return (404, json!({ "error": "no such chat" }));
+        let (mirrored, cli, tid, saved_path, saved_off, saved_queue) = {
+            let mut st = self.inner.lock().unwrap();
+            let state_mut = &mut *st;
+            if let Some(rt) = state_mut.rt.get_mut(cid) {
+                if let Some(i) = rt.queued.iter().position(|(k, _)| k == key) {
+                    let (_, text) = rt.queued.remove(i).unwrap_or_default();
+                    rt.queued_owner.remove(key);
+                    rt.live_ver += 1;
+                    self.cond.notify_all();
+                    let shown = typed_event(&text).get("text").cloned().unwrap_or_else(|| json!(text));
+                    return (200, json!({ "ok": true, "text": shown }));
+                }
+                if let Some(i) = rt.held.iter().position(|(k, _)| k == key) {
+                    let text = rt.held.remove(i).1;
+                    rt.live_ver += 1;
+                    self.cond.notify_all();
+                    let shown = typed_event(&text).get("text").cloned().unwrap_or_else(|| json!(text));
+                    return (200, json!({ "ok": true, "text": shown }));
+                }
+            }
+            let Some(chat) = state_mut.store.chats.get(cid) else {
+                return (404, json!({ "error": "no such chat" }));
+            };
+            let mirrored = chat.mirrored();
+            let tab = chat.meta.get("tab").and_then(|v| v.as_object());
+            let cli = tab
+                .and_then(|t| t.get("cli"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("claude")
+                .to_string();
+            let tid = tab
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mirror = chat.meta.get("mirror").and_then(|v| v.as_object());
+            let saved_path = mirror
+                .and_then(|m| m.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let saved_off = mirror
+                .and_then(|m| m.get("offset"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let saved_queue: Vec<String> = mirror
+                .and_then(|m| m.get("queue"))
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            (mirrored, cli, tid, saved_path, saved_off, saved_queue)
         };
-        let text = if let Some(i) = rt.queued.iter().position(|(k, _)| k == key) {
-            let (_, text) = rt.queued.remove(i).unwrap_or_default();
-            rt.queued_owner.remove(key);
-            text
-        } else if let Some(i) = rt.held.iter().position(|(k, _)| k == key) {
-            rt.held.remove(i).1
+        if !mirrored {
+            return (409, json!({ "error": "Claude has already read it" }));
+        }
+        if cli != "claude" {
+            return (400, json!({ "error": "only a Claude tab's chat holds lines" }));
+        }
+        let (code, info) = self.bridge.tab_ops("hook", Some(&tid), &json!({}));
+        let path = if code == 200 {
+            info.get("transcript").and_then(|v| v.as_str()).unwrap_or("")
         } else {
+            ""
+        };
+        let screen = self.screen_lines(&tid);
+        let Some((before, steps)) = (!path.is_empty())
+            .then(|| Self::live_queue(path, &saved_path, saved_off, &saved_queue))
+            .flatten()
+        else {
             return (409, json!({ "error": "Claude has already read it" }));
         };
-        rt.live_ver += 1;
-        self.cond.notify_all();
-        let shown = typed_event(&text).get("text").cloned().unwrap_or_else(|| json!(text));
+        if !before.iter().any(|t| queue_key(t) == key) {
+            return (409, json!({ "error": "Claude has already read it" }));
+        }
+        if !screen.iter().any(|l| l.contains(QUEUE_HINT)) {
+            return (409, json!({ "error": "the tab's message box has text in it: take it back in the tab" }));
+        }
+        let (kcode, kout) = self.bridge.tab_act(&tid, "key", &json!({ "key": "up" }));
+        if kcode != 200 {
+            return (kcode, kout);
+        }
+        let mut popped: Vec<String> = Vec::new();
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(100));
+            if let Some((now, after)) = Self::live_queue(path, &saved_path, saved_off, &saved_queue) {
+                popped = after
+                    .iter()
+                    .skip(steps.len())
+                    .filter(|(op, _)| op == "popAll")
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                if now.is_empty() {
+                    break;
+                }
+            }
+        }
+        let lines = before.iter().map(|t| unpaste(t).split('\n').count()).sum::<usize>() + 2;
+        for _ in 0..lines {
+            let _ = self.bridge.tab_act(&tid, "key", &json!({ "key": "ctrl-u" }));
+            let _ = self.bridge.tab_act(&tid, "key", &json!({ "key": "backspace" }));
+        }
+        let _ = self.bridge.tab_act(&tid, "key", &json!({ "key": "ctrl-u" }));
+        let gone = popped.iter().position(|t| queue_key(t) == key);
+        for (i, t) in popped.iter().enumerate() {
+            if Some(i) != gone {
+                let _ = self.bridge.tab_ops("send", Some(&tid), &json!({ "text": unpaste(t) }));
+            }
+        }
+        let Some(idx) = gone else {
+            return (409, json!({ "error": "Claude has just read it" }));
+        };
+        let shown = typed_event(&popped[idx]).get("text").cloned().unwrap_or_else(|| json!(popped[idx]));
         (200, json!({ "ok": true, "text": shown }))
     }
 

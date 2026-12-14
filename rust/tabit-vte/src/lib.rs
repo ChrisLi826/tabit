@@ -128,6 +128,7 @@ extern "C" {
     fn vte_terminal_get_char_height(terminal: *mut c_void) -> c_long;
     fn vte_terminal_feed(terminal: *mut c_void, data: *const c_char, length: isize);
     fn vte_terminal_feed_child(terminal: *mut c_void, text: *const c_char, length: isize);
+    fn vte_terminal_paste_text(terminal: *mut c_void, text: *const c_char);
     fn vte_terminal_get_text_range(
         terminal: *mut c_void,
         start_row: c_long,
@@ -504,6 +505,18 @@ impl VteTerminal {
     pub fn feed_child(&self, data: &[u8]) {
         unsafe {
             vte_terminal_feed_child(self.ptr, data.as_ptr() as *const c_char, data.len() as isize);
+        }
+    }
+
+    /// Paste UTF-8 text into the child PTY: VTE wraps it in bracketed-paste
+    /// markers when the child requested them (matching Python `term.paste_text`).
+    pub fn paste_text(&self, text: &str) {
+        let cs = std::ffi::CString::new(text).unwrap_or_else(|_| {
+            let clean: Vec<u8> = text.bytes().filter(|&b| b != 0).collect();
+            std::ffi::CString::new(clean).unwrap()
+        });
+        unsafe {
+            vte_terminal_paste_text(self.ptr, cs.as_ptr());
         }
     }
 

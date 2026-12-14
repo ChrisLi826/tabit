@@ -24,7 +24,7 @@ use crate::theme::{all_group_colors, build_theme_css, get_theme, group_hex_map, 
 use libc::{c_int, c_void};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -59,7 +59,7 @@ use tabit_vte::gtk::{
     GTK_POLICY_NEVER, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_SHADOW_NONE,
     GTK_WIN_POS_CENTER_ON_PARENT,
 };
-use tabit_vte::{scrollback_lines_for_argv, TerminalPane};
+use tabit_vte::{scrollback_lines_for_argv, TerminalPane, VteTerminal};
 
 /// Note / terminal-link glue (open paths, note dialogs, note actions).
 #[path = "app_glue.rs"]
@@ -154,6 +154,9 @@ pub struct TabEntry {
     pub last_busy: f64,
     /// Chat lines that came while it slept or woke: typed once it is up.
     pub held_lines: Vec<String>,
+    /// Pending texts waiting behind an in-flight paste+Enter timer, so two
+    /// rapid sends never land in the same box before Enter fires.
+    pub typing_queue: Option<VecDeque<String>>,
 }
 
 impl TabEntry {
@@ -771,6 +774,7 @@ impl TabitApp {
             woke_at: None,
             last_busy: 0.0,
             held_lines: Vec::new(),
+            typing_queue: None,
         });
         id
     }
@@ -1002,6 +1006,7 @@ impl TabitApp {
                 return;
             }
             t.exited = true;
+            t.typing_queue = None;
             t.last_status = "exited".to_string();
             add_class(t.row, "dead");
             // Python `_on_child_exited`: "exited" below the name; only an
@@ -1249,6 +1254,7 @@ impl TabitApp {
         // dropping the terminal also ends a plain (non-tmux) AI (SIGHUP)
         t.content = None;
         t.started = false;
+        t.typing_queue = None;
         t.last_status = "asleep".to_string();
         set_status_glyph(t.status_lbl, "asleep");
         crate::chrome::set_row_sub(t.sub_lbl, ASLEEP_SUB);
@@ -2916,46 +2922,34 @@ impl TabitApp {
                         json!({ "error": "typing from the phone is off (Settings > Remote)" }),
                     );
                 }
-                let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+                let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
                     return (404, json!({ "error": "no such tab" }));
                 };
-                let Some(vte) = t.vte() else {
+                if op == "send" {
+                    if self.tabs[idx].exited || self.tabs[idx].saved.asleep {
+                        return (409, json!({ "error": "that tab has exited" }));
+                    }
+                    if self.tabs[idx].vte().is_none() {
+                        return (409, json!({ "error": "not a terminal tab" }));
+                    }
+                    let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let Some(clean) = sanitize_remote_text(raw) else {
+                        return (400, json!({ "error": "text must be 1..20000 characters" }));
+                    };
+                    if let Some(q) = self.tabs[idx].typing_queue.as_mut() {
+                        q.push_back(clean);
+                        return (200, json!({ "ok": true }));
+                    }
+                    self.tabs[idx].typing_queue = Some(VecDeque::new());
+                    let cli = self.tabs[idx].cli_hint().to_string();
+                    let vte = self.tabs[idx].vte().unwrap();
+                    Self::paste_and_schedule_enter(&id, &cli, vte, &clean);
+                    return (200, json!({ "ok": true }));
+                }
+                let Some(vte) = self.tabs[idx].vte() else {
                     return (409, json!({ "error": "not a terminal tab" }));
                 };
                 match op.as_str() {
-                    "send" => {
-                        let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        let Some(clean) = sanitize_remote_text(raw) else {
-                            return (400, json!({ "error": "text must be 1..20000 characters" }));
-                        };
-                        if clean.contains('\n') || clean.len() > 120 {
-                            let bracketed = format!("\x1b[200~{clean}\x1b[201~");
-                            vte.feed_child(bracketed.as_bytes());
-                            let tid = id.clone();
-                            let mut tries = 0u32;
-                            timeout_add(40, move || {
-                                // true: the app is busy now, try again shortly
-                                // rather than drop the Enter
-                                let busy = GTK_APP.with(|cell| {
-                                    let Some(ref rc) = *cell.borrow() else {
-                                        return false;
-                                    };
-                                    let Ok(b) = rc.try_borrow() else {
-                                        return true;
-                                    };
-                                    if let Some(v) = b.tabs.iter().find(|t| t.id == tid).and_then(|t| t.vte()) {
-                                        v.feed_child(b"\r");
-                                    }
-                                    false
-                                });
-                                tries += 1;
-                                busy && tries < 50
-                            });
-                        } else {
-                            vte.feed_child(format!("{clean}\r").as_bytes());
-                        }
-                        (200, json!({ "ok": true }))
-                    }
                     "type" => {
                         let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
                         let clean: String = raw
@@ -3809,6 +3803,140 @@ fn sanitize_remote_text(raw: &str) -> Option<String> {
     }
 }
 
+/// Delay between pasting text and pressing Enter (matches Python `_TG_ENTER_MS`):
+/// clears Codex paste-burst detection, tmux forwarding, and Claude/agy attachments.
+const SEND_ENTER_MS: u32 = 300;
+const AGY_MEDIA_CAPTION: &str = "See attached.";
+
+fn is_agy_media_token(tok: &str) -> bool {
+    const EXTS: &[&str] = &[
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif",
+        "tif", "tiff", "mp3", "wav", "m4a", "ogg", "flac", "mp4", "mov", "webm", "mkv",
+    ];
+    let after_prefix = if let Some(r) = tok.strip_prefix("~/") {
+        r
+    } else if let Some(r) = tok.strip_prefix('/') {
+        r
+    } else {
+        return false;
+    };
+    let Some((stem, ext)) = tok.rsplit_once('.') else {
+        return false;
+    };
+    let prefix_len = if tok.starts_with("~/") { 2 } else { 1 };
+    !after_prefix.is_empty()
+        && stem.len() > prefix_len
+        && EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+fn agy_media_paths_only(text: &str) -> bool {
+    let mut saw = false;
+    for tok in text.split_whitespace() {
+        saw = true;
+        if !is_agy_media_token(tok) {
+            return false;
+        }
+    }
+    saw
+}
+
+fn ends_with_at_token(s: &str) -> bool {
+    let trimmed = s.trim_end_matches(|c: char| !c.is_whitespace());
+    if trimmed.len() == s.len() {
+        return false;
+    }
+    s[trimmed.len()..].starts_with('@')
+}
+
+fn is_bare_slash_path(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('/') else {
+        return false;
+    };
+    !rest.chars().any(char::is_whitespace)
+        && rest.find('/').is_some_and(|i| i > 0 && i + 1 < rest.len())
+}
+
+fn prepare_paste_text(cli: &str, clean: &str) -> (String, bool) {
+    let stripped = clean.trim_end_matches('\n');
+    let needs_caption = cli == "agy" && agy_media_paths_only(stripped);
+    let to_paste = if (matches!(cli, "grok" | "agy" | "codex") && ends_with_at_token(stripped))
+        || (cli == "agy" && is_bare_slash_path(stripped))
+    {
+        format!("{stripped} ")
+    } else {
+        clean.to_string()
+    };
+    (to_paste, needs_caption)
+}
+
+impl TabitApp {
+    fn paste_and_schedule_enter(tid: &str, cli: &str, vte: &VteTerminal, clean: &str) {
+        let (to_paste, needs_caption) = prepare_paste_text(cli, clean);
+        vte.paste_text(&to_paste);
+        if needs_caption {
+            let tid_cap = tid.to_string();
+            let mut tries = 0u32;
+            timeout_add(SEND_ENTER_MS, move || {
+                let busy = GTK_APP.with(|cell| {
+                    let Some(ref rc) = *cell.borrow() else {
+                        return false;
+                    };
+                    let Ok(mut b) = rc.try_borrow_mut() else {
+                        return true;
+                    };
+                    if let Some(t) = b.tabs.iter_mut().find(|t| t.id == tid_cap) {
+                        if t.exited || t.saved.asleep {
+                            t.typing_queue = None;
+                            return false;
+                        }
+                        if let Some(v) = t.vte() {
+                            v.paste_text(&format!(" {AGY_MEDIA_CAPTION}"));
+                            Self::schedule_tab_enter(tid_cap.clone());
+                        } else {
+                            t.typing_queue = None;
+                        }
+                    }
+                    false
+                });
+                tries += 1;
+                busy && tries < 50
+            });
+        } else {
+            Self::schedule_tab_enter(tid.to_string());
+        }
+    }
+
+    fn schedule_tab_enter(tid: String) {
+        let mut tries = 0u32;
+        timeout_add(SEND_ENTER_MS, move || {
+            let busy = GTK_APP.with(|cell| {
+                let Some(ref rc) = *cell.borrow() else {
+                    return false;
+                };
+                let Ok(mut b) = rc.try_borrow_mut() else {
+                    return true;
+                };
+                if let Some(t) = b.tabs.iter_mut().find(|t| t.id == tid) {
+                    if t.exited || t.saved.asleep || t.vte().is_none() {
+                        t.typing_queue = None;
+                        return false;
+                    }
+                    t.vte().unwrap().feed_child(b"\r");
+                    if let Some(next) = t.typing_queue.as_mut().and_then(|q| q.pop_front()) {
+                        let cli = t.cli_hint().to_string();
+                        Self::paste_and_schedule_enter(&tid, &cli, t.vte().unwrap(), &next);
+                    } else {
+                        t.typing_queue = None;
+                    }
+                }
+                false
+            });
+            tries += 1;
+            busy && tries < 50
+        });
+    }
+}
+
 fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
     m.iter().all(|(k, v)| match k.as_str() {
         "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" => {
@@ -4206,5 +4334,22 @@ mod tests {
         assert_eq!(saved[0].label, "sh1");
         assert!(saved[1].saved_exited());
         assert!(!saved[2].saved_exited());
+    }
+
+    #[test]
+    fn paste_guards_match_cli_quirks() {
+        assert_eq!(prepare_paste_text("codex", "ask @beta"), ("ask @beta ".into(), false));
+        assert_eq!(prepare_paste_text("grok", "ask @beta\n"), ("ask @beta ".into(), false));
+        assert_eq!(prepare_paste_text("agy", "do not start a line with @."), ("do not start a line with @. ".into(), false));
+        assert_eq!(prepare_paste_text("claude", "ask @beta"), ("ask @beta".into(), false));
+        assert_eq!(prepare_paste_text("codex", "hello"), ("hello".into(), false));
+
+        assert_eq!(prepare_paste_text("agy", "/home/u/doc.pdf"), ("/home/u/doc.pdf ".into(), false));
+        assert_eq!(prepare_paste_text("claude", "/home/u/doc.pdf"), ("/home/u/doc.pdf".into(), false));
+        assert_eq!(prepare_paste_text("agy", "/home/u/a.jpg"), ("/home/u/a.jpg ".into(), true));
+        assert_eq!(prepare_paste_text("agy", "/home/u/a.jpg /home/u/b.png"), ("/home/u/a.jpg /home/u/b.png".into(), true));
+        assert_eq!(prepare_paste_text("codex", "/home/u/a.jpg"), ("/home/u/a.jpg".into(), false));
+        assert!(!agy_media_paths_only("/home/u/a.jpg check this"));
+        assert!(!agy_media_paths_only("   "));
     }
 }

@@ -378,6 +378,20 @@ impl TabitBridge for GtkTabitBridge {
     }
 
     fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+        if op == "send" {
+            if let Some(id) = target {
+                let (code, info) = self.call(GuiCommand::TabOps {
+                    op: "tmux_session".to_string(),
+                    target: Some(id.to_string()),
+                    body: json!({}),
+                });
+                if code == 200 {
+                    if let Some(sess) = info.get("tmux").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        crate::session::tmux_unscroll(sess);
+                    }
+                }
+            }
+        }
         if op == "bg_list" || op == "bg_stop" {
             return self.bg_op(op, target, body);
         }

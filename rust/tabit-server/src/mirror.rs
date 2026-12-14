@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use crate::usage::{codex_limits, raw_event_time, raw_time};
-use tabit_chat::translate::transcript_events;
+use tabit_chat::translate::{queue_step, transcript_events};
 
 const MIRROR_EVERY: Duration = Duration::from_secs(2);
 const SYNC_EVERY: Duration = Duration::from_secs(10);
@@ -261,7 +261,7 @@ impl MirrorPoller {
         };
         let size = md.len();
 
-        let Some((prev_path, mut prev_off, mut seen)) = chat.mirror_cursor(cid) else {
+        let Some((prev_path, mut prev_off, mut seen, prev_queue)) = chat.mirror_cursor(cid) else {
             return;
         };
         let read_from = (prev_path.clone(), prev_off);
@@ -329,6 +329,7 @@ impl MirrorPoller {
                     }
                     if let Some(nl) = scan[..m].iter().position(|&b| b == b'\n') {
                         let next = skip_off + (nl as u64) + 1;
+                        let fallback_queue = if fresh { Vec::new() } else { prev_queue.clone() };
                         chat.commit_mirror_batch(
                             cid,
                             read_from,
@@ -337,6 +338,7 @@ impl MirrorPoller {
                             seen,
                             Some("A line of the transcript was too long to show (over 4 MB): skipped."),
                             Vec::new(),
+                            fallback_queue,
                         );
                         break;
                     }
@@ -356,6 +358,7 @@ impl MirrorPoller {
 
         let mut events = Vec::new();
         let mut limits = None;
+        let mut queue = if fresh { Vec::new() } else { prev_queue };
         for line_bytes in chunk.split(|&b| b == b'\n') {
             if line_bytes.is_empty() {
                 continue;
@@ -363,6 +366,7 @@ impl MirrorPoller {
             let Ok(raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
                 continue;
             };
+            queue_step(&mut queue, &raw_val);
             let line_ts = raw_event_time(&raw_val, cli);
             let mut line_evs = transcript_events(&raw_val, cli);
             if let Some(ts) = line_ts {
@@ -415,10 +419,10 @@ impl MirrorPoller {
         initialized_chats.insert(cid.to_string());
         if events.is_empty() && notice.is_none() && prev_real == real_path {
             // Persist offset advance so partial/non-message lines are not re-scanned.
-            chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, None, Vec::new());
+            chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, None, Vec::new(), queue);
             return;
         }
-        chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, notice, events);
+        chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, notice, events, queue);
     }
 }
 

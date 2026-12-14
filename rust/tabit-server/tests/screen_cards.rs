@@ -249,6 +249,7 @@ fn screen_dialog_open_holds_and_flushes_when_closed() {
     assert!(bridge.sent.lock().unwrap().is_empty(), "must not type into open modal");
     let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
     assert_eq!(view["queued"].as_array().unwrap().len(), 1);
+    assert_eq!(view["queued"][0]["held"], true);
 
     // Next poll while modal is still open keeps it held
     poll.tick(&b, &chat);

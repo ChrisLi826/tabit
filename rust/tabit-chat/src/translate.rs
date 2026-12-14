@@ -15,6 +15,8 @@ pub const HANDOFF_EACH: usize = 1200;
 pub const HANDOFF_LAST: usize = 3000;
 pub const MAX_HOPS: usize = 4;
 pub const TAB_MAX_HOPS: usize = 4;
+/// Claude Code hint line shown when queued messages wait and its box is empty.
+pub const QUEUE_HINT: &str = "Press up to edit queued messages";
 
 pub const FILE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
@@ -233,7 +235,7 @@ fn command_events(text: &str) -> Vec<Value> {
     vec![json!({ "t": "user", "text": cut(&line, 20000) })]
 }
 
-fn queue_text(content: Option<&Value>) -> String {
+pub fn queue_text(content: Option<&Value>) -> String {
     let Some(val) = content else {
         return String::new();
     };
@@ -296,8 +298,47 @@ pub fn task_stopped_notice(text: &str) -> Vec<Value> {
     vec![json!({ "t": "notice", "text": msg })]
 }
 
-fn starts_not_typed(s: &str) -> bool {
+pub fn starts_not_typed(s: &str) -> bool {
     NOT_TYPED_PREFIXES.iter().any(|p| s.starts_with(p))
+}
+
+/// Stable short key for a queued message (FNV-1a 64-bit, 12 hex chars).
+pub fn queue_key(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")[..12].to_string()
+}
+
+/// Follow Claude Code's queue of lines typed while it works, one transcript
+/// line at a time (Python's `queue_step`). Returns true when the line was a
+/// `queue-operation`.
+pub fn queue_step(queue: &mut Vec<String>, raw: &Value) -> bool {
+    let Some(obj) = raw.as_object() else {
+        return false;
+    };
+    if obj.get("type").and_then(|v| v.as_str()) != Some("queue-operation") {
+        return false;
+    }
+    let op = obj.get("operation").and_then(|v| v.as_str()).unwrap_or("");
+    let text = queue_text(obj.get("content"));
+    match op {
+        "enqueue" => queue.push(text),
+        "dequeue" => {
+            if !queue.is_empty() {
+                queue.remove(0);
+            }
+        }
+        "remove" | "popAll" => {
+            if let Some(pos) = queue.iter().position(|x| x == &text) {
+                queue.remove(pos);
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 /// Translate one Claude stream-json event into chat history events.
@@ -1408,4 +1449,23 @@ pub fn transcript_skills(path: &std::path::Path, cli: &str) -> Vec<Value> {
         .into_iter()
         .map(|(name, desc)| json!({ "name": name, "description": desc.chars().take(300).collect::<String>() }))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_step_tracks_enqueue_dequeue_remove_and_pop_all() {
+        let mut q = Vec::new();
+        assert!(!queue_step(&mut q, &json!({ "type": "assistant" })));
+        assert!(queue_step(&mut q, &json!({ "type": "queue-operation", "operation": "enqueue", "content": "first" })));
+        assert!(queue_step(&mut q, &json!({ "type": "queue-operation", "operation": "enqueue", "content": [{"text": "second"}] })));
+        assert_eq!(q, vec!["first", "second"]);
+        assert!(queue_step(&mut q, &json!({ "type": "queue-operation", "operation": "dequeue" })));
+        assert_eq!(q, vec!["second"]);
+        assert!(queue_step(&mut q, &json!({ "type": "queue-operation", "operation": "popAll", "content": "second" })));
+        assert!(q.is_empty());
+        assert_eq!(queue_key("first").len(), 12);
+    }
 }
