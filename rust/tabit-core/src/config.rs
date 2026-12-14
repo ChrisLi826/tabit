@@ -27,11 +27,6 @@ pub fn default_settings() -> Map<String, Value> {
         "ai_notify": true,
         "ai_sleep_on_pressure": true,
         "ai_notify_urgency": "critical",
-        "telegram_enabled": false,
-        "telegram_when": "away",
-        "telegram_reply": false,
-        "telegram_quote": false,
-        "telegram_ask_file": true,
         "remote_enabled": false,
         "remote_send": false,
         "remote_files": false,
@@ -53,23 +48,29 @@ pub fn default_settings() -> Map<String, Value> {
         "term_font": "Monospace",
         "term_font_size": 12,
         "term_line_spacing": 1.20,
-        "update_channel": "stable",
+        // the native build is the Develop channel: a fresh install must not
+        // offer the Python Stable release first (Python's default is "stable";
+        // a settings.json that names a channel keeps it)
+        "update_channel": "develop",
     }) {
         Value::Object(m) => m,
         _ => unreachable!(),
     }
 }
 
-/// Set corrupt JSON file aside to `<path>.broken` (if it is not a directory).
-fn set_aside_broken(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
+/// Set corrupt JSON file aside to `<realpath>.broken` (if it is not a directory).
+fn set_aside_broken(path: &Path) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     };
     if meta.is_dir() {
-        return;
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "path is a directory"));
     }
-    let broken = PathBuf::from(format!("{}.broken", path.display()));
-    let _ = fs::rename(path, broken);
+    let broken = PathBuf::from(format!("{}.broken", target.display()));
+    fs::rename(&target, broken)
 }
 
 /// Atomically write JSON via `<realpath>.new.<pid>` + `sync_all` + `rename`.
@@ -133,7 +134,7 @@ pub fn load_settings(path: &Path) -> Map<String, Value> {
             }
         }
         _ => {
-            set_aside_broken(path);
+            let _ = set_aside_broken(path);
         }
     }
     out
@@ -144,9 +145,16 @@ pub fn save_settings(path: &Path, patch: &Map<String, Value>) -> io::Result<()> 
     let mut cur = match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<Value>(&raw) {
             Ok(Value::Object(m)) => m,
-            _ => default_settings(),
+            _ => {
+                // keep the unreadable file for the user, as load_settings does;
+                // abort if setting it aside fails rather than overwriting it
+                set_aside_broken(path)?;
+                default_settings()
+            }
         },
-        Err(_) => default_settings(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => default_settings(),
+        // a file there that cannot be read now is not replaced by defaults
+        Err(e) => return Err(e),
     };
     for (k, v) in patch {
         cur.insert(k.clone(), v.clone());
@@ -164,7 +172,7 @@ pub fn load_sessions(path: &Path) -> io::Result<Vec<Value>> {
     match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Array(arr)) => Ok(arr),
         _ => {
-            set_aside_broken(path);
+            set_aside_broken(path)?;
             Ok(Vec::new())
         }
     }
@@ -178,6 +186,24 @@ pub fn save_sessions(path: &Path, sessions: &[Value]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_over_an_unreadable_settings_file_keeps_it_aside() {
+        let dir = temp_dir("broken");
+        let path = dir.join("settings.json");
+        fs::write(&path, "{not json").unwrap();
+        let mut p = Map::new();
+        p.insert("theme".into(), json!("x"));
+        save_settings(&path, &p).unwrap();
+        let kept: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("broken"))
+            .collect();
+        assert_eq!(kept.len(), 1, "the unreadable file is kept aside");
+        assert_eq!(fs::read_to_string(kept[0].path()).unwrap(), "{not json");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -215,6 +241,23 @@ mod tests {
     }
 
     #[test]
+    fn telegram_keys_are_not_defaults_but_survive_a_save() {
+        assert!(default_settings().keys().all(|k| !k.starts_with("telegram")));
+        assert_eq!(default_settings()["update_channel"], "develop");
+        let dir = temp_dir("telegram");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"telegram_enabled":true,"telegram_when":"always"}"#).unwrap();
+        let mut patch = Map::new();
+        patch.insert("theme".into(), Value::String("nord".into()));
+        save_settings(&path, &patch).unwrap();
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["telegram_enabled"], true);
+        assert_eq!(raw["telegram_when"], "always");
+        assert_eq!(raw["theme"], "nord");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn corrupt_json_is_moved_to_broken() {
         let dir = temp_dir("broken");
         let sp = dir.join("settings.json");
@@ -228,6 +271,43 @@ mod tests {
         let rows = load_sessions(&sess).unwrap();
         assert!(rows.is_empty());
         assert!(dir.join("sessions.json.broken").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrupt_symlink_is_resolved_and_rename_failure_propagates() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = temp_dir("sym-broken");
+        let target = dir.join("real-sessions.json");
+        let link = dir.join("sessions.json");
+        fs::write(&target, "{bad").unwrap();
+        symlink(&target, &link).unwrap();
+        let rows = load_sessions(&link).unwrap();
+        assert!(rows.is_empty());
+        assert!(dir.join("real-sessions.json.broken").is_file());
+        assert!(!target.exists());
+
+        // If the backup cannot be written (e.g. `.broken` path is an occupied dir),
+        // load_sessions & save_settings return Err rather than wiping the user's file.
+        let lock_dir = temp_dir("ro-broken");
+        let sess2 = lock_dir.join("sessions.json");
+        let sett2 = lock_dir.join("settings.json");
+        fs::write(&sess2, "{bad").unwrap();
+        fs::write(&sett2, "{bad").unwrap();
+        fs::set_permissions(&lock_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // Wait: as non-root user 0o555 prevents rename; let's assert Err if not root,
+        // otherwise skip this sub-check safely.
+        if fs::rename(&sess2, lock_dir.join("x")).is_err() {
+            assert!(load_sessions(&sess2).is_err());
+            let mut p = Map::new();
+            p.insert("theme".into(), json!("x"));
+            assert!(save_settings(&sett2, &p).is_err());
+            assert_eq!(fs::read_to_string(&sess2).unwrap(), "{bad");
+            assert_eq!(fs::read_to_string(&sett2).unwrap(), "{bad");
+        }
+        fs::set_permissions(&lock_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&lock_dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

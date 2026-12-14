@@ -1,9 +1,12 @@
 //! `TabitBridge` implementation dispatching requests safely onto the GTK
 //! main thread via zero-RWX `tabit_vte::events::idle_add` + `sync_channel(1)`.
 
+use crate::ai_monitor::{agent_hook_bg_stop, bg_env, bg_items, bg_lines, hooks_dir, tmux_pane_pid};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::sync_channel;
+use std::sync::Mutex;
 use std::time::Duration;
 use tabit_core::config::{config_dir, load_settings};
 use tabit_server::TabitBridge;
@@ -14,10 +17,6 @@ pub enum GuiCommand {
     Snapshot,
     Screen {
         id: String,
-        color: bool,
-        back: usize,
-        cols: Option<u16>,
-        rows: Option<u16>,
     },
     Act {
         id: String,
@@ -41,6 +40,8 @@ pub enum GuiCommand {
 }
 
 pub type DispatchFn = Box<dyn Fn(GuiCommand) -> Result<(u16, Value), String> + Send + Sync>;
+type PngKey = (Vec<u8>, i32);
+type PngCache = Mutex<HashMap<PngKey, Option<Vec<u8>>>>;
 
 pub struct GtkTabitBridge {
     pub share: PathBuf,
@@ -50,6 +51,7 @@ pub struct GtkTabitBridge {
     pub planner_md: PathBuf,
     pub planner_json: PathBuf,
     dispatch: DispatchFn,
+    png_cache: PngCache,
 }
 
 impl GtkTabitBridge {
@@ -57,6 +59,23 @@ impl GtkTabitBridge {
         let uploads = share.join("uploads");
         let planner_md = share.join("planner.md");
         let planner_json = share.join("planner.json");
+        let png_cache = Mutex::new(HashMap::new());
+        if tabit_vte::is_gtk_ready() {
+            const PWA_ICONS: &[(&str, i32)] = &[
+                ("tabit-remote.svg", 32),
+                ("tabit-remote-app.svg", 180),
+                ("tabit-remote.svg", 192),
+                ("tabit-remote.svg", 512),
+                ("tabit-remote-app.svg", 512),
+            ];
+            let mut cache = png_cache.lock().unwrap_or_else(|e| e.into_inner());
+            for (file, sz) in PWA_ICONS {
+                if let Ok(svg) = std::fs::read(assets.join(file)) {
+                    let png = render_svg_to_png(&svg, *sz);
+                    cache.insert((svg, *sz), png);
+                }
+            }
+        }
         Self {
             share,
             assets,
@@ -65,6 +84,7 @@ impl GtkTabitBridge {
             planner_md,
             planner_json,
             dispatch,
+            png_cache,
         }
     }
 
@@ -93,6 +113,172 @@ impl GtkTabitBridge {
         }
     }
 
+    /// `bg_list` / `bg_stop` (Python `_chat_tab_ops`): only the tab's facts
+    /// are read on the GTK thread; the /proc scan and the stop (which can
+    /// wait seconds for Claude's panel) run here, on the caller's thread.
+    ///
+    /// bg_list -> 200 `{"tasks": [{id, type, description, command, label,
+    /// server, ports, stoppable}]}`; bg_stop takes `{"task_id": "..."}`.
+    fn bg_op(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+        let (code, info) = self.call(GuiCommand::TabOps {
+            op: "bg_info".to_string(),
+            target: target.map(str::to_string),
+            body: json!({}),
+        });
+        if code != 200 {
+            return (code, info);
+        }
+        let key = info.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let env = bg_env();
+        if op == "bg_list" {
+            return (200, json!({ "tasks": bg_items(&hooks_dir(), key, &env) }));
+        }
+        let task_id = body.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+        let tmux = info.get("tmux").and_then(|v| v.as_str());
+        // a tmux tab's AI is its pane's process: asked here, not on the GTK thread
+        let root = info
+            .get("root")
+            .and_then(|v| v.as_i64())
+            .map(|r| r as i32)
+            .or_else(|| tmux.and_then(tmux_pane_pid))
+            .unwrap_or(std::process::id() as i32);
+        agent_hook_bg_stop(
+            &env,
+            &hooks_dir(),
+            key,
+            task_id,
+            tmux,
+            info.get("can_ui").and_then(|v| v.as_bool()).unwrap_or(false),
+            root,
+        )
+    }
+
+    /// The chat list's usage meters, logins and model lists: Python's
+    /// ChatManager callables (tabit.py `_claude_accounts`, `_codex_accounts`,
+    /// `_ai_auth_status`, `_claude_usage`; tabit_chat `grok_usage`,
+    /// `agy_usage`, `agy_models`, `codex_models`). They read files or ask
+    /// programs and Anthropic, so they are answered here, on the caller's
+    /// thread (the chat service's own), never on the GTK one. None: not
+    /// one of them.
+    ///
+    /// accounts -> `{"claude": [{name, cli}], "codex": [...]}`; auth
+    /// `{"cli"}` -> the login as `claude auth status` gives it;
+    /// claude_usage `{"account"}`, grok_usage, agy_usage -> `{"windows":
+    /// [...] | null}`; agy_models, codex_models -> `{"rows": [...] | null}`.
+    fn usage_op(op: &str, body: &Value) -> Option<(u16, Value)> {
+        use crate::session::{ai_account_of_in, ai_accounts_in, ai_accounts_root};
+        use tabit_server::usage::{codex_models_in, fetch};
+        let logins = |prog: &str| -> Vec<Value> {
+            ai_accounts_root(prog)
+                .map(|root| ai_accounts_in(&root, prog))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, cli)| json!({ "name": name, "cli": cli }))
+                .collect()
+        };
+        let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        Some(match op {
+            "accounts" => (200, json!({ "claude": logins("claude"), "codex": logins("codex") })),
+            "auth" => {
+                // the login's own program, found here: never a path from the body
+                let (prog, acct) = (text("cli"), text("account"));
+                if !matches!(prog.as_str(), "claude" | "codex") {
+                    return Some((400, json!({ "error": "claude or codex" })));
+                }
+                let root = ai_accounts_root(&prog).unwrap_or_default();
+                let cli = if acct.is_empty() {
+                    None
+                } else {
+                    match ai_accounts_in(&root, &prog).into_iter().find(|(n, _)| *n == acct) {
+                        Some((_, cli)) => Some(cli),
+                        None => return Some((404, json!({ "error": "no such account" }))),
+                    }
+                };
+                if prog == "codex" {
+                    let home = match cli.as_deref().and_then(|c| ai_account_of_in(&root, c)) {
+                        Some(name) => root.join(name).join("home"),
+                        None => fetch::codex_default_dir(),
+                    };
+                    (200, fetch::codex_auth(&home))
+                } else {
+                    let cli = cli.or_else(|| fetch::on_path("claude")).unwrap_or_else(|| "claude".into());
+                    (200, fetch::claude_auth(&cli))
+                }
+            }
+            "claude_usage" => {
+                let acct = text("account");
+                if acct.contains('/') || acct.starts_with('.') {
+                    return Some((400, json!({ "error": "no such account" })));
+                }
+                let dir = if acct.is_empty() {
+                    fetch::claude_default_dir()
+                } else {
+                    ai_accounts_root("claude").unwrap_or_default().join(&acct).join("config")
+                };
+                (200, json!({ "windows": fetch::claude_usage(&dir) }))
+            }
+            "grok_usage" => (200, json!({ "windows": fetch::grok_usage("grok") })),
+            "agy_usage" => (200, json!({ "windows": fetch::agy_usage("agy") })),
+            "agy_models" => (200, json!({ "rows": fetch::agy_models("agy") })),
+            "codex_models" => (200, json!({ "rows": codex_models_in(&fetch::codex_default_dir()) })),
+            _ => return None,
+        })
+    }
+
+    /// `sessions` (the New chat form's Conversation list, Python
+    /// `_chat_tab_ops("sessions")`): a folder's past conversations that no
+    /// tab holds. Only the AI tabs' hook keys are asked of the GUI
+    /// (`list_ai`); the session files and hook files are read here, never on
+    /// the GTK thread. Held ids: the keys' hook files and the saved AI tabs'
+    /// commands. `{"cli", "cwd"}` -> `{"sessions": [{id, title, ts}]}`.
+    fn sessions_op(&self, body: &Value) -> (u16, Value) {
+        use tabit_server::sessions::{folder_sessions, held_session_ids, SessionRoots};
+        let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let (code, list) = self.call(GuiCommand::TabOps { op: "list_ai".into(), target: None, body: json!({}) });
+        let (saved, unreadable) = crate::session::load_saved_tabs(&self.config.join("sessions.json"));
+        if code != 200 || unreadable {
+            // busy, or the tab list is not known: not "none held"
+            return (503, json!({ "error": "tabit busy" }));
+        }
+        let keys: Vec<String> = list
+            .get("tabs")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("key").and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        let argvs: Vec<Vec<String>> = saved.iter().filter(|t| t.is_ai()).map(|t| t.argv.clone()).collect();
+        let used = held_session_ids(&argvs, &hooks_dir(), &keys);
+        let cwd = PathBuf::from(text("cwd"));
+        (200, json!({ "sessions": folder_sessions(&SessionRoots::from_env(), &text("cli"), &cwd, &used) }))
+    }
+
+    /// Ask an AI program whether it takes `--session-id` here, on the
+    /// caller's thread, before a new tab or a switch reaches the GTK thread:
+    /// its `--help` can take seconds the first time, longer than the GTK
+    /// call may wait, and the answer is cached for the GTK side.
+    fn warm_new_id(op: &str, body: &Value) {
+        use crate::ai_launch::{ai_takes_new_id, load_ai_clis, prog_of};
+        let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
+        let run = match op {
+            "new" if body.get("kind").and_then(|v| v.as_str()) == Some("ai") => {
+                let acct = body.get("account").and_then(|v| v.as_str()).unwrap_or("");
+                if acct.is_empty() {
+                    Some(cli.to_string())
+                } else {
+                    crate::session::ai_accounts_root(cli)
+                        .and_then(|r| crate::session::ai_accounts_in(&r, cli).into_iter().find(|(n, _)| n == acct))
+                        .map(|(_, c)| c)
+                }
+            }
+            "switch" => load_ai_clis().into_iter().find(|e| prog_of(&e.cli) == cli).map(|e| e.cli),
+            _ => None,
+        };
+        if let Some(run) = run.filter(|r| !r.is_empty()) {
+            ai_takes_new_id(&run);
+        }
+    }
+
     fn call(&self, cmd: GuiCommand) -> (u16, Value) {
         match (self.dispatch)(cmd) {
             Ok(res) => res,
@@ -115,19 +301,35 @@ impl TabitBridge for GtkTabitBridge {
         id: &str,
         color: bool,
         back: usize,
-        cols: Option<u16>,
-        rows: Option<u16>,
+        _cols: Option<u16>,
+        _rows: Option<u16>,
     ) -> (u16, Value) {
-        self.call(GuiCommand::Screen {
-            id: id.to_string(),
-            color,
-            back,
-            cols,
-            rows,
-        })
+        let (code, mut out) = self.call(GuiCommand::Screen { id: id.to_string() });
+        if code == 200 {
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(sess) = obj.remove("_tmux_session").and_then(|v| v.as_str().map(str::to_string)) {
+                    if let Some(lines) = crate::session::tmux_capture_pane(&sess, color, back) {
+                        obj.insert("lines".into(), json!(lines));
+                    }
+                }
+            }
+        }
+        (code, out)
     }
 
     fn tab_act(&self, id: &str, op: &str, body: &Value) -> (u16, Value) {
+        if matches!(op, "send" | "type" | "key") {
+            let (code, info) = self.call(GuiCommand::TabOps {
+                op: "tmux_session".to_string(),
+                target: Some(id.to_string()),
+                body: json!({}),
+            });
+            if code == 200 {
+                if let Some(sess) = info.get("tmux").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    crate::session::tmux_unscroll(sess);
+                }
+            }
+        }
         self.call(GuiCommand::Act {
             id: id.to_string(),
             op: op.to_string(),
@@ -136,6 +338,7 @@ impl TabitBridge for GtkTabitBridge {
     }
 
     fn tab_manage(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+        Self::warm_new_id(op, body);
         self.call(GuiCommand::Manage {
             op: op.to_string(),
             target: target.map(str::to_string),
@@ -144,26 +347,60 @@ impl TabitBridge for GtkTabitBridge {
     }
 
     fn admin(&self, op: &str, body: &Value) -> (u16, Value) {
-        self.call(GuiCommand::Admin {
+        use crate::accounts::{accounts_state, admin_op, auth_status, login_slot, AccountDirs};
+        // Python `_remote_admin`: the logins (`claude auth status` takes up
+        // to 10 s each) run here, on the server's thread, never on the GTK one
+        if matches!(op, "account-add" | "login-start" | "login-code") {
+            if !self.send_enabled() {
+                return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+            }
+            if let Some(out) = admin_op(&AccountDirs::real(), login_slot(), op, body) {
+                return out;
+            }
+        }
+        let (code, mut out) = self.call(GuiCommand::Admin {
             op: op.to_string(),
             body: body.clone(),
-        })
+        });
+        if op == "state" && code == 200 {
+            let d = AccountDirs::real();
+            let with_codex = crate::session::which("codex").is_some();
+            out["accounts"] = json!(accounts_state(&d, with_codex, &|cli| auth_status(&d, cli)));
+            out["login"] = login_slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.view()).unwrap_or(Value::Null);
+        }
+        (code, out)
     }
 
     fn new_options(&self) -> Value {
-        json!({
-            "serial": crate::session::detect_serial_ports(),
-            "connect": crate::session::has_ssh_tool(),
-            "connect_envs": crate::session::ssh_tool_envs(),
-        })
+        // Python `_remote_new_options`: devices / baud / tools / connect
+        // (+ connect_form), the names remote.html reads
+        crate::serial::remote_new_options(&self.config)
     }
 
     fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
-        self.call(GuiCommand::TabOps {
+        if op == "bg_list" || op == "bg_stop" {
+            return self.bg_op(op, target, body);
+        }
+        if let Some(out) = Self::usage_op(op, body) {
+            return out;
+        }
+        if op == "sessions" {
+            return self.sessions_op(body);
+        }
+        Self::warm_new_id(op, body);
+        let (code, mut out) = self.call(GuiCommand::TabOps {
             op: op.to_string(),
             target: target.map(str::to_string),
             body: body.clone(),
-        })
+        });
+        if op == "hook" && code == 200 {
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(key) = obj.remove("_bg_key").and_then(|v| v.as_str().map(str::to_string)) {
+                    obj.insert("bg".into(), json!(bg_lines(&hooks_dir(), &key, &bg_env())));
+                }
+            }
+        }
+        (code, out)
     }
 
     fn send_enabled(&self) -> bool {
@@ -201,6 +438,72 @@ impl TabitBridge for GtkTabitBridge {
     }
 
     fn render_svg_png(&self, svg_bytes: &[u8], size: i32) -> Option<Vec<u8>> {
-        render_svg_to_png(svg_bytes, size)
+        let key = (svg_bytes.to_vec(), size);
+        if let Some(hit) = self.png_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+            return hit;
+        }
+        if !tabit_vte::is_gtk_ready() {
+            return None;
+        }
+        let owned = key.0.clone();
+        let res = Self::dispatch_on_idle(move || render_svg_to_png(&owned, size)).ok()?;
+        self.png_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, res.clone());
+        res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn bridge(answer: (u16, Value), seen: Arc<Mutex<Vec<String>>>) -> GtkTabitBridge {
+        GtkTabitBridge::new(
+            PathBuf::from("/nonexistent/share"),
+            PathBuf::from("/nonexistent/assets"),
+            PathBuf::from("/nonexistent/config"),
+            Box::new(move |cmd| {
+                if let GuiCommand::TabOps { op, .. } = cmd {
+                    seen.lock().unwrap().push(op);
+                }
+                Ok(answer.clone())
+            }),
+        )
+    }
+
+    #[test]
+    fn bg_ops_ask_the_gui_only_for_tab_facts() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let not_ai = bridge((404, json!({ "error": "that is not an AI tab" })), Arc::clone(&seen));
+        assert_eq!(not_ai.tab_ops("bg_list", Some("t1"), &json!({})).0, 404);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["bg_info"]);
+
+        // a key with no `<key>.bg` record (read-only lookup of a missing file)
+        let key = format!("tabit-test-nokey-{}", crate::session::generate_tab_id());
+        let info = json!({ "key": key, "tmux": null, "can_ui": false, "root": 1 });
+        let ai = bridge((200, info), Arc::clone(&seen));
+        assert_eq!(ai.tab_ops("bg_list", Some("t1"), &json!({})), (200, json!({ "tasks": [] })));
+        assert_eq!(
+            ai.tab_ops("bg_stop", Some("t1"), &json!({ "task_id": "b1" })),
+            (404, json!({ "error": "no background task record for this tab" }))
+        );
+        // other ops still go to the GUI as they are
+        ai.tab_ops("hook", Some("t1"), &json!({}));
+        assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("hook"));
+    }
+
+    #[test]
+    fn usage_ops_are_answered_off_the_gtk_thread() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let b = bridge((200, json!({})), Arc::clone(&seen));
+        // (only asks that read nothing of this computer's real logins: a
+        // login name that would leave the accounts folder is refused)
+        assert_eq!(b.tab_ops("claude_usage", None, &json!({ "account": "../x" })).0, 400);
+        assert_eq!(b.tab_ops("claude_usage", None, &json!({ "account": ".hidden" })).0, 400);
+        // auth runs only a login's own program, never a path it is handed
+        assert_eq!(b.tab_ops("auth", None, &json!({ "cli": "/bin/sh", "account": "" })).0, 400);
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        b.tab_ops("list_ai", None, &json!({}));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["list_ai"]);
     }
 }

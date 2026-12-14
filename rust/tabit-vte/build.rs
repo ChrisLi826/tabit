@@ -6,6 +6,7 @@ fn main() {
         "gdk_pixbuf-2.0",
         "pango-1.0",
         "gobject-2.0",
+        "gio-2.0",
         "glib-2.0",
     ] {
         println!("cargo:rustc-link-lib={lib}");

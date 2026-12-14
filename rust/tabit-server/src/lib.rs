@@ -5,8 +5,9 @@ pub mod chat_service;
 pub mod http;
 pub mod mirror;
 pub mod routes;
+pub mod sessions;
 pub mod tailscale;
-pub mod telegram;
+pub mod usage;
 
 pub use bridge::TabitBridge;
 pub use chat_service::ChatService;

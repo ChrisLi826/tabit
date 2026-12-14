@@ -8,16 +8,23 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::usage::{InUse, UsageBook};
 use tabit_chat::log::{EventLog, MEM_EVENTS};
-use tabit_chat::manager::{ChatRecord, ChatStore, GroupRecord, RouteOutcome};
+use tabit_chat::manager::{
+    answers_group, brief, from_group, leading_name, paused_notice, ChatRecord, ChatStore, GroupRecord, RouteOutcome,
+};
 use tabit_chat::planner::{planner_apply, planner_parse, PlannerError};
+use tabit_chat::screen_menu::{
+    block_left, card_question, grok_draft, open_question, screen_dialog_open, screen_keys,
+    screen_prompt, transcript_keys, unanswered_ask, Menu, BLOCK_NEAR, SCREEN_ROWS,
+};
 use tabit_chat::translate::{
-    ai_label, ask_of, handoff_text, has_unanswered_user, mentions, quoted, slug, translate,
-    unpaste, HANDOFF_SEP,
+    ai_label, ask_of, cut, handoff_text, mention_body, middle_cut, has_unanswered_user, mentions, quoted, slug, tool_summary,
+    transcript_skills, translate, typed_event, unpaste, HANDOFF_SEP, KEEP_TEXT,
 };
 
 const MODES: &[&str] = &["ask", "edits", "plan", "bypass"];
@@ -26,7 +33,20 @@ const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
 const MIRROR_CLIS: &[&str] = &["claude", "codex", "grok", "agy"];
 const MAX_SEND: usize = 20_000;
 
-const TAB_MAX_HOPS: usize = 4;
+const TAB_MAX_HOPS: usize = 6; // tab-to-tab messages without the user, as Python
+const TAB_TEXT: usize = 4000; // the most one tab passes on to another at once
+const ANSWER_STEP: Duration = Duration::from_millis(700); // between the keys of one answer: the tab redraws
+pub(crate) const WAKE_WAIT: Duration = Duration::from_secs(120); // a new AI has this long to come up for its handoff
+const HANDOFF_SETTLE: Duration = Duration::from_secs(8); // the least time a new AI gets to start
+const ASK_WAIT: Duration = Duration::from_secs(540); // the user's time to answer a question from a tool of ours
+
+/// Why a card's keys did not go in.
+enum TabAnswer {
+    Gone,          // the menu is no longer on the screen
+    Other(String), // a wrong pick, or the tab did not take a key
+}
+const STOP_AGAIN: Duration = Duration::from_secs(5); // between two Esc presses from Stop
+const GROK_STOP_AGAIN: Duration = Duration::from_secs(30); // Ctrl+C pressed twice heads for quitting Grok
 const TAB_HOP_DECAY: Duration = Duration::from_secs(600);
 const PLANNER_NOTE_BUDGET: usize = 2000;
 
@@ -161,8 +181,20 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 #[derive(Default)]
 struct PendingAsk {
     ev: Value,
-    tool_name: String,
     input: Value,
+    suggest: Value, // Claude's permission_suggestions: "always" sends them back
+    screen: Option<Menu>, // a menu on the tab's screen: answered by pressing keys
+    left: Option<u32>,    // seconds left on Claude's countdown under it, last look
+    tab_q: bool,          // Claude's own AskUserQuestion, read from the tab's transcript
+    local: bool,          // a tool of ours asked (Python's ask_local), not Claude: the answer goes to its waiter
+}
+
+impl PendingAsk {
+    /// The tab asked (a menu on its screen, or Claude's question in its
+    /// transcript): answered by pressing keys, not by a headless Claude.
+    fn from_tab(&self) -> bool {
+        self.screen.is_some() || self.tab_q
+    }
 }
 
 #[derive(Default)]
@@ -170,7 +202,7 @@ struct ChatRuntime {
     state: String,
     live: String,
     live_ver: u64,
-    suggest: Vec<String>,
+    suggest: String,             // Claude's guess at the next line ("" = none): the page shows it faint
     pending: HashMap<String, PendingAsk>,
     queued: VecDeque<(String, String)>,
     tab_bg: Vec<Value>,
@@ -178,6 +210,25 @@ struct ChatRuntime {
     proc_stdin: Option<ChildStdin>,
     proc_pid: Option<u32>,
     expected_exit: bool,
+    stop_at: Option<Instant>, // when Stop last pressed a key in the tab
+    tab_answered: HashSet<String>, // ids of the tab's menus answered from here
+    handoff_when_up: Option<(String, Instant)>, // a handoff that goes in once the new AI is up
+    held: Vec<(String, String)>,                // lines waiting on an asleep/waking tab or an open screen
+    waking: Option<Instant>,                    // when a sleeping/exited tab was asked to wake
+    switch_at: Option<f64>,                     // epoch secs of last switch_ai so new AI replies aren't flagged replay
+    // a headless chat: who sent each message Claude answers now and next, a
+    // group's id or None for the user here (Python's Chat.owners), and the
+    // group that sent a line still queued
+    owners: VecDeque<Option<String>>,
+    queued_owner: HashMap<String, String>,
+    // a tab: whether its turn now answers a group, kept up as its user lines
+    // come in (the log in memory is too short to look back on a long turn)
+    group_turn: Option<bool>,
+    // a local ask's answer (rid -> allow), until its waiter takes it
+    local_answers: HashMap<String, bool>,
+    // the skills of the `/` menu and the (transcript, size) they were read at
+    skills_at: Option<(String, i64)>,
+    skills: Vec<Value>,
 }
 
 impl ChatRuntime {
@@ -193,22 +244,41 @@ struct ChatState {
     store: ChatStore,
     rt: HashMap<String, ChatRuntime>,
     tab_hops: HashMap<String, (usize, Instant)>,
+    tab_keys: HashMap<String, String>, // tab id -> its hook key, where its usage file is
 }
 
 pub struct ChatService {
     bridge: Arc<dyn TabitBridge>,
     sock_path: PathBuf,
-    owner: String,
+    /// The Tailscale login the socket lets in; known after Remote publishes.
+    owner: Mutex<String>,
     inner: Mutex<ChatState>,
     cond: Condvar,
     planner_io_lock: Mutex<()>,
+    handoff_settle_ms: AtomicU64, // HANDOFF_SETTLE; tests make it short
+    answer_step_ms: AtomicU64,    // ANSWER_STEP; tests make it short
+    ask_wait_ms: AtomicU64,       // ASK_WAIT; tests make it short
+    usage: Arc<UsageBook>,        // usage meters, logins and model lists of the chat list
+    hook_dir: Mutex<Option<PathBuf>>, // where the tabs' hooks write (<key>.usage); the mirror sets it
 }
 
 impl ChatService {
+    /// The login a chat's tools send to the socket (`TABIT_OWNER`).
+    pub fn owner(&self) -> String {
+        self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Remote published under another login (or none yet: ""); chats
+    /// started from now on use it.
+    pub fn set_owner(&self, owner: &str) {
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = owner.to_string();
+    }
+
     pub fn new(bridge: Arc<dyn TabitBridge>, sock_path: PathBuf, owner: String) -> Arc<Self> {
         let chats_dir = bridge.share_dir().join("chats");
         let _ = fs::create_dir_all(&chats_dir);
         let store = ChatStore::load(&chats_dir);
+        let usage = UsageBook::new(chats_dir.clone(), Arc::clone(&bridge));
         let mut rt = HashMap::new();
         for id in store.chats.keys() {
             rt.insert(id.clone(), ChatRuntime::new());
@@ -216,15 +286,40 @@ impl ChatService {
         Arc::new(Self {
             bridge,
             sock_path,
-            owner,
+            owner: Mutex::new(owner),
             inner: Mutex::new(ChatState {
                 store,
                 rt,
                 tab_hops: HashMap::new(),
+                tab_keys: HashMap::new(),
             }),
             cond: Condvar::new(),
             planner_io_lock: Mutex::new(()),
+            handoff_settle_ms: AtomicU64::new(HANDOFF_SETTLE.as_millis() as u64),
+            answer_step_ms: AtomicU64::new(ANSWER_STEP.as_millis() as u64),
+            ask_wait_ms: AtomicU64::new(ASK_WAIT.as_millis() as u64),
+            usage,
+            hook_dir: Mutex::new(None),
         })
+    }
+
+    /// Where the tabs' hooks write: a Claude tab's status line keeps its
+    /// usage there as `<key>.usage` (Python ChatManager.roster_dir).
+    pub fn set_hook_dir(&self, dir: Option<PathBuf>) {
+        *self.hook_dir.lock().unwrap() = dir;
+    }
+
+    /// Keep the usage a tab's transcript showed (a Codex rollout's
+    /// rate_limits) under the tab's AI and login (Python note_usage).
+    pub fn note_tab_usage(&self, cid: &str, windows: Vec<Value>, ts: f64) {
+        let who = {
+            let st = self.inner.lock().unwrap();
+            st.store.chats.get(cid).and_then(|c| c.meta.get("tab").cloned())
+        };
+        let Some(tab) = who else { return };
+        let cli = tab.get("cli").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("claude");
+        let account = tab.get("account").and_then(|v| v.as_str()).unwrap_or("");
+        self.usage.note(cli, account, windows, ts);
     }
 
     pub fn notify(&self) {
@@ -390,18 +485,31 @@ impl ChatService {
                 *n += 1;
                 if *n >= gone_after {
                     missed.remove(&cid);
+                    let Some(base) = st.store.chats.get(&cid).map(|c| c.log.dir.clone()) else {
+                        continue;
+                    };
+                    let mut retired = PathBuf::from(format!("{}.retired", base.display()));
+                    if retired.exists() {
+                        retired = PathBuf::from(format!(
+                            "{}.retired.{}",
+                            base.display(),
+                            now_epoch() as u64
+                        ));
+                    }
+                    // a chat whose folder could not be put aside stays: it would
+                    // come back as live on the next start anyway
+                    if fs::rename(&base, &retired).is_err() {
+                        continue;
+                    }
+                    st.store.chats.remove(&cid);
                     st.rt.remove(&cid);
-                    if let Some(chat) = st.store.chats.remove(&cid) {
-                        let base = chat.log.dir.clone();
-                        let mut retired = PathBuf::from(format!("{}.retired", base.display()));
-                        if retired.exists() {
-                            retired = PathBuf::from(format!(
-                                "{}.retired.{}",
-                                base.display(),
-                                now_epoch() as u64
-                            ));
+                    // and it leaves the groups it was in, as in Python
+                    for g in st.store.groups.values_mut() {
+                        if g.member_ids().iter().any(|m| m == &cid) {
+                            Self::leave_group(g, &cid, "was deleted and left the group");
+                            g.meta.insert("briefed".into(), json!([]));
+                            let _ = Self::save_meta(&g.log.dir, &g.meta);
                         }
-                        let _ = fs::rename(&base, &retired);
                     }
                     changed = true;
                 }
@@ -411,6 +519,14 @@ impl ChatService {
         if changed {
             self.cond.notify_all();
         }
+
+        st.tab_keys = tabs
+            .iter()
+            .filter_map(|t| {
+                let tid = t.get("id").and_then(|v| v.as_str())?;
+                Some((tid.to_string(), t.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string()))
+            })
+            .collect();
 
         let name_to_cid = Self::tab_names_locked(&st);
         let cid_to_at: HashMap<String, String> =
@@ -439,10 +555,15 @@ impl ChatService {
     pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>) {
         let mut st = self.inner.lock().unwrap();
         let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+        // the states the page knows, as Python's mirror_poll maps them: every
+        // status but idle shows (done with a new reply, agents still running,
+        // the tab gone), and a tab that asks is "waiting for you"
         let mapped = match state {
             "working" => "working",
-            "blocked" | "asking" => "blocked",
-            "background" => "idle",
+            "blocked" | "asking" => "waiting",
+            "ready" => "ready",
+            "background" => "background",
+            "exited" => "exited",
             _ => "idle",
         };
         if rt.state != mapped || rt.tab_bg != bg {
@@ -451,6 +572,379 @@ impl ChatService {
             rt.live_ver += 1;
             self.cond.notify_all();
         }
+    }
+
+    /// The menu a tab shows now, read off its screen: only while the tab asks,
+    /// or says it is ready (some menus come without a question status).
+    fn read_menu(&self, tid: &str, cli: &str) -> Option<Menu> {
+        let (code, info) = self.bridge.tab_ops("hook", Some(tid), &json!({}));
+        let status = info.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if code != 200 || !matches!(status, "blocked" | "asking" | "ready" | "idle") {
+            return None;
+        }
+        self.screen_menu(tid, cli)
+    }
+
+    fn screen_lines(&self, tid: &str) -> Vec<String> {
+        let (code, scr) = self.bridge.tab_screen(tid, false, 0, None, None);
+        if code != 200 {
+            return Vec::new();
+        }
+        let mut lines: Vec<String> = scr
+            .get("lines")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
+            .unwrap_or_default();
+        // as Python's .rstrip().splitlines()[-40:]: a tall pane's empty rows
+        // at the bottom must not push the menu out of the last 40
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        let from = lines.len().saturating_sub(SCREEN_ROWS);
+        lines[from..].to_vec()
+    }
+
+    fn screen_menu(&self, tid: &str, cli: &str) -> Option<Menu> {
+        let lines = self.screen_lines(tid);
+        if lines.is_empty() {
+            return None;
+        }
+        screen_prompt(&lines, cli)
+    }
+
+    fn screen_open(&self, tid: &str, cli: &str, status: &str) -> bool {
+        cli == "claude"
+            && matches!(status, "ready" | "idle" | "background")
+            && screen_dialog_open(&self.screen_lines(tid))
+    }
+
+    /// Press the keys that answer the tab's menu (Python's Chat._answer_tab):
+    /// read it again first and between keys, and stop if it has gone, so a
+    /// number never lands in the next prompt.
+    fn answer_tab(
+        &self,
+        tid: &str,
+        cli: &str,
+        held: &Menu,
+        allow: bool,
+        answers: Option<&Map<String, Value>>,
+    ) -> Result<(), TabAnswer> {
+        let now = self.read_menu(tid, cli).filter(|m| m.id == held.id).ok_or(TabAnswer::Gone)?;
+        let keys = screen_keys(&now, &held.question, allow, answers).map_err(TabAnswer::Other)?;
+        for (i, key) in keys.iter().enumerate() {
+            if i > 0 {
+                thread::sleep(self.answer_step());
+                if self.read_menu(tid, cli).is_none_or(|m| m.id != held.id) {
+                    return Err(TabAnswer::Gone);
+                }
+            }
+            let (code, out) = self.bridge.tab_act(tid, "key", &json!({ "key": key }));
+            if code != 200 {
+                let e = out.get("error").and_then(|v| v.as_str()).unwrap_or("the tab did not take the key");
+                return Err(TabAnswer::Other(e.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Press the keys that answer Claude's own question form (Python's
+    /// transcript branch of Chat._answer_tab). The desk may have answered it
+    /// since the last look: it is read again first, and all answers are
+    /// checked before the first key, so no number lands in the next prompt.
+    fn answer_tab_form(
+        &self,
+        tid: &str,
+        held_id: &str,
+        questions: &Value,
+        allow: bool,
+        answers: Option<&Map<String, Value>>,
+    ) -> Result<(), TabAnswer> {
+        let (code, info) = self.bridge.tab_ops("hook", Some(tid), &json!({}));
+        let status = info.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let path = info.get("transcript").and_then(|v| v.as_str()).unwrap_or("");
+        let open = (code == 200 && matches!(status, "blocked" | "asking") && !path.is_empty())
+            .then(|| open_question(Path::new(path)))
+            .flatten();
+        if open.is_none_or(|q| q.id != held_id) {
+            return Err(TabAnswer::Gone);
+        }
+        let keys = transcript_keys(questions, allow, answers).map_err(TabAnswer::Other)?;
+        for (i, key) in keys.iter().enumerate() {
+            if i > 0 {
+                thread::sleep(self.answer_step());
+            }
+            let (code, out) = self.bridge.tab_act(tid, "key", &json!({ "key": key }));
+            if code != 200 {
+                let e = out.get("error").and_then(|v| v.as_str()).unwrap_or("the tab did not take the key");
+                return Err(TabAnswer::Other(e.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The time between the keys of one answer (tests make it short).
+    pub fn set_answer_step(&self, d: Duration) {
+        self.answer_step_ms.store(d.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn answer_step(&self) -> Duration {
+        Duration::from_millis(self.answer_step_ms.load(Ordering::Relaxed))
+    }
+
+    /// A handoff held after Switch AI goes in once the new AI says it is up;
+    /// after WAKE_WAIT the chat says it gave up.
+    /// How long a new AI gets to start before its handoff goes in (tests).
+    pub fn set_handoff_settle(&self, d: Duration) {
+        self.handoff_settle_ms.store(d.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn send_handoff_when_up(&self, cid: &str, tid: &str, cli: &str, status: &str) {
+        let (text, at) = {
+            let st = self.inner.lock().unwrap();
+            match st.rt.get(cid).and_then(|r| r.handoff_when_up.clone()) {
+                Some(h) => h,
+                None => return,
+            }
+        };
+        let give_up = at.elapsed() > WAKE_WAIT;
+        // The GUI says "idle" as soon as the new AI's terminal starts, before
+        // the AI is up: give it a moment, and never type while a menu shows
+        // (a trust or update question): the Enter would pick in it.
+        let up = !give_up
+            && at.elapsed() >= Duration::from_millis(self.handoff_settle_ms.load(Ordering::Relaxed))
+            && matches!(status, "ready" | "idle")
+            && self.screen_menu(tid, cli).is_none();
+        if !up && !give_up {
+            return;
+        }
+        let err = if give_up {
+            Some("The new AI did not come up: the handoff was not sent.".to_string())
+        } else {
+            let (code, out) = self.bridge.tab_ops("send", Some(tid), &json!({ "text": text }));
+            if code == 200 {
+                None
+            } else if code == 409 || code == 503 {
+                return; // not now: the next look tries again, until WAKE_WAIT
+            } else {
+                let why = out.get("error").and_then(|v| v.as_str()).unwrap_or("the tab did not take it");
+                Some(format!("The handoff did not go in: {why}"))
+            }
+        };
+        if let Some(r) = self.inner.lock().unwrap().rt.get_mut(cid) {
+            r.handoff_when_up = None;
+            if err.is_none() {
+                r.switch_at = Some((now_epoch() * 100.0).floor() / 100.0);
+            }
+        }
+        if let Some(text) = err {
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("error"));
+            ev.insert("text".into(), json!(text));
+            self.emit_chat(cid, ev);
+        }
+    }
+
+    /// Epoch timestamp of the latest AI switch on this mirrored chat, if any.
+    pub fn mirror_switch_at(&self, cid: &str) -> Option<f64> {
+        self.inner.lock().unwrap().rt.get(cid).and_then(|r| r.switch_at)
+    }
+
+    /// Flush lines held because the tab's screen modal was open, the tab was
+    /// waking, or a startup/update menu was on screen (Python `Chat._send_held`).
+    pub fn send_held(&self, cid: &str, tid: &str, cli: &str, status: &str) {
+        let (has_held, waking_at, waiting_handoff) = {
+            let mut st = self.inner.lock().unwrap();
+            let Some(rt) = st.rt.get_mut(cid) else {
+                return;
+            };
+            if let Some(w) = rt.waking {
+                if matches!(status, "ready" | "idle" | "working" | "background") {
+                    rt.waking = None;
+                } else if status == "exited" || w.elapsed() > WAKE_WAIT {
+                    rt.waking = None;
+                    rt.live_ver += 1;
+                    let mut ev = Map::new();
+                    ev.insert("t".into(), json!("error"));
+                    ev.insert(
+                        "text".into(),
+                        json!("The AI did not start again. Your lines wait; send one more to try again."),
+                    );
+                    if let Some(chat) = st.store.chats.get_mut(cid) {
+                        chat.log.emit(ev);
+                    }
+                    self.cond.notify_all();
+                    return;
+                } else {
+                    return;
+                }
+            }
+            (
+                !rt.held.is_empty(),
+                rt.waking.is_some(),
+                rt.handoff_when_up.is_some(),
+            )
+        };
+        if !has_held || waking_at || waiting_handoff {
+            return;
+        }
+        if !matches!(status, "ready" | "idle" | "working" | "background") {
+            return;
+        }
+        if self.screen_open(tid, cli, status) {
+            return;
+        }
+        if self.screen_menu(tid, cli).is_some() {
+            return;
+        }
+        let held = {
+            let mut st = self.inner.lock().unwrap();
+            let Some(rt) = st.rt.get_mut(cid) else {
+                return;
+            };
+            std::mem::take(&mut rt.held)
+        };
+        for (idx, (key, text)) in held.iter().enumerate() {
+            let (code, _) = self.bridge.tab_ops("send", Some(tid), &json!({ "text": text }));
+            if code != 200 {
+                let _ = key;
+                let mut st = self.inner.lock().unwrap();
+                if let Some(rt) = st.rt.get_mut(cid) {
+                    let mut rest: Vec<(String, String)> = held[idx..].to_vec();
+                    rest.extend(std::mem::take(&mut rt.held));
+                    rt.held = rest;
+                    rt.live_ver += 1;
+                }
+                self.cond.notify_all();
+                return;
+            }
+        }
+        if let Some(rt) = self.inner.lock().unwrap().rt.get_mut(cid) {
+            rt.live_ver += 1;
+        }
+        self.cond.notify_all();
+    }
+
+    /// While the tab waits on a question, the chat holds it as a card with
+    /// the options; the card goes when the tab no longer waits (Python's
+    /// Chat._sync_question). The question is Claude's own AskUserQuestion,
+    /// read from the transcript (preferred), or a menu on the tab's screen
+    /// (a trust or permission question). An open AskUserQuestion that no card
+    /// can show, or that was answered from here, makes no screen card either.
+    pub fn sync_question(&self, cid: &str, tid: &str, cli: &str, status: &str, transcript: &str) {
+        let waiting = matches!(status, "blocked" | "asking");
+        let lines_waiting = {
+            let st = self.inner.lock().unwrap();
+            st.rt.get(cid).is_some_and(|r| {
+                r.handoff_when_up.is_some() || !r.held.is_empty() || r.waking.is_some()
+            })
+        };
+        let raw_q = (waiting && cli == "claude" && !transcript.is_empty())
+            .then(|| unanswered_ask(Path::new(transcript)))
+            .flatten();
+        let check_screen = waiting || (lines_waiting && matches!(status, "ready" | "idle"));
+        let menu = if check_screen && raw_q.is_none() { self.screen_menu(tid, cli) } else { None };
+        let mut st = self.inner.lock().unwrap();
+        let Some(rt) = st.rt.get_mut(cid) else {
+            return;
+        };
+        if !waiting && menu.is_none() {
+            // a menu has no id of its own: the same one may come again
+            rt.tab_answered.retain(|i| !i.starts_with("scr-"));
+        }
+        let form = raw_q.filter(|q| card_question(q) && !rt.tab_answered.contains(&q.id));
+        let menu = menu.filter(|m| !rt.tab_answered.contains(&m.id));
+        // the card's rid: "tab-" + the tool id for Claude's form, the menu's id for a menu
+        let card_rid = match (&form, &menu) {
+            (Some(q), _) => Some(format!("tab-{}", q.id)),
+            (None, Some(m)) => Some(m.id.clone()),
+            _ => None,
+        };
+        let asked: Vec<(String, Option<u32>)> = rt
+            .pending
+            .iter()
+            .filter(|(_, p)| p.from_tab())
+            .map(|(r, p)| (r.clone(), p.left))
+            .collect();
+        let mut events = Vec::new();
+        for (rid, left) in asked {
+            if card_rid.as_deref() == Some(rid.as_str()) {
+                continue;
+            }
+            rt.pending.remove(&rid);
+            // Claude Code blocks what nobody answers in time: not an answer
+            let why = if left.is_some_and(|l| l <= BLOCK_NEAR) { "time ran out" } else { "answered in the tab" };
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("answered"));
+            ev.insert("rid".into(), json!(rid));
+            ev.insert("allow".into(), json!(false));
+            ev.insert("why".into(), json!(why));
+            events.push(ev);
+        }
+        if let Some(q) = form {
+            let rid = format!("tab-{}", q.id);
+            if !rt.pending.contains_key(&rid) {
+                let first = q.questions[0].get("question").and_then(|v| v.as_str()).unwrap_or("");
+                let mut ev = Map::new();
+                ev.insert("t".into(), json!("ask"));
+                ev.insert("rid".into(), json!(rid));
+                ev.insert("tool".into(), json!("AskUserQuestion"));
+                ev.insert("id".into(), json!(q.id));
+                ev.insert("summary".into(), json!(first.chars().take(200).collect::<String>()));
+                ev.insert("questions".into(), q.questions.clone());
+                ev.insert("detail".into(), json!(""));
+                ev.insert("can_remember".into(), json!(false));
+                rt.pending.insert(
+                    rid,
+                    PendingAsk {
+                        ev: Value::Object(ev.clone()),
+                        input: json!({ "questions": q.questions }),
+                        tab_q: true,
+                        ..PendingAsk::default()
+                    },
+                );
+                events.push(ev);
+            }
+        } else if let Some(c) = menu {
+            if let Some(p) = rt.pending.get_mut(&c.id) {
+                p.left = block_left(&c.detail);
+            } else {
+                let q: String = c.question.chars().take(200).collect();
+                let options: Vec<Value> = c.options.iter().map(|o| json!({ "label": o, "description": "" })).collect();
+                let questions = json!([{ "question": c.question, "header": "", "multiSelect": false, "options": options }]);
+                let mut ev = Map::new();
+                ev.insert("t".into(), json!("ask"));
+                ev.insert("rid".into(), json!(c.id));
+                ev.insert("tool".into(), json!("AskUserQuestion"));
+                ev.insert("id".into(), json!(c.id));
+                ev.insert("summary".into(), json!(q));
+                ev.insert("questions".into(), questions.clone());
+                ev.insert("detail".into(), json!(c.detail));
+                ev.insert("can_remember".into(), json!(false));
+                rt.pending.insert(
+                    c.id.clone(),
+                    PendingAsk {
+                        ev: Value::Object(ev.clone()),
+                        input: json!({ "questions": questions }),
+                        suggest: Value::Null,
+                        left: block_left(&c.detail),
+                        screen: Some(c),
+                        tab_q: false,
+                        local: false,
+                    },
+                );
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        rt.live_ver += 1;
+        if let Some(chat) = st.store.chats.get_mut(cid) {
+            for ev in events {
+                chat.log.emit(ev);
+            }
+        }
+        self.cond.notify_all();
     }
 
     /// Get persisted mirror `(path, offset, seen)` cursor for incremental JSONL tailing.
@@ -481,9 +975,14 @@ impl ChatService {
     }
 
     /// Persist mirror cursor + emit newly translated transcript events atomically.
+    /// `read_from` is the cursor (path, offset) the batch was read from: a
+    /// batch whose cursor moved on meanwhile (another poller, e.g. after
+    /// Remote off and on) is dropped, so no line shows twice.
+    #[allow(clippy::too_many_arguments)]
     pub fn commit_mirror_batch(
-        &self,
+        self: &Arc<Self>,
         cid: &str,
+        read_from: (&str, u64),
         real_path: &str,
         new_offset: u64,
         seen: HashMap<String, u64>,
@@ -492,10 +991,30 @@ impl ChatService {
     ) {
         let mut st = self.inner.lock().unwrap();
         let mut clear_handoff = false;
+        // what the tab says, in order: (kind, text, answers a group?). A
+        // group shows it when it answers that group; an @name: line goes on.
+        let mut said: Vec<(String, String, bool)> = Vec::new();
+        // the names a group's line starts with: "user" and every member of
+        // every group this tab is in (Python's Group._ours)
+        let mut group_names: HashSet<String> = HashSet::from(["user".to_string()]);
+        for g in st.store.groups.values() {
+            if g.member_ids().iter().any(|m| m == cid) {
+                if let Some(a) = g.meta.get("alias").and_then(|v| v.as_object()) {
+                    group_names.extend(a.values().filter_map(|v| v.as_str().map(str::to_string)));
+                }
+            }
+        }
         {
-            let Some(chat) = st.store.chats.get_mut(cid) else {
+            let state = &mut *st;
+            let Some(chat) = state.store.chats.get_mut(cid) else {
                 return;
             };
+            let mirror = chat.meta.get("mirror");
+            let now_path = mirror.and_then(|m| m.get("path")).and_then(|v| v.as_str()).unwrap_or("");
+            let now_off = mirror.and_then(|m| m.get("offset")).and_then(|v| v.as_u64()).unwrap_or(0);
+            if (now_path, now_off) != read_from {
+                return;
+            }
             chat.meta.insert(
                 "mirror".into(),
                 json!({ "path": real_path, "offset": new_offset, "queue": [] }),
@@ -513,6 +1032,13 @@ impl ChatService {
                 nev.insert("text".into(), json!(msg));
                 chat.log.emit(nev);
             }
+            // whose turn it is: the group's or the tab's own (Python's
+            // Group._ours), looked back on once, then kept up line by line
+            let mut group_turn = state
+                .rt
+                .get(cid)
+                .and_then(|r| r.group_turn)
+                .unwrap_or_else(|| answers_group(&chat.log.events, &group_names));
             for ev in events {
                 if let Some(mut m) = ev.as_object().cloned() {
                     let is_user = m.get("t").and_then(|v| v.as_str()) == Some("user");
@@ -526,8 +1052,30 @@ impl ChatService {
                     if !is_replay {
                         m.remove("replay");
                     }
+                    // a first look's past, a progress note or a line that did
+                    // not go is no news (Python's Group._on_member)
+                    let kind = m.get("t").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let quiet = is_replay
+                        || m.get("note").and_then(|v| v.as_bool()) == Some(true)
+                        || m.get("unsent").and_then(|v| v.as_bool()) == Some(true);
+                    let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if kind == "user" && m.get("to").is_none_or(Value::is_null) {
+                        // a line typed at the desk mid-turn ("queued") leaves the
+                        // turn as it was; a group's line read mid-turn makes the
+                        // rest of the turn the group's
+                        let mine = from_group(&text, &group_names);
+                        if mine || m.get("queued").and_then(|v| v.as_bool()) != Some(true) {
+                            group_turn = mine;
+                        }
+                    }
                     chat.log.emit(m);
+                    if !quiet && matches!(kind.as_str(), "text" | "error") {
+                        said.push((kind, text, group_turn));
+                    }
                 }
+            }
+            if let Some(r) = state.rt.get_mut(cid) {
+                r.group_turn = Some(group_turn);
             }
         }
         if clear_handoff {
@@ -536,7 +1084,208 @@ impl ChatService {
                 rt.pending_handoff = None;
             }
         }
+        let my_groups: Vec<String> = st
+            .store
+            .groups
+            .values()
+            .filter(|g| g.member_ids().iter().any(|m| m == cid))
+            .map(|g| g.id.clone())
+            .collect();
         self.cond.notify_all();
+        drop(st);
+        for (kind, text, ours) in said {
+            if ours {
+                for gid in &my_groups {
+                    self.group_hears(gid, cid, &kind, &text);
+                }
+            }
+            if kind == "text" {
+                self.tab_talk(cid, &text, ours);
+            }
+        }
+    }
+
+    /// A member said something that answers the group: it shows there as
+    /// "say" (or "error") with the member's name, and its `@name:` lines go
+    /// to those members (Python's Group._on_member and _pass_on). The group
+    /// events go in under the lock; the messages after it, since sending
+    /// takes the lock again.
+    fn group_hears(self: &Arc<Self>, gid: &str, cid: &str, kind: &str, text: &str) {
+        let deliveries = {
+            let mut st = self.inner.lock().unwrap();
+            let Some(g) = st.store.groups.get_mut(gid) else {
+                return;
+            };
+            if !g.member_ids().iter().any(|m| m == cid) {
+                return;
+            }
+            let name = g.alias_of(cid);
+            let shown = if kind == "text" { "say" } else { "error" };
+            g.log.emit(Self::event(shown, json!({ "chat": cid, "name": name, "text": text })));
+            let mut out = Vec::new();
+            if kind == "text" {
+                for o in g.route_mentions(cid, text) {
+                    match o {
+                        RouteOutcome::PausedNotice => {
+                            g.log.emit(Self::event("notice", json!({ "text": paused_notice() })));
+                        }
+                        RouteOutcome::Deliver { target_id, to, body } => {
+                            g.log.emit(Self::event("relay", json!({ "from": name, "to": to })));
+                            out.push((target_id, body));
+                        }
+                    }
+                }
+                let _ = Self::save_meta(&g.log.dir, &g.meta);
+            }
+            self.cond.notify_all();
+            (name, out)
+        };
+        let (sender, out) = deliveries;
+        for (target, body) in out {
+            self.group_deliver(gid, &target, &sender, &body);
+        }
+    }
+
+    /// An event of kind `t` with the fields of `fields`.
+    fn event(t: &str, fields: Value) -> Map<String, Value> {
+        let mut ev = fields.as_object().cloned().unwrap_or_default();
+        ev.insert("t".into(), json!(t));
+        ev
+    }
+
+    /// Hand a member a group's message as "[sender]: text"; one that has not
+    /// heard the group yet gets the BRIEF first (Python's Group._deliver). A
+    /// tab gets it typed in, and its answer comes back from its transcript;
+    /// a chat of its own answers the group (its owner) when it gets to it.
+    /// A member counts as briefed once its brief went in.
+    fn group_deliver(self: &Arc<Self>, gid: &str, cid: &str, sender: &str, text: &str) {
+        let (msg, briefed, mirrored, alias) = {
+            let st = self.inner.lock().unwrap();
+            let Some(g) = st.store.groups.get(gid) else {
+                return;
+            };
+            let alias = g.alias_of(cid);
+            let mirrored = st.store.chats.get(cid).is_some_and(|c| c.mirrored());
+            let briefed = g
+                .meta
+                .get("briefed")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(cid)));
+            let line = format!("[{sender}]: {text}");
+            let msg = if briefed {
+                line
+            } else {
+                let title = g.meta.get("title").and_then(|v| v.as_str()).unwrap_or("Group");
+                let names: Vec<String> = g
+                    .member_ids()
+                    .iter()
+                    .filter(|m| st.store.chats.contains_key(*m))
+                    .map(|m| g.alias_of(m))
+                    .collect();
+                format!("{}\n\n{line}", brief(title, &names, &alias))
+            };
+            (msg, briefed, mirrored, alias)
+        };
+        let msg = if mirrored { cut(&msg, TAB_TEXT - 16) } else { msg };
+        let (code, out) = self.send_chat_from(cid, &json!({ "text": msg }), Some(gid));
+        let mut st = self.inner.lock().unwrap();
+        let Some(g) = st.store.groups.get_mut(gid) else {
+            return;
+        };
+        if code == 200 {
+            if !briefed {
+                if let Some(arr) = g.meta.entry("briefed").or_insert_with(|| json!([])).as_array_mut() {
+                    arr.push(json!(cid));
+                }
+                let _ = Self::save_meta(&g.log.dir, &g.meta);
+            }
+        } else {
+            let why = out.get("error").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+            g.log.emit(Self::event(
+                "error",
+                json!({ "chat": cid, "name": alias, "text": format!("could not reach it: {why}") }),
+            ));
+        }
+        self.cond.notify_all();
+    }
+
+    /// A tab's reply with a line that starts with @name: is typed into that
+    /// tab, marked [from @me] (Python's ChatManager._tab_talk). A name the
+    /// tab's group gave is that member, even when a tab elsewhere has the
+    /// same name; while the tab answers its group (`answers_group`), the
+    /// group passes such a name on, so it is not sent twice. After
+    /// TAB_MAX_HOPS such messages without the user, it pauses.
+    fn tab_talk(self: &Arc<Self>, cid: &str, text: &str, answers_group: bool) {
+        let called = mentions(text);
+        if called.is_empty() {
+            return;
+        }
+        // (group aliases -> member id) of each group this tab is in, and which chats are tabs
+        let (names, mine, tabs) = {
+            let st = self.inner.lock().unwrap();
+            let mine: Vec<HashMap<String, String>> = st
+                .store
+                .groups
+                .values()
+                .filter(|g| g.member_ids().iter().any(|m| m == cid))
+                .map(|g| {
+                    g.member_ids()
+                        .into_iter()
+                        .filter(|m| st.store.chats.contains_key(m))
+                        .map(|m| (g.alias_of(&m), m))
+                        .collect()
+                })
+                .collect();
+            let tabs: HashSet<String> = st.store.chats.values().filter(|c| c.mirrored()).map(|c| c.id.clone()).collect();
+            (Self::tab_names_locked(&st), mine, tabs)
+        };
+        let Some(me) = names.iter().find(|(_, c)| c.as_str() == cid).map(|(n, _)| n.clone()) else {
+            return;
+        };
+        for name in &called {
+            let ours: Vec<&HashMap<String, String>> = mine.iter().filter(|a| a.contains_key(name)).collect();
+            if !ours.is_empty() && answers_group {
+                continue; // answering the group: the group passes it on
+            }
+            let member = ours.iter().find_map(|a| a.get(name).cloned());
+            let Some(target) = member.or_else(|| names.get(name).cloned()) else {
+                continue;
+            };
+            if target == cid {
+                continue;
+            }
+            if !tabs.contains(&target) {
+                self.emit_chat(cid, Self::event("error", json!({ "text": format!(
+                    "could not reach @{name}: it is not a tab, so only its group reaches it") })));
+                continue;
+            }
+            let go = {
+                let mut st = self.inner.lock().unwrap();
+                let (prev, at) = st.tab_hops.get(cid).copied().unwrap_or((0, Instant::now()));
+                let prev = if at.elapsed() > TAB_HOP_DECAY { 0 } else { prev };
+                let hops = prev + 1;
+                if hops > TAB_MAX_HOPS {
+                    false
+                } else {
+                    st.tab_hops.insert(target.clone(), (hops, Instant::now()));
+                    true
+                }
+            };
+            if !go {
+                self.emit_chat(cid, Self::event("notice", json!({ "text": format!(
+                    "Paused: tabs passed {TAB_MAX_HOPS} messages among themselves. Say something to go on.") })));
+                break;
+            }
+            let body = if called.len() > 1 { mention_body(text, name) } else { text.to_string() };
+            let msg = cut(&format!("[from @{me}]: {body}"), TAB_TEXT - 16);
+            let (code, out) = self.send_chat(&target, &json!({ "text": msg }));
+            if code == 200 {
+                self.emit_chat(cid, Self::event("relay", json!({ "from": me, "to": name })));
+            } else {
+                let why = out.get("error").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+                self.emit_chat(cid, Self::event("error", json!({ "text": format!("could not reach @{name}: {why}") })));
+            }
+        }
     }
 
     pub fn handle_chats_api(
@@ -582,9 +1331,25 @@ impl ChatService {
             );
         }
 
+        if parts.first() == Some(&"nearby") {
+            // Nearby (send to a tabit on this LAN) is not ported yet: say it is
+            // off, so the page stops asking and shows nothing
+            return if method == "GET" {
+                (200, json!({ "on": false, "offers": [], "peers": [] }))
+            } else {
+                (400, json!({ "error": "Nearby is not in this version of tabit yet" }))
+            };
+        }
+
         let cid = parts[0];
         let op = parts.get(1).copied().unwrap_or("");
 
+        if method == "GET" && op == "bg" {
+            return self.bg_tasks(cid);
+        }
+        if method == "GET" && op == "commands" {
+            return self.chat_commands(cid);
+        }
         if method == "GET" {
             let st = self.inner.lock().unwrap();
             let Some(chat) = st.store.chats.get(cid) else {
@@ -593,19 +1358,6 @@ impl ChatService {
             return match op {
                 "" => (200, Self::chat_view_locked(chat, st.rt.get(cid))),
                 "library" => (200, chat.library()),
-                "bg" => {
-                    let tasks = st.rt.get(cid).map(|r| r.tab_bg.clone()).unwrap_or_default();
-                    (200, json!({ "tasks": tasks }))
-                }
-                "commands" => {
-                    let cli = chat
-                        .meta
-                        .get("tab")
-                        .and_then(|t| t.get("cli"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("claude");
-                    (200, builtins_for_cli(chat.mirrored(), cli))
-                }
                 _ => (404, json!({ "error": "not found" })),
             };
         }
@@ -614,27 +1366,19 @@ impl ChatService {
             return (405, json!({ "error": "POST" }));
         }
 
-        if parts.len() >= 4 && op == "tabs" && parts[3] == "send" {
-            if !self.bridge.send_enabled() {
-                return (
-                    403,
-                    json!({ "error": "typing from the phone is off (Settings > Remote)" }),
-                );
-            }
-            let tab_id = parts[2];
-            let txt = text_field(body, "text");
-            if txt.trim().is_empty() || txt.chars().count() > 8000 {
-                return (400, json!({ "error": "text must be 1..8000 characters" }));
-            }
-            return self.bridge.tab_ops("send", Some(tab_id), &json!({ "text": txt }));
+        if parts.len() == 4 && op == "tabs" && parts[3] == "send" {
+            return self.tab_send(cid, parts[2], body);
         }
 
         match op {
-            "send" => self.send_chat(cid, body),
+            "send" => match self.send_to_tabs(cid, body) {
+                Some(out) => out,
+                None => self.send_chat(cid, body),
+            },
             "stop" => self.stop_chat(cid),
             "switch" => self.switch_ai(cid, &text_field(body, "cli")),
             "wake" => self.wake_chat(cid),
-            "bg-stop" => (200, json!({ "ok": true })),
+            "bg-stop" => self.stop_bg_task(cid, text_field(body, "task_id").trim()),
             "unqueue" => self.unqueue_chat(cid, &text_field(body, "key")),
             "answer" => self.answer_chat(cid, body),
             "reload" => self.reload_chat(cid),
@@ -642,6 +1386,196 @@ impl ChatService {
             "delete" => self.delete_chat(cid),
             _ => (404, json!({ "error": "not found" })),
         }
+    }
+
+    /// What typing / in the chat lists (Python's Chat.commands): the AI's
+    /// built-in commands and the skills its tab was given, read from the
+    /// tab's transcript. A skill runs as /name (Claude) or $name (Codex).
+    fn chat_commands(&self, cid: &str) -> (u16, Value) {
+        let (mirrored, cli, mut path, tid) = {
+            let st = self.inner.lock().unwrap();
+            let Some(chat) = st.store.chats.get(cid) else {
+                return (404, json!({ "error": "no such chat" }));
+            };
+            let tab = chat.meta.get("tab");
+            let text = |v: Option<&Value>| v.and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cli = text(tab.and_then(|t| t.get("cli")));
+            (
+                chat.mirrored(),
+                if cli.is_empty() { "claude".to_string() } else { cli },
+                text(chat.meta.get("mirror").and_then(|m| m.get("path"))),
+                text(tab.and_then(|t| t.get("id"))),
+            )
+        };
+        let mut out = builtins_for_cli(mirrored, &cli);
+        if !mirrored || !matches!(cli.as_str(), "claude" | "codex") {
+            return (200, out); // Grok: its own commands are not read yet
+        }
+        if path.is_empty() && !tid.is_empty() {
+            // a new tab: its file may not be there yet
+            let (_, info) = self.bridge.tab_ops("hook", Some(&tid), &json!({}));
+            path = info.get("transcript").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+        let stamp = (!path.is_empty())
+            .then(|| (path.clone(), fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(-1)));
+        let cached = {
+            let st = self.inner.lock().unwrap();
+            st.rt.get(cid).filter(|r| stamp.is_some() && r.skills_at == stamp).map(|r| r.skills.clone())
+        };
+        let skills = match cached {
+            Some(s) => s,
+            None => {
+                let mut found = if stamp.is_some() { transcript_skills(Path::new(&path), &cli) } else { Vec::new() };
+                if stamp.is_some() && found.is_empty() && cli == "claude" {
+                    // Claude lists its skills with the first prompt: until
+                    // then, the last conversation in the same project folder has them
+                    for other in newest_siblings(Path::new(&path), 8) {
+                        found = transcript_skills(&other, &cli);
+                        if !found.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                if let Some(r) = self.inner.lock().unwrap().rt.get_mut(cid) {
+                    r.skills_at = stamp;
+                    r.skills = found.clone();
+                }
+                found
+            }
+        };
+        out["skills"] = json!(skills);
+        (200, out)
+    }
+
+    /// POST /api/chats/<id>/tabs/<tab>/send {"text"} (Python's tab_send):
+    /// type into an AI tab, but only after the user says yes on this chat's
+    /// page. `tabit-tabs send` waits on this; a no or no answer in ASK_WAIT
+    /// gives 403 {"error": "The user said no."}, a yes the send op's answer.
+    fn tab_send(&self, cid: &str, tab_id: &str, body: &Value) -> (u16, Value) {
+        if !self.exists(false, cid) {
+            return (404, json!({ "error": "no such chat" }));
+        }
+        // typing would be refused after the yes anyway: do not ask for nothing
+        if !self.bridge.send_enabled() {
+            return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+        }
+        let text = match body.get("text").and_then(|v| v.as_str()) {
+            Some(t) if !t.trim().is_empty() && t.chars().count() <= 8000 => t.to_string(),
+            _ => return (400, json!({ "error": "text must be 1..8000 characters" })),
+        };
+        let (title, status) = match self.ai_tab_info(tab_id) {
+            Ok(info) => info,
+            Err(e) => return (409, json!({ "error": e })),
+        };
+        let shown = if title.is_empty() { tab_id.to_string() } else { title };
+        if !self.ask_local(
+            cid,
+            "Send to tab",
+            &format!("Type into the tab \u{201c}{shown}\u{201d}"),
+            &format!("Tab: {shown} ({status})\n\n{text}"),
+        ) {
+            return (403, json!({ "error": "The user said no." }));
+        }
+        // as Python's tab hook with text: the tab is looked at again, it may
+        // have started work or asked something while the card was up
+        let (code, info) = self.bridge.tab_ops("hook", Some(tab_id), &json!({}));
+        if code != 200 {
+            let e = info.get("error").and_then(|v| v.as_str()).unwrap_or("that is not an AI tab");
+            return (409, json!({ "error": e }));
+        }
+        if info.get("waking").and_then(|v| v.as_bool()) == Some(true) {
+            return (409, json!({ "error": "that tab is waking up: wait a moment" }));
+        }
+        match info.get("status").and_then(|v| v.as_str()).unwrap_or("") {
+            "blocked" | "asking" => return (409, json!({ "error": "that tab is asking something: answer it in the tab" })),
+            "working" => return (409, json!({ "error": "that tab is busy: wait for it" })),
+            _ => {}
+        }
+        self.bridge.tab_ops("send", Some(tab_id), &json!({ "text": text }))
+    }
+
+    /// (title, status) of an AI tab, or why it is not one (Python's tab hook
+    /// info: a shell tab is "not an AI tab", so nothing types into it).
+    fn ai_tab_info(&self, tab_id: &str) -> Result<(String, String), String> {
+        let (code, list) = self.bridge.tab_ops("list_ai", None, &json!({}));
+        if code != 200 {
+            return Err(list.get("error").and_then(|v| v.as_str()).unwrap_or("tabit busy").to_string());
+        }
+        let is_ai = list
+            .get("tabs")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.iter().any(|t| t.get("id").and_then(|v| v.as_str()) == Some(tab_id)));
+        if !is_ai {
+            return Err("that is not an AI tab".to_string());
+        }
+        let (code, info) = self.bridge.tab_ops("hook", Some(tab_id), &json!({}));
+        if code != 200 || info.get("error").is_some() {
+            return Err(info.get("error").and_then(|v| v.as_str()).unwrap_or("that is not an AI tab").to_string());
+        }
+        let text = |k: &str| info.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let status = text("status");
+        Ok((text("title"), if status.is_empty() { "unknown".to_string() } else { status }))
+    }
+
+    /// Ask the user for a tool of ours and wait (Python's Chat.ask_local):
+    /// a card on the chat's page; true only on a yes. No answer in ASK_WAIT,
+    /// the chat gone, or its Claude stopped: no.
+    fn ask_local(&self, cid: &str, tool: &str, summary: &str, detail: &str) -> bool {
+        let rid = new_hex_id("local-", 12);
+        let mut ev = Map::new();
+        ev.insert("t".into(), json!("ask"));
+        ev.insert("rid".into(), json!(rid));
+        ev.insert("tool".into(), json!(tool));
+        ev.insert("id".into(), json!(""));
+        ev.insert("summary".into(), json!(summary));
+        ev.insert("detail".into(), json!(cut(detail, KEEP_TEXT)));
+        ev.insert("can_remember".into(), json!(false));
+        let mut st = self.inner.lock().unwrap();
+        let Some(rt) = st.rt.get_mut(cid) else {
+            return false;
+        };
+        rt.pending.insert(
+            rid.clone(),
+            PendingAsk { ev: Value::Object(ev.clone()), local: true, ..PendingAsk::default() },
+        );
+        rt.live_ver += 1;
+        if let Some(chat) = st.store.chats.get_mut(cid) {
+            chat.log.emit(ev);
+        }
+        self.cond.notify_all();
+        let end = Instant::now() + Duration::from_millis(self.ask_wait_ms.load(Ordering::Relaxed));
+        loop {
+            let Some(rt) = st.rt.get_mut(cid) else {
+                return false; // the chat was deleted
+            };
+            if let Some(allow) = rt.local_answers.remove(&rid) {
+                return allow;
+            }
+            if !rt.pending.contains_key(&rid) {
+                return false; // taken away: its Claude stopped
+            }
+            let now = Instant::now();
+            if now >= end {
+                rt.pending.remove(&rid);
+                rt.live_ver += 1;
+                let mut gone = Map::new();
+                gone.insert("t".into(), json!("answered"));
+                gone.insert("rid".into(), json!(rid));
+                gone.insert("allow".into(), json!(false));
+                gone.insert("why".into(), json!("no answer"));
+                if let Some(chat) = st.store.chats.get_mut(cid) {
+                    chat.log.emit(gone);
+                }
+                self.cond.notify_all();
+                return false;
+            }
+            st = self.cond.wait_timeout(st, (end - now).min(Duration::from_secs(1))).unwrap().0;
+        }
+    }
+
+    /// How long a question from a tool of ours waits for the user (tests).
+    pub fn set_ask_wait(&self, d: Duration) {
+        self.ask_wait_ms.store(d.as_millis() as u64, Ordering::Relaxed);
     }
 
     pub fn chat_history(&self, is_group: bool, id: &str, before: u64) -> (u16, Value) {
@@ -691,7 +1625,7 @@ impl ChatService {
                 let mut st = self.inner.lock().unwrap();
                 if !first {
                     let cur = if is_group {
-                        st.store.groups.get(id).map(|g| (g.log.seq, 0u64))
+                        st.store.groups.get(id).map(|g| (g.log.seq, Self::group_ver_locked(&st, g)))
                     } else {
                         st.store.chats.get(id).map(|c| {
                             let lv = st.rt.get(id).map(|r| r.live_ver).unwrap_or(0);
@@ -714,7 +1648,8 @@ impl ChatService {
                     let Some(g) = st.store.groups.get(id) else {
                         return;
                     };
-                    let changed = g.log.seq > sent || seen_ver.is_none();
+                    let gv = Self::group_ver_locked(&st, g);
+                    let changed = g.log.seq > sent || Some(gv) != seen_ver;
                     if first || changed {
                         let evs = g.log.since(sent, if first { tail } else { None });
                         let older = first
@@ -725,7 +1660,7 @@ impl ChatService {
                                 .is_some_and(|s| !g.log.before(s, 1).is_empty());
                         let mut view = Self::group_view_locked(&st, g);
                         sent = g.log.seq;
-                        seen_ver = Some(0);
+                        seen_ver = Some(gv);
                         view["events"] = Value::Array(evs);
                         view["older"] = Value::Bool(older);
                         Some((sent, "chat", view))
@@ -921,8 +1856,19 @@ impl ChatService {
             if code != 200 {
                 return (code, made);
             }
-            let cid = made["chat"]["id"].as_str().unwrap_or("");
-            return self.handle_planner_api("POST", &["settings"], &json!({ "chat": cid }));
+            let cid = made["chat"]["id"].as_str().unwrap_or("").to_string();
+            // the note first: it waits for the new tab's Claude, and settings
+            // then finds the manager told
+            let mut note = json!({});
+            self.planner_intro(&cid, &mut note, true);
+            let (code, mut out) = self.handle_planner_api("POST", &["settings"], &json!({ "chat": cid }));
+            if code == 200 {
+                out["sent"] = note["sent"].clone();
+                if let Some(e) = note.get("error") {
+                    out["error"] = e.clone();
+                }
+            }
+            return (code, out);
         }
         if op == "settings" {
             let _guard = self.planner_io_lock.lock().unwrap();
@@ -976,7 +1922,11 @@ impl ChatService {
                 return (500, json!({ "error": "could not save the settings" }));
             }
             drop(_guard);
-            let out = look();
+            let mut out = look();
+            // a new manager gets the note, until it went (Python's planner_api)
+            if !cid.is_empty() && introduced != cid {
+                self.planner_intro(&cid, &mut out, false);
+            }
             return (200, out);
         }
 
@@ -1043,6 +1993,44 @@ impl ChatService {
             self.planner_tell_comment(&mut out, &who_name, body, &old, &new);
         }
         (200, out)
+    }
+
+    /// Tell a new Planner manager its job (Python's planner_intro). A tab
+    /// made just now gets it once its Claude is up (as a held handoff);
+    /// another chat gets it at once. `out` says whether it went.
+    fn planner_intro(self: &Arc<Self>, cid: &str, out: &mut Value, fresh: bool) {
+        let path = self.bridge.planner_file();
+        let text = format!(
+            "You now keep my planner: my own to-dos and dates, in the file {} . \
+Read it now; its first lines say the format, and the Planner page in \
+Tabit Chat shows it. When I tell you about a to-do or a date, add or \
+change its line there. When I ask what is coming up, read the file \
+and tell me. Your job is to keep it and report from it: do not do \
+the to-dos yourself, and do not send them to other tabs. Reply OK \
+when you have read it.",
+            path.display()
+        );
+        let held = fresh && {
+            let mut st = self.inner.lock().unwrap();
+            let mirrored = st.store.chats.get(cid).is_some_and(|c| c.mirrored());
+            match st.rt.get_mut(cid) {
+                Some(r) if mirrored => {
+                    r.handoff_when_up = Some((text.clone(), Instant::now()));
+                    true
+                }
+                _ => false,
+            }
+        };
+        let (code, res) = if held { (200, json!({ "ok": true, "held": true })) } else { self.send_chat(cid, &json!({ "text": text })) };
+        out["sent"] = json!(code == 200);
+        if code == 200 {
+            let _guard = self.planner_io_lock.lock().unwrap();
+            let mut conf = self.plan_conf();
+            conf.insert("intro".into(), json!(cid));
+            let _ = Self::save_json_file(&self.bridge.planner_conf(), &Value::Object(conf));
+        } else {
+            out["error"] = res.get("error").cloned().unwrap_or_else(|| json!(code.to_string()));
+        }
     }
 
     fn planner_tell_comment(
@@ -1152,10 +2140,7 @@ impl ChatService {
             return Some(json!({ "id": cid, "title": "", "gone": true }));
         };
         let rt = st.rt.get(cid);
-        let sum = chat.summary(
-            rt.map(|r| r.state.as_str()).unwrap_or("idle"),
-            rt.map(|r| r.pending.len()).unwrap_or(0),
-        );
+        let sum = chat.summary(Self::shown_state(rt), rt.map(|r| r.pending.len()).unwrap_or(0));
         Some(json!({
             "id": cid,
             "title": sum["title"],
@@ -1181,17 +2166,48 @@ impl ChatService {
     }
 
     fn listing_payload(&self) -> Value {
+        // the GUI call first: holding the one chat lock across it would stall
+        // every stream and the mirror for as long as the GUI takes
+        let tabgroups = match self.bridge.tab_ops("groups", None, &json!({})) {
+            (200, out) => out,
+            _ => json!({}),
+        };
+        let (claude_logins, codex_logins) = self.usage.logins();
+        let account = self.usage.default_account(&claude_logins);
         let st = self.inner.lock().unwrap();
+        // each chat's login, for the usage rows (Python usage()'s walk)
+        let uses: Vec<InUse> = st
+            .store
+            .chats
+            .values()
+            .map(|c| {
+                let tab = c.meta.get("tab").filter(|_| c.mirrored());
+                let field = |k: &str| tab.and_then(|t| t.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                match tab {
+                    Some(t) => {
+                        let cli = Some(field("cli")).filter(|s| !s.is_empty()).unwrap_or_else(|| "claude".into());
+                        let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let key = if cli == "claude" { st.tab_keys.get(tid).cloned().unwrap_or_default() } else { String::new() };
+                        InUse { cli, account: field("account"), key, model: field("model") }
+                    }
+                    // a headless chat: the login its summary names, so the
+                    // page's count by login matches (its claude runs the
+                    // default login here; Python's falls back to `account`)
+                    None => InUse {
+                        cli: "claude".into(),
+                        account: c.meta.get("account").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        ..InUse::default()
+                    },
+                }
+            })
+            .collect();
         let mut rows: Vec<Value> = st
             .store
             .chats
             .values()
             .map(|c| {
                 let rt = st.rt.get(&c.id);
-                c.summary(
-                    rt.map(|r| r.state.as_str()).unwrap_or("idle"),
-                    rt.map(|r| r.pending.len()).unwrap_or(0),
-                )
+                c.summary(Self::shown_state(rt), rt.map(|r| r.pending.len()).unwrap_or(0))
             })
             .collect();
         let at_names: HashMap<String, String> = Self::tab_names_locked(&st)
@@ -1214,10 +2230,6 @@ impl ChatService {
                 ub.partial_cmp(&ua).unwrap_or(std::cmp::Ordering::Equal)
             })
         });
-        let tabgroups = match self.bridge.tab_ops("groups", None, &json!({})) {
-            (200, out) => out,
-            _ => json!({}),
-        };
         let conf = self.plan_conf();
         let planner_mgr = conf
             .get("manager")
@@ -1229,39 +2241,82 @@ impl ChatService {
                 clis.push(c);
             }
         }
-        json!({
+        let groups = Self::group_listing_locked(&st);
+        // file reads, bridge asks and the ask threads: not under the chat lock
+        drop(st);
+        let hook_dir = self.hook_dir.lock().unwrap().clone();
+        let mut out = json!({
             "chats": rows,
-            "groups": Self::group_listing_locked(&st),
+            "groups": groups,
             "tabgroups": tabgroups,
-            "accounts": [],
-            "account": "",
+            "accounts": self.usage.account_choices("claude", &claude_logins),
+            "account": account,
             "modes": MODES,
             "models": MODELS,
             "efforts": EFFORTS,
             "clis": clis,
-            "usage": [],
+            "usage": self.usage.usage(&uses, hook_dir.as_deref()),
             "nearby": false,
             "planner": planner_mgr,
-        })
-    }
-
-    fn tab_names_locked(st: &ChatState) -> HashMap<String, String> {
-        let mut out = HashMap::new();
-        for chat in st.store.chats.values() {
-            if chat.mirrored() {
-                if let Some(title) = chat.meta.get("title").and_then(|v| v.as_str()) {
-                    let s = slug(title);
-                    if !s.is_empty() {
-                        out.entry(s).or_insert_with(|| chat.id.clone());
-                    }
-                }
-            }
+        });
+        if clis.contains(&"codex") {
+            out["codex_accounts"] = json!(self.usage.account_choices("codex", &codex_logins));
+            out["codex_models"] = json!(self.usage.codex_models());
+        }
+        if clis.contains(&"agy") {
+            out["agy_models"] = json!(self.usage.agy_models());
         }
         out
     }
 
+    /// {name: chat id} for every chat that mirrors a tab: @name is how tabs
+    /// call each other. As Python's tab_names: oldest first, the group in
+    /// front when titles repeat, then -2, -3.
+    fn tab_names_locked(st: &ChatState) -> HashMap<String, String> {
+        let mut mirrors: Vec<&ChatRecord> = st.store.chats.values().filter(|c| c.mirrored()).collect();
+        let created = |c: &ChatRecord| c.meta.get("created").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        mirrors.sort_by(|a, b| {
+            created(a)
+                .partial_cmp(&created(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let title = |c: &ChatRecord| c.meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let bases: Vec<String> = mirrors.iter().map(|c| slug(&title(c))).collect();
+        let mut out: HashMap<String, String> = HashMap::new();
+        for (c, base) in mirrors.iter().zip(&bases) {
+            let group = c
+                .meta
+                .get("tab")
+                .and_then(|t| t.get("group"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let base = if bases.iter().filter(|b| *b == base).count() > 1 && !group.is_empty() {
+                slug(&format!("{group} {}", title(c)))
+            } else {
+                base.clone()
+            };
+            let (mut name, mut n) = (base.clone(), 2);
+            while out.contains_key(&name) {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            out.insert(name, c.id.clone());
+        }
+        out
+    }
+
+    /// The state a page shows: a chat with a question open waits for you.
+    fn shown_state(rt: Option<&ChatRuntime>) -> &str {
+        match rt {
+            Some(r) if !r.pending.is_empty() => "waiting",
+            Some(r) => r.state.as_str(),
+            None => "idle",
+        }
+    }
+
     fn chat_view_locked(chat: &ChatRecord, rt: Option<&ChatRuntime>) -> Value {
-        let state = rt.map(|r| r.state.as_str()).unwrap_or("idle");
+        let state = Self::shown_state(rt);
         let live = rt.map(|r| r.live.as_str()).unwrap_or("");
         let suggest = rt.map(|r| r.suggest.clone()).unwrap_or_default();
         let bg = rt.map(|r| r.tab_bg.clone()).unwrap_or_default();
@@ -1272,7 +2327,15 @@ impl ChatService {
             .map(|r| {
                 r.queued
                     .iter()
-                    .map(|(k, t)| json!({ "key": k, "text": t }))
+                    .chain(r.held.iter())
+                    .map(|(k, t)| {
+                        let shown = typed_event(t)
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| t.clone());
+                        json!({ "key": k, "text": shown })
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1310,18 +2373,34 @@ impl ChatService {
         for mid in g.member_ids() {
             if let Some(chat) = st.store.chats.get(&mid) {
                 let rt = st.rt.get(&mid);
-                let cst = rt.map(|r| r.state.as_str()).unwrap_or("idle");
-                if cst == "working" {
+                let cst = Self::shown_state(rt);
+                // as Python's Group.state: waiting beats working beats idle
+                if cst == "waiting" {
+                    state = "waiting";
+                } else if cst == "working" && state != "waiting" {
                     state = "working";
                 }
                 asks += rt.map(|r| r.pending.len()).unwrap_or(0);
+                // the fields Python's Group.summary gives: the page reads "alias"
+                let alias = g.alias_of(&chat.id);
+                let cli = chat
+                    .meta
+                    .get("tab")
+                    .and_then(|t| t.get("cli"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("claude")
+                    .to_string();
                 members.push(json!({
                     "id": chat.id,
-                    "name": g.alias_of(&chat.id),
+                    "alias": alias,
+                    "name": alias,
                     "title": chat.meta.get("title").cloned().unwrap_or_else(|| json!("")),
                     "state": cst,
+                    "default": chat.meta.get("default").and_then(|v| v.as_bool()).unwrap_or(false),
                     "emoji": chat.meta.get("emoji").cloned().unwrap_or_else(|| json!("")),
                     "hue": chat.meta.get("hue").cloned().unwrap_or(Value::Null),
+                    "cli": cli,
                 }));
             }
         }
@@ -1335,6 +2414,19 @@ impl ChatService {
             "state": state,
             "paused": g.paused,
         })
+    }
+
+    /// Changes when anything a group page shows of its members changes:
+    /// their state, live text, cards (Python's Group.live_ver sums them).
+    fn group_ver_locked(st: &ChatState, g: &GroupRecord) -> u64 {
+        g.member_ids()
+            .iter()
+            .map(|m| {
+                let lv = st.rt.get(m).map_or(0, |r| r.live_ver);
+                let seq = st.store.chats.get(m).map_or(0, |c| c.log.seq);
+                lv.wrapping_add(seq)
+            })
+            .fold(0u64, u64::wrapping_add)
     }
 
     fn group_listing_locked(st: &ChatState) -> Vec<Value> {
@@ -1358,10 +2450,14 @@ impl ChatService {
         let mut state = "idle";
         for mid in g.member_ids() {
             if let Some(rt) = st.rt.get(&mid) {
-                if rt.state == "working" {
-                    state = "working";
+                // waiting beats working beats idle, as in the listing
+                match Self::shown_state(Some(rt)) {
+                    "waiting" => state = "waiting",
+                    "working" if state != "waiting" => state = "working",
+                    _ => {}
                 }
-                if !rt.live.is_empty() {
+                // only what answers this group (Python: c.live and self._ours(c))
+                if !rt.live.is_empty() && rt.owners.front().is_some_and(|o| o.as_deref() == Some(g.id.as_str())) {
                     live.insert(mid.clone(), json!(rt.live));
                 }
                 let alias = g.alias_of(&mid);
@@ -1450,6 +2546,20 @@ impl ChatService {
             let Some(tid) = tab.get("id").and_then(|v| v.as_str()) else {
                 return (400, json!({ "error": "the tab is an id and a title" }));
             };
+            {
+                let st = self.inner.lock().unwrap();
+                if let Some((eid, existing)) = st.store.chats.iter().find(|(_, c)| {
+                    c.meta
+                        .get("tab")
+                        .and_then(|t| t.get("id"))
+                        .and_then(|v| v.as_str())
+                        == Some(tid)
+                }) {
+                    let asks = st.rt.get(eid).map(|r| r.pending.len()).unwrap_or(0);
+                    let cst = Self::shown_state(st.rt.get(eid));
+                    return (200, json!({ "chat": existing.summary(cst, asks) }));
+                }
+            }
             let (code, info) = self.bridge.tab_ops("hook", Some(tid), &json!({}));
             if code != 200 {
                 return (code, info);
@@ -1486,6 +2596,25 @@ impl ChatService {
             log,
         };
         let mut st = self.inner.lock().unwrap();
+        if let Some(tid) = record
+            .meta
+            .get("tab")
+            .and_then(|t| t.get("id"))
+            .and_then(|v| v.as_str())
+        {
+            if let Some((eid, existing)) = st.store.chats.iter().find(|(_, c)| {
+                c.meta
+                    .get("tab")
+                    .and_then(|t| t.get("id"))
+                    .and_then(|v| v.as_str())
+                    == Some(tid)
+            }) {
+                let _ = fs::remove_dir_all(&dir);
+                let asks = st.rt.get(eid).map(|r| r.pending.len()).unwrap_or(0);
+                let cst = Self::shown_state(st.rt.get(eid));
+                return (200, json!({ "chat": existing.summary(cst, asks) }));
+            }
+        }
         let summary = record.summary("idle", 0);
         st.store.chats.insert(cid.clone(), record);
         st.rt.insert(cid, ChatRuntime::new());
@@ -1514,12 +2643,64 @@ impl ChatService {
             .chars()
             .take(80)
             .collect();
+        let group = match body.get("group") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(g)) => g.as_str(),
+            Some(_) => return (400, json!({ "error": "unknown group colour" })),
+        };
         let mut want = json!({
             "kind": "ai",
             "cli": cli,
             "cwd": cwd.to_string_lossy(),
-            "group": body.get("group").and_then(|v| v.as_str()).unwrap_or(""),
+            "group": group,
         });
+        // as Python's new_tab_chat: a new group's name, a past conversation
+        // to go on with, and the login, model and effort picked in the form
+        match body.get("group_name") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(n)) if n.trim().chars().count() <= 40 => {
+                if !n.trim().is_empty() {
+                    want["group_name"] = json!(n.trim());
+                }
+            }
+            Some(_) => return (400, json!({ "error": "group name up to 40 characters" })),
+        }
+        match body.get("resume") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(r)) if r.len() == 36 && r.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') => {
+                want["resume"] = json!(r);
+            }
+            Some(_) => return (400, json!({ "error": "resume is a conversation id" })),
+        }
+        match body.get("account") {
+            None => {}
+            Some(Value::String(a)) => want["account"] = json!(a),
+            Some(_) => return (400, json!({ "error": format!("no such {} account", ai_label(cli)) })),
+        }
+        let pick = |k: &str| body.get(k).filter(|v| !v.is_null() && *v != "");
+        let (model, effort) = (pick("model"), pick("effort"));
+        if model.is_some_and(|v| !v.is_string()) || effort.is_some_and(|v| !v.is_string()) {
+            return (400, json!({ "error": "model and effort are names" }));
+        }
+        let (model, effort) = (model.and_then(|v| v.as_str()), effort.and_then(|v| v.as_str()));
+        if model.is_some() || effort.is_some() {
+            match cli {
+                "claude" if model.is_some_and(|m| !MODELS.contains(&m)) => {
+                    return (400, json!({ "error": "no such model" }))
+                }
+                "claude" if effort.is_some_and(|e| !EFFORTS.contains(&e)) => {
+                    return (400, json!({ "error": "no such effort" }))
+                }
+                "grok" => return (400, json!({ "error": "a Grok tab's model is set in the tab" })),
+                _ => {}
+            }
+            if let Some(m) = model {
+                want["model"] = json!(m);
+            }
+            if let Some(e) = effort {
+                want["effort"] = json!(e);
+            }
+        }
         if !title.is_empty() {
             want["name"] = json!(title);
         }
@@ -1529,7 +2710,7 @@ impl ChatService {
         }
         let tid = out.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let mut create_body = json!({
-            "title": if title.is_empty() { "Tab" } else { &title },
+            "title": title,
             "tab": { "id": tid, "title": title },
         });
         if let Some(emoji) = body.get("emoji") {
@@ -1541,16 +2722,91 @@ impl ChatService {
         self.create_chat(&create_body)
     }
 
+    /// The user's message that starts with @name (one or more, with commas or
+    /// not) goes to those tabs only, as in a group (Python's send_to_tabs).
+    /// None when it names no tab: then this chat takes it.
+    fn send_to_tabs(self: &Arc<Self>, cid: &str, body: &Value) -> Option<(u16, Value)> {
+        let text = text_field(body, "text").trim().to_string();
+        if text.is_empty() || text.chars().count() > MAX_SEND {
+            return None;
+        }
+        let (names, mirrored, reply) = {
+            let st = self.inner.lock().unwrap();
+            let chat = st.store.chats.get(cid)?;
+            let reply = body.get("reply").and_then(|v| v.as_u64()).and_then(|seq| chat.log.quote(seq));
+            (Self::tab_names_locked(&st), chat.mirrored(), reply)
+        };
+        let (called, rest) = leading_tab_names(&text, &names);
+        if called.is_empty() {
+            return None;
+        }
+        let body_text = if rest.is_empty() { text.clone() } else { rest.clone() };
+        let msg = quoted(reply.as_ref(), &body_text);
+        let me_too = called.iter().any(|(_, t)| t == cid); // "@me @ben": me too
+        let (mut sent, mut failed) = (Vec::new(), Vec::new());
+        for (name, target) in &called {
+            if target == cid {
+                continue;
+            }
+            let (code, out) = self.send_chat(target, &json!({ "text": msg }));
+            if code == 200 {
+                sent.push(name.clone());
+            } else {
+                let why = out.get("error").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+                failed.push(format!("@{name}: {why}"));
+            }
+        }
+        if !sent.is_empty() && !(me_too && mirrored) {
+            // a mirrored chat's own tab shows the line from its transcript
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("user"));
+            ev.insert("text".into(), json!(text));
+            ev.insert("to".into(), json!(sent));
+            if let Some(r) = reply {
+                ev.insert("reply".into(), r);
+            }
+            self.emit_chat(cid, ev);
+        }
+        if me_too {
+            let mine = if mirrored {
+                json!({ "text": msg })
+            } else {
+                json!({ "text": body_text, "reply": body.get("reply").cloned().unwrap_or(Value::Null) })
+            };
+            let (code, out) = self.send_chat(cid, &mine);
+            if code != 200 {
+                return Some((code, out));
+            }
+        }
+        if !failed.is_empty() && sent.is_empty() && !me_too {
+            return Some((409, json!({ "error": format!("could not reach {}", failed.join("; ")) })));
+        }
+        if !failed.is_empty() {
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("error"));
+            ev.insert("text".into(), json!(format!("could not reach {}", failed.join("; "))));
+            self.emit_chat(cid, ev);
+        }
+        Some((200, json!({ "ok": true })))
+    }
+
     pub fn send_chat(self: &Arc<Self>, cid: &str, body: &Value) -> (u16, Value) {
+        self.send_chat_from(cid, body, None)
+    }
+
+    /// `owner`: the group that sends it, whose answer the reply is (Python's
+    /// Chat.send owner); None for the user in this chat. A group's message
+    /// may be longer than one typed: it carries the brief.
+    fn send_chat_from(self: &Arc<Self>, cid: &str, body: &Value, owner: Option<&str>) -> (u16, Value) {
         let text = text_field(body, "text").trim().to_string();
         if text.is_empty() {
             return (400, json!({ "error": "write something first" }));
         }
-        if text.chars().count() > MAX_SEND {
+        if owner.is_none() && text.chars().count() > MAX_SEND {
             return (400, json!({ "error": "that message is too long" }));
         }
 
-        let (mirrored, tab_id, reply_obj, pending_handoff, has_procs, is_blocked) = {
+        let (mirrored, tab_id, reply_obj, pending_handoff, is_blocked) = {
             let mut st = self.inner.lock().unwrap();
             let Some(chat) = st.store.chats.get_mut(cid) else {
                 return (404, json!({ "error": "no such chat" }));
@@ -1571,46 +2827,94 @@ impl ChatService {
                 .rt
                 .get(cid)
                 .and_then(|r| r.pending_handoff.clone());
-            let has_proc = st
-                .rt
-                .get(cid)
-                .is_some_and(|r| r.proc_stdin.is_some());
-            let is_blocked = st
-                .rt
-                .get(cid)
-                .is_some_and(|r| r.state == "blocked");
-            (mirrored, tab_id, reply, ho, has_proc, is_blocked)
+            // Some(true): a card is up; Some(false): the tab asks, but no card
+            let is_blocked = st.rt.get(cid).and_then(|r| {
+                if r.pending.values().any(PendingAsk::from_tab) {
+                    Some(true)
+                } else if r.state == "waiting" {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            (mirrored, tab_id, reply, ho, is_blocked)
         };
 
         let wire_text = quoted(reply_obj.as_ref(), &text);
 
         if mirrored {
-            let live_blocked = is_blocked || {
-                let (hc, hinfo) = self.bridge.tab_ops("hook", Some(&tab_id), &json!({}));
-                hc == 200
-                    && matches!(
-                        hinfo.get("status").and_then(|v| v.as_str()),
-                        Some("blocked" | "asking")
-                    )
-            };
-            if live_blocked {
-                return (
-                    409,
-                    json!({ "error": "Tab is waiting on a question or permission prompt; answer it in the terminal or screen first." }),
-                );
-            }
-            // Check wake state; preserve handoff until send passes (prevents losing handoff on wake failure)
-            let (payload, used_ho) = if let Some(ref ho) = pending_handoff {
-                let total_chars =
-                    ho.chars().count() + HANDOFF_SEP.chars().count() + wire_text.chars().count();
-                if total_chars <= MAX_SEND && !wire_text.starts_with("[from @") {
-                    (format!("{ho}{HANDOFF_SEP}{wire_text}"), true)
-                } else {
-                    (wire_text.clone(), false)
+            let (hc, hinfo) = self.bridge.tab_ops("hook", Some(&tab_id), &json!({}));
+            let hstatus = hinfo.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let hcli = hinfo.get("cli").and_then(|v| v.as_str()).unwrap_or("claude").to_string();
+            // a typed line would land in the tab's menu, and its Enter pick there
+            let blocked = is_blocked.or_else(|| {
+                (hc == 200 && matches!(hstatus.as_str(), "blocked" | "asking")).then_some(false)
+            });
+            match blocked {
+                Some(true) => {
+                    return (409, json!({ "error": "That tab asks a question: tap an answer on the card above." }))
                 }
-            } else {
-                (wire_text.clone(), false)
+                Some(false) => {
+                    return (409, json!({ "error": "That tab asks something the chat cannot show: answer it in the tab." }))
+                }
+                None => {}
+            }
+            let asleep = hinfo.get("asleep").and_then(|v| v.as_bool()) == Some(true);
+            let is_planner = self.plan_conf().get("manager").and_then(|v| v.as_str()) == Some(cid);
+            if hc == 200 && (asleep || (hstatus == "exited" && is_planner)) {
+                let (wc, wout) = self.bridge.tab_ops("wake", Some(&tab_id), &json!({}));
+                if wc != 200 {
+                    return (wc, wout);
+                }
+                if let Some(r) = self.inner.lock().unwrap().rt.get_mut(cid) {
+                    r.waking = Some(Instant::now());
+                }
+            } else if hc == 200 && hinfo.get("waking").and_then(|v| v.as_bool()) == Some(true) {
+                if let Some(r) = self.inner.lock().unwrap().rt.get_mut(cid) {
+                    if r.waking.is_none() {
+                        r.waking = Some(Instant::now());
+                    }
+                }
+            }
+            // Check wake state; preserve handoff until send/hold succeeds
+            // as Python's mirror_send: the handoff's middle is cut to make room
+            let (payload, used_ho) = match pending_handoff {
+                Some(ref ho) if !wire_text.starts_with("[from @") => {
+                    let room = MAX_SEND
+                        .saturating_sub(HANDOFF_SEP.chars().count())
+                        .saturating_sub(wire_text.chars().count());
+                    if room > 200 {
+                        let part = if ho.chars().count() > room { middle_cut(ho, room) } else { ho.clone() };
+                        (format!("{part}{HANDOFF_SEP}{wire_text}"), true)
+                    } else {
+                        (wire_text.clone(), false)
+                    }
+                }
+                _ => (wire_text.clone(), false),
             };
+            let must_hold_rt = {
+                let st = self.inner.lock().unwrap();
+                st.rt.get(cid).is_some_and(|r| {
+                    !r.held.is_empty() || r.waking.is_some() || r.handoff_when_up.is_some()
+                })
+            };
+            let screen_blocks = hc == 200
+                && (self.screen_open(&tab_id, &hcli, &hstatus)
+                    || (matches!(hstatus.as_str(), "ready" | "idle")
+                        && self.screen_menu(&tab_id, &hcli).is_some()));
+            if must_hold_rt || screen_blocks {
+                let key = format!("held-{}", new_hex_id("", 8));
+                let mut st = self.inner.lock().unwrap();
+                if let Some(r) = st.rt.get_mut(cid) {
+                    r.held.push((key, payload));
+                    if used_ho {
+                        r.pending_handoff = None;
+                    }
+                    r.live_ver += 1;
+                }
+                self.cond.notify_all();
+                return (200, json!({ "ok": true, "held": true }));
+            }
             let (code, out) = self.bridge.tab_ops("send", Some(&tab_id), &json!({ "text": payload }));
             if code != 200 {
                 return (code, out);
@@ -1626,38 +2930,44 @@ impl ChatService {
         }
 
         // Direct headless Claude process chat
-        let (should_spawn, is_working) = {
+        // One lock for "is it working?" and the queue, so a turn that ends in
+        // between cannot strand the line. A queued line is shown when it goes
+        // (or never, if taken back), not now.
+        let should_spawn = {
             let mut st = self.inner.lock().unwrap();
-            let Some(chat) = st.store.chats.get_mut(cid) else {
+            if !st.store.chats.contains_key(cid) {
                 return (404, json!({ "error": "no such chat" }));
-            };
+            }
+            let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+            if rt.state == "working" {
+                let key = new_hex_id("q", 8);
+                if let Some(g) = owner {
+                    rt.queued_owner.insert(key.clone(), g.to_string());
+                }
+                rt.queued.push_back((key, wire_text));
+                rt.live_ver += 1;
+                drop(st);
+                self.cond.notify_all();
+                return (200, json!({ "ok": true, "queued": true }));
+            }
+            rt.state = "working".to_string();
+            rt.live.clear();
+            rt.live_ver += 1;
+            // counted before Claude has it, so its answer can never come first
+            rt.owners.push_back(owner.map(str::to_string));
             let mut ev = Map::new();
             ev.insert("t".into(), json!("user"));
             ev.insert("text".into(), json!(unpaste(&text)));
             if let Some(r) = reply_obj {
                 ev.insert("reply".into(), r);
             }
-            chat.log.emit(ev);
-            let rt = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
-            let working = rt.state == "working";
-            if !working {
-                rt.state = "working".to_string();
-                rt.live.clear();
-                rt.live_ver += 1;
+            let need_spawn = rt.proc_stdin.is_none();
+            if let Some(chat) = st.store.chats.get_mut(cid) {
+                chat.log.emit(ev);
             }
-            (!has_procs, working)
+            need_spawn
         };
         self.cond.notify_all();
-
-        if is_working {
-            let mut st = self.inner.lock().unwrap();
-            let key = new_hex_id("q", 8);
-            if let Some(r) = st.rt.get_mut(cid) {
-                r.queued.push_back((key, wire_text));
-            }
-            self.cond.notify_all();
-            return (200, json!({ "ok": true, "queued": true }));
-        }
 
         if should_spawn {
             if let Err(e) = self.spawn_claude_arc(cid) {
@@ -1670,6 +2980,7 @@ impl ChatService {
                 }
                 if let Some(r) = st.rt.get_mut(cid) {
                     r.state = "idle".to_string();
+                    r.owners.pop_back();
                 }
                 self.cond.notify_all();
                 return (500, json!({ "error": format!("could not start Claude: {e}") }));
@@ -1677,9 +2988,76 @@ impl ChatService {
         }
 
         if let Err(e) = self.write_stdin_message(cid, &wire_text) {
+            let mut st = self.inner.lock().unwrap();
+            if let Some(c) = st.store.chats.get_mut(cid) {
+                let mut ev = Map::new();
+                ev.insert("t".into(), json!("error"));
+                ev.insert("text".into(), json!(format!("could not write to Claude: {e}")));
+                c.log.emit(ev);
+            }
+            if let Some(r) = st.rt.get_mut(cid) {
+                r.state = "idle".to_string();
+                r.live_ver += 1;
+                r.owners.pop_back(); // it never reached Claude: no answer will come for it
+            }
+            self.cond.notify_all();
             return (500, json!({ "error": format!("could not write to Claude: {e}") }));
         }
         (200, json!({ "ok": true }))
+    }
+
+    /// The tab id of a chat that mirrors a tab: Ok(None) for a chat of its own.
+    fn tab_id_of(&self, cid: &str) -> Result<Option<String>, (u16, Value)> {
+        let st = self.inner.lock().unwrap();
+        let Some(chat) = st.store.chats.get(cid) else {
+            return Err((404, json!({ "error": "no such chat" })));
+        };
+        Ok(chat
+            .meta
+            .get("tab")
+            .and_then(|t| t.get("id"))
+            .and_then(|v| v.as_str())
+            .filter(|_| chat.mirrored())
+            .map(str::to_string))
+    }
+
+    /// What still runs in the background in the chat's AI tab, as the GUI
+    /// lists it (Python's Chat.bg_tasks). The GUI is asked outside the lock.
+    fn bg_tasks(&self, cid: &str) -> (u16, Value) {
+        match self.tab_id_of(cid) {
+            Err(e) => e,
+            Ok(None) => (200, json!({ "tasks": [] })),
+            Ok(Some(tid)) => self.bridge.tab_ops("bg_list", Some(&tid), &json!({})),
+        }
+    }
+
+    /// Stop one background shell task of the chat's AI tab (Python's
+    /// Chat.stop_bg_task). The chat notes it, but nothing is typed into the
+    /// tab: the AI is not woken for it. A stop through the tab's own screen
+    /// (method "ui") shows in the transcript already.
+    fn stop_bg_task(&self, cid: &str, task_id: &str) -> (u16, Value) {
+        let tid = match self.tab_id_of(cid) {
+            Err(e) => return e,
+            Ok(None) => return (400, json!({ "error": "only an AI tab has background tasks" })),
+            Ok(Some(t)) => t,
+        };
+        if task_id.is_empty() {
+            return (400, json!({ "error": "task_id is required" }));
+        }
+        let (code, out) = self.bridge.tab_ops("bg_stop", Some(&tid), &json!({ "task_id": task_id }));
+        if code == 200 && out.is_object() && out.get("method").and_then(|v| v.as_str()) != Some("ui") {
+            let label = match out.get("task") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Null) | None => task_id.to_string(),
+                Some(v) => v.to_string().trim().to_string(),
+            };
+            let label = if label.is_empty() { task_id.to_string() } else { label };
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("notice"));
+            ev.insert("text".into(), json!(format!("User stopped background task: {label}")));
+            self.emit_chat(cid, ev);
+        }
+        (code, out)
     }
 
     fn write_stdin_message(&self, cid: &str, text: &str) -> Result<(), String> {
@@ -1713,17 +3091,52 @@ impl ChatService {
                 .unwrap_or("")
                 .to_string();
             drop(st);
-            let (code, _) = self.bridge.tab_act(&tid, "key", &json!({ "key": "esc" }));
+            // As Python's Chat.interrupt: Esc stops only a tab that works or
+            // asks (in an idle Claude a second Esc opens its Rewind screen),
+            // once per STOP_AGAIN. Esc never stops Grok; Ctrl+C does, and only
+            // while it works.
+            let (_, info) = self.bridge.tab_ops("hook", Some(&tid), &json!({}));
+            let status = info.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            let grok = info.get("cli").and_then(|v| v.as_str()) == Some("grok");
+            let can_stop = if grok { status == "working" } else { matches!(status, "working" | "blocked") };
+            if !can_stop || (grok && grok_draft(&self.screen_lines(&tid))) {
+                return (200, json!({ "ok": false }));
+            }
+            let wait = if grok { GROK_STOP_AGAIN } else { STOP_AGAIN };
+            {
+                let mut st = self.inner.lock().unwrap();
+                let Some(rt) = st.rt.get_mut(cid) else {
+                    return (200, json!({ "ok": false }));
+                };
+                if rt.stop_at.is_some_and(|t| t.elapsed() < wait) {
+                    return (200, json!({ "ok": false }));
+                }
+                rt.stop_at = Some(Instant::now());
+            }
+            let key = if grok { "ctrl-c" } else { "esc" };
+            let (code, _) = self.bridge.tab_act(&tid, "key", &json!({ "key": key }));
+            if code != 200 {
+                if let Some(rt) = self.inner.lock().unwrap().rt.get_mut(cid) {
+                    rt.stop_at = None; // it did not go: the next tap tries again
+                }
+            }
             return (200, json!({ "ok": code == 200 }));
         }
-        let pid = st.rt.get(cid).and_then(|r| r.proc_pid);
-        if let Some(p) = pid {
-            unsafe {
-                libc::kill(p as libc::pid_t, libc::SIGINT);
-            }
-            return (200, json!({ "ok": true }));
-        }
-        (200, json!({ "ok": false }))
+        // a headless Claude is told to stop its turn; a signal would end it
+        let mut st = st;
+        let Some(stdin) = st.rt.get_mut(cid).and_then(|r| r.proc_stdin.as_mut()) else {
+            return (200, json!({ "ok": false }));
+        };
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let req = json!({
+            "type": "control_request",
+            "request_id": format!("{nanos:x}"),
+            "request": { "subtype": "interrupt" }
+        });
+        let ok = serde_json::to_string(&req)
+            .ok()
+            .is_some_and(|line| writeln!(stdin, "{line}").is_ok() && stdin.flush().is_ok());
+        (200, json!({ "ok": ok }))
     }
 
     fn switch_ai(&self, cid: &str, cli: &str) -> (u16, Value) {
@@ -1746,6 +3159,9 @@ impl ChatService {
                 .as_str()
                 .unwrap_or("claude")
                 .to_string();
+            if old == cli {
+                return (400, json!({ "error": format!("it is {} already", ai_label(cli)) }));
+            }
             let evs = chat.log.all_disk_or_mem_events();
             let st_s = st
                 .rt
@@ -1763,35 +3179,52 @@ impl ChatService {
             return (code, out);
         }
 
-        let unanswered = has_unanswered_user(&evs);
-        let ho = handoff_text(&evs, &old_cli, cli, 0, true, unanswered);
-        if let Some(ref ho_text) = ho {
-            if unanswered {
-                let _ = self
-                    .bridge
-                    .tab_ops("send", Some(&tab_id), &json!({ "text": ho_text }));
-            }
-        }
+        // as Python's Chat.switch_ai: "left" keeps what each AI has seen, so a
+        // switch back hands over only what was said while it was away
+        let resumed = out.get("resumed").and_then(|v| v.as_bool()) == Some(true);
         let mut st = self.inner.lock().unwrap();
+        let mut left = st
+            .store
+            .chats
+            .get(cid)
+            .and_then(|c| c.meta.get("left"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let seq = st.store.chats.get(cid).map(|c| c.log.seq).unwrap_or(0);
+        left.insert(old_cli.clone(), json!(seq));
+        let since = if resumed { left.get(cli).and_then(|v| v.as_u64()).unwrap_or(0) } else { 0 };
+        let unanswered = has_unanswered_user(&evs);
+        let ho = handoff_text(&evs, &old_cli, cli, since, resumed, unanswered);
         let summary = if let Some(chat) = st.store.chats.get_mut(cid) {
             if let Some(tab) = chat.meta.get_mut("tab").and_then(|v| v.as_object_mut()) {
                 tab.insert("cli".into(), json!(cli));
+                for k in ["model", "effort", "account"] {
+                    tab.remove(k);
+                }
             }
+            chat.meta.insert("left".into(), Value::Object(left));
             let _ = Self::save_meta(&chat.log.dir, &chat.meta);
             let mut ev = Map::new();
             ev.insert("t".into(), json!("notice"));
-            ev.insert(
-                "text".into(),
-                json!(format!("Switched to {}", ai_label(cli))),
-            );
+            ev.insert("text".into(), json!(format!("{} → {}", ai_label(&old_cli), ai_label(cli))));
+            ev.insert("switch".into(), json!([old_cli, cli]));
             chat.log.emit(ev);
             Some(chat.summary(&state_str, 0))
         } else {
             None
         };
-        if !unanswered {
-            if let Some(r) = st.rt.get_mut(cid) {
+        if let Some(r) = st.rt.get_mut(cid) {
+            r.switch_at = Some((now_epoch() * 100.0).floor() / 100.0);
+            // a last message with no answer yet: the handoff goes in by itself
+            // once the new AI is up (send_handoff_when_up); else it waits for
+            // the next message and goes in with it
+            if unanswered {
+                r.pending_handoff = None;
+                r.handoff_when_up = ho.map(|t| (t, Instant::now()));
+            } else {
                 r.pending_handoff = ho;
+                r.handoff_when_up = None;
             }
         }
         self.cond.notify_all();
@@ -1816,15 +3249,26 @@ impl ChatService {
         self.bridge.tab_ops("wake", Some(&tid), &json!({}))
     }
 
+    /// Take back a line that waits for Claude: the page puts its text back
+    /// in the box (Python's Chat.unqueue gives {"ok", "text"}).
     fn unqueue_chat(&self, cid: &str, key: &str) -> (u16, Value) {
         let mut st = self.inner.lock().unwrap();
         let Some(rt) = st.rt.get_mut(cid) else {
             return (404, json!({ "error": "no such chat" }));
         };
-        let before = rt.queued.len();
-        rt.queued.retain(|(k, _)| k != key);
+        let text = if let Some(i) = rt.queued.iter().position(|(k, _)| k == key) {
+            let (_, text) = rt.queued.remove(i).unwrap_or_default();
+            rt.queued_owner.remove(key);
+            text
+        } else if let Some(i) = rt.held.iter().position(|(k, _)| k == key) {
+            rt.held.remove(i).1
+        } else {
+            return (409, json!({ "error": "Claude has already read it" }));
+        };
+        rt.live_ver += 1;
         self.cond.notify_all();
-        (200, json!({ "ok": rt.queued.len() < before }))
+        let shown = typed_event(&text).get("text").cloned().unwrap_or_else(|| json!(text));
+        (200, json!({ "ok": true, "text": shown }))
     }
 
     fn answer_chat(&self, cid: &str, body: &Value) -> (u16, Value) {
@@ -1832,47 +3276,134 @@ impl ChatService {
         let allow = body.get("allow").and_then(|v| v.as_bool()) == Some(true);
         let msg = text_field(body, "message");
         let mut st = self.inner.lock().unwrap();
+        let tab = st.store.chats.get(cid).and_then(|c| c.meta.get("tab")).cloned().unwrap_or(Value::Null);
         let Some(rt) = st.rt.get_mut(cid) else {
             return (404, json!({ "error": "that question is gone" }));
         };
         let Some(ask) = rt.pending.remove(&rid) else {
             return (404, json!({ "error": "that question is gone" }));
         };
-        let resp = if allow {
-            json!({
-                "type": "control_response",
-                "response": {
-                    "subtype": "success",
-                    "request_id": rid,
-                    "response": {
-                        "behavior": "allow",
-                        "updatedInput": body.get("answers").cloned().unwrap_or(ask.input),
-                    }
+        if ask.local {
+            // a tool of ours asked, not Claude: its waiter gets the answer
+            rt.local_answers.insert(rid.clone(), allow);
+            rt.live_ver += 1;
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("answered"));
+            ev.insert("rid".into(), json!(rid));
+            ev.insert("allow".into(), json!(allow));
+            if let Some(chat) = st.store.chats.get_mut(cid) {
+                chat.log.emit(ev);
+            }
+            self.cond.notify_all();
+            return (200, json!({ "ok": true }));
+        }
+        if ask.from_tab() {
+            // the tab asked: press its keys, outside the lock
+            let held_id = ask.ev.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            rt.tab_answered.insert(held_id.clone());
+            drop(st);
+            let tid = tab.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cli = tab.get("cli").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("claude").to_string();
+            let answers = body.get("answers").and_then(|v| v.as_object());
+            let res = match &ask.screen {
+                Some(menu) => self.answer_tab(&tid, &cli, menu, allow, answers),
+                None => {
+                    let qs = ask.input.get("questions").cloned().unwrap_or(Value::Null);
+                    self.answer_tab_form(&tid, &held_id, &qs, allow, answers)
                 }
-            })
-        } else {
-            let reason = if msg.is_empty() {
-                format!("Denied {}", ask.tool_name)
-            } else {
-                msg
             };
-            json!({
-                "type": "control_response",
-                "response": {
-                    "subtype": "success",
-                    "request_id": rid,
-                    "response": {
-                        "behavior": "deny",
-                        "message": reason,
+            let mut st = self.inner.lock().unwrap();
+            let mut ev = Map::new();
+            ev.insert("t".into(), json!("answered"));
+            ev.insert("rid".into(), json!(rid));
+            let out = match res {
+                Ok(()) => {
+                    ev.insert("allow".into(), json!(allow));
+                    if allow {
+                        if let Some(a) = answers {
+                            ev.insert("answers".into(), Value::Object(a.clone()));
+                        }
                     }
+                    (200, json!({ "ok": true }))
                 }
-            })
+                Err(TabAnswer::Gone) => {
+                    if let Some(rt) = st.rt.get_mut(cid) {
+                        rt.tab_answered.remove(&held_id);
+                    }
+                    ev.insert("allow".into(), json!(false));
+                    ev.insert("why".into(), json!("answered in the tab"));
+                    (409, json!({ "error": "that question is no longer open in the tab" }))
+                }
+                Err(TabAnswer::Other(e)) => {
+                    // still open: the user may try again (409, as Python's api)
+                    if let Some(rt) = st.rt.get_mut(cid) {
+                        rt.tab_answered.remove(&held_id);
+                        rt.pending.insert(rid, ask);
+                        rt.live_ver += 1;
+                    }
+                    self.cond.notify_all();
+                    return (409, json!({ "error": e }));
+                }
+            };
+            if let Some(chat) = st.store.chats.get_mut(cid) {
+                chat.log.emit(ev);
+            }
+            self.cond.notify_all();
+            return out;
+        }
+        // the picks of an AskUserQuestion go into its input, as Claude wants them
+        let answers: Option<Map<String, Value>> = body.get("answers").and_then(|v| v.as_object()).map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    let joined = match v.as_array() {
+                        Some(list) => json!(list
+                            .iter()
+                            .map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string()))
+                            .collect::<Vec<_>>()
+                            .join(", ")),
+                        None => v.clone(),
+                    };
+                    (k.clone(), joined)
+                })
+                .collect()
+        });
+        let decision = if allow {
+            let mut inp = ask.input.as_object().cloned().unwrap_or_default();
+            if let Some(ref a) = answers {
+                inp.insert("answers".into(), Value::Object(a.clone()));
+            }
+            let mut r = json!({ "behavior": "allow", "updatedInput": inp });
+            let always = body.get("always").and_then(|v| v.as_bool()) == Some(true);
+            if always && ask.suggest.as_array().is_some_and(|a| !a.is_empty()) {
+                r["updatedPermissions"] = ask.suggest.clone();
+            }
+            r
+        } else {
+            let reason = if msg.is_empty() { "The user said no.".to_string() } else { msg };
+            json!({ "behavior": "deny", "message": reason })
         };
+        let resp = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": rid, "response": decision }
+        });
         if let Some(ref mut stdin) = rt.proc_stdin {
             if let Ok(line) = serde_json::to_string(&resp) {
                 let _ = writeln!(stdin, "{line}");
                 let _ = stdin.flush();
             }
+        }
+        // the "answered" event keeps what was picked, so the card still shows it
+        let mut ev = Map::new();
+        ev.insert("t".into(), json!("answered"));
+        ev.insert("rid".into(), json!(rid));
+        ev.insert("allow".into(), json!(allow));
+        if allow {
+            if let Some(a) = body.get("answers").filter(|v| v.is_object()) {
+                ev.insert("answers".into(), a.clone());
+            }
+        }
+        if let Some(chat) = st.store.chats.get_mut(cid) {
+            chat.log.emit(ev);
         }
         self.cond.notify_all();
         (200, json!({ "ok": true }))
@@ -1975,6 +3506,9 @@ impl ChatService {
                 return (code, out);
             }
         }
+        if let Err(bad) = self.edit_tab(cid, body) {
+            return bad;
+        }
 
         let mut st = self.inner.lock().unwrap();
         let cst = st
@@ -2013,6 +3547,100 @@ impl ChatService {
         }
         self.cond.notify_all();
         (200, json!({ "chat": summary }))
+    }
+
+    /// The login, model and thinking effort of a chat that is a tab
+    /// (Python's _edit_tab): the GUI restarts the tab's AI on the same
+    /// conversation, once for all. Grok's are set in its tab. Codex's and
+    /// Antigravity's model lists live in the GUI, which checks them.
+    fn edit_tab(&self, cid: &str, body: &Value) -> Result<(), (u16, Value)> {
+        let tab = {
+            let st = self.inner.lock().unwrap();
+            match st.store.chats.get(cid) {
+                Some(c) if c.mirrored() => c.meta.get("tab").cloned().unwrap_or(Value::Null),
+                _ => return Ok(()),
+            }
+        };
+        let cli = tab.get("cli").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("claude").to_string();
+        let now = |k: &str| tab.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // what changes: (key, new value)
+        let mut ask = Map::new();
+        for k in ["account", "model", "effort"] {
+            let Some(v) = body.get(k) else { continue };
+            let Some(v) = v.as_str() else {
+                return Err((400, json!({ "error": "model and effort are names" })));
+            };
+            // Claude's tab keeps the full model id and the form names its
+            // family; agy's id ends in its effort (gemini-x-high), and the
+            // form names the two apart (Python's model_alias, agy_split)
+            let cur = match (k, cli.as_str()) {
+                ("model", "claude") => {
+                    MODELS.iter().find(|a| !a.is_empty() && now("model").contains(**a)).copied().unwrap_or("").to_string()
+                }
+                ("model", "agy") => agy_split(&now("model")).0,
+                ("effort", "agy") if now("effort").is_empty() => agy_split(&now("model")).1,
+                _ => now(k),
+            };
+            if v != cur {
+                ask.insert(k.into(), json!(v));
+            }
+        }
+        if ask.is_empty() {
+            return Ok(());
+        }
+        // "" is the default login (Python _edit_tab)
+        if let Some(a) = ask.get("account").and_then(|v| v.as_str()).filter(|a| !a.is_empty()) {
+            if matches!(cli.as_str(), "claude" | "codex") {
+                let (claude, codex) = self.usage.logins();
+                let have = if cli == "codex" { codex } else { claude };
+                if !have.iter().any(|(n, _)| n == a) {
+                    return Err((400, json!({ "error": format!("no such {} account", ai_label(&cli)) })));
+                }
+            }
+        }
+        match cli.as_str() {
+            "claude" => {
+                if ask.get("model").and_then(|v| v.as_str()).is_some_and(|m| !MODELS.contains(&m)) {
+                    return Err((400, json!({ "error": "no such model" })));
+                }
+                if ask.get("effort").and_then(|v| v.as_str()).is_some_and(|e| !EFFORTS.contains(&e)) {
+                    return Err((400, json!({ "error": "that model has no such effort" })));
+                }
+            }
+            "codex" => {}
+            "agy" => {
+                if ask.contains_key("account") {
+                    return Err((400, json!({ "error": "an Antigravity tab's login is set in the tab" })));
+                }
+                // agy takes model and effort together
+                let (m, e) = agy_split(&now("model"));
+                let e = if now("effort").is_empty() { e } else { now("effort") };
+                ask.entry("model").or_insert_with(|| json!(m));
+                ask.entry("effort").or_insert_with(|| json!(e));
+            }
+            other => {
+                return Err((400, json!({ "error": format!("a {} tab's login and model are set in the tab", ai_label(other)) })));
+            }
+        }
+        let tid = now("id");
+        let (code, out) = if ask.contains_key("model") || ask.contains_key("effort") {
+            self.bridge.tab_ops("model", Some(&tid), &Value::Object(ask.clone()))
+        } else {
+            self.bridge.tab_ops("account", Some(&tid), &Value::Object(ask.clone()))
+        };
+        if code != 200 {
+            return Err((code, out));
+        }
+        let mut st = self.inner.lock().unwrap();
+        if let Some(c) = st.store.chats.get_mut(cid) {
+            if let Some(t) = c.meta.get_mut("tab").and_then(|v| v.as_object_mut()) {
+                for (k, v) in ask {
+                    t.insert(k, v); // the next answer says the full model name
+                }
+            }
+            let _ = Self::save_meta(&c.log.dir, &c.meta);
+        }
+        Ok(())
     }
 
     fn delete_chat(&self, cid: &str) -> (u16, Value) {
@@ -2057,11 +3685,13 @@ impl ChatService {
         if let Some(chat) = st.store.chats.remove(cid) {
             let _ = fs::remove_dir_all(&chat.log.dir);
         }
+        // it leaves every group it was in, which says so (Python's Group.member_deleted)
         for g in st.store.groups.values_mut() {
-            if let Some(arr) = g.meta.get_mut("members").and_then(|v| v.as_array_mut()) {
-                arr.retain(|v| v.as_str() != Some(cid));
+            if g.member_ids().iter().any(|m| m == cid) {
+                Self::leave_group(g, cid, "was deleted and left the group");
+                g.meta.insert("briefed".into(), json!([]));
+                let _ = Self::save_meta(&g.log.dir, &g.meta);
             }
-            let _ = Self::save_meta(&g.log.dir, &g.meta);
         }
         self.cond.notify_all();
         (200, json!({ "ok": true }))
@@ -2148,72 +3778,61 @@ impl ChatService {
         (200, json!({ "group": summary }))
     }
 
+    /// Everyone in the group hears it, unless it starts with @name (one or
+    /// more, with commas or not): then only those (Python's Group.send).
+    /// A member that has not heard the group yet is briefed first.
     fn send_group(self: &Arc<Self>, gid: &str, body: &Value) -> (u16, Value) {
         let text = text_field(body, "text").trim().to_string();
         if text.is_empty() || text.chars().count() > MAX_SEND {
             return (400, json!({ "error": "write something (not too long) first" }));
         }
-        let deliveries = {
-            let mut st = self.inner.lock().unwrap();
+        let (targets, msg) = {
+            let mut guard = self.inner.lock().unwrap();
+            let st = &mut *guard;
             let Some(g) = st.store.groups.get_mut(gid) else {
                 return (404, json!({ "error": "no such group" }));
             };
             g.hops = 0;
             g.paused = false;
-            let reply = body
-                .get("reply")
-                .and_then(|v| v.as_u64())
-                .and_then(|seq| g.log.quote(seq));
-            let mut ev = Map::new();
-            ev.insert("t".into(), json!("user"));
-            ev.insert("text".into(), json!(text));
-            if let Some(r) = reply {
-                ev.insert("reply".into(), r);
+            let members: Vec<(String, String)> = g
+                .member_ids()
+                .into_iter()
+                .filter(|m| st.store.chats.contains_key(m))
+                .map(|m| (g.alias_of(&m), m))
+                .collect();
+            let mut targets: Vec<(String, String)> = Vec::new();
+            let mut rest = text.as_str();
+            while let Some((name, used)) = leading_name(rest) {
+                let Some(hit) = members.iter().find(|(a, _)| a.to_lowercase() == name.to_lowercase()) else {
+                    break;
+                };
+                if !targets.iter().any(|(_, m)| m == &hit.1) {
+                    targets.push(hit.clone());
+                }
+                rest = &rest[used..];
+            }
+            if targets.is_empty() {
+                targets = members;
+                rest = &text;
+            }
+            if targets.is_empty() {
+                return (500, json!({ "error": "this group has no chats" }));
+            }
+            let reply = body.get("reply").and_then(|v| v.as_u64()).and_then(|seq| g.log.quote(seq));
+            let mut ev = Self::event("user", json!({
+                "text": text,
+                "to": targets.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>(),
+            }));
+            if let Some(r) = &reply {
+                ev.insert("reply".into(), r.clone());
             }
             g.log.emit(ev);
-
-            let g_title = g.meta.get("title").and_then(|v| v.as_str()).unwrap_or("Group").to_string();
-            let briefed: HashSet<String> = g
-                .meta
-                .get("briefed")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            let mentioned: HashSet<String> = mentions(&text).into_iter().collect();
-            let ids = g.member_ids();
-            let roster_aliases: Vec<String> = ids.iter().map(|id| format!("@{}", g.alias_of(id))).collect();
-            let all = mentioned.is_empty();
-            let mut targets = Vec::new();
-            let mut newly_briefed = false;
-            for mid in ids {
-                let alias = g.alias_of(&mid);
-                if all || mentioned.contains(&alias.to_ascii_lowercase()) {
-                    let intro = if !briefed.contains(&mid) {
-                        newly_briefed = true;
-                        format!(
-                            "[Group \"{g_title}\" | members: {} | you are @{alias}]\n[user]: {text}",
-                            roster_aliases.join(", ")
-                        )
-                    } else {
-                        format!("[user]: {text}")
-                    };
-                    if let Some(arr) = g.meta.get_mut("briefed").and_then(|v| v.as_array_mut()) {
-                        if !briefed.contains(&mid) {
-                            arr.push(json!(mid));
-                        }
-                    }
-                    targets.push((mid, intro));
-                }
-            }
-            if newly_briefed {
-                let _ = Self::save_meta(&g.log.dir, &g.meta);
-            }
             self.cond.notify_all();
-            targets
+            let msg = quoted(reply.as_ref(), if rest.is_empty() { &text } else { rest });
+            (targets, msg)
         };
-
-        for (cid, msg_text) in deliveries {
-            let _ = self.send_chat(&cid, &json!({ "text": msg_text }));
+        for (_, cid) in targets {
+            self.group_deliver(gid, &cid, "user", &msg);
         }
         (200, json!({ "ok": true }))
     }
@@ -2236,121 +3855,81 @@ impl ChatService {
         (200, json!({ "ok": stopped }))
     }
 
+    /// Chats join or leave (Python's Group.change_members). The others keep
+    /// their names; everyone is briefed again at the next message, so they
+    /// all hear who is in the room now.
     fn change_group_members(&self, gid: &str, body: &Value) -> (u16, Value) {
-        let mut st = self.inner.lock().unwrap();
-        let add: Vec<String> = body
-            .get("add")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let remove: Vec<String> = body
-            .get("remove")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for cid in &add {
-            if !st.store.chats.contains_key(cid) {
-                return (400, json!({ "error": "no such chat" }));
-            }
-        }
-        let titles: HashMap<String, String> = st
-            .store
-            .chats
-            .iter()
-            .map(|(id, c)| {
-                (
-                    id.clone(),
-                    c.meta
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tab")
-                        .to_string(),
-                )
-            })
-            .collect();
-
-        {
-            let Some(g) = st.store.groups.get_mut(gid) else {
-                return (404, json!({ "error": "no such group" }));
-            };
-            let mut members = g.member_ids();
-            for r in &remove {
-                members.retain(|x| x != r);
-            }
-            for a in add {
-                if !members.contains(&a) {
-                    members.push(a);
+        let ids = |key: &str| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for v in body.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(s) = v.as_str() {
+                    if !out.iter().any(|x| x == s) {
+                        out.push(s.to_string());
+                    }
                 }
             }
-            if members.len() < 2 {
-                return (400, json!({ "error": "a group needs at least two chats" }));
-            }
-            let mut used = HashSet::new();
-            let mut alias = Map::new();
-            for m in &members {
-                let base = slug(titles.get(m).map(String::as_str).unwrap_or("tab"));
-                let base = if base.is_empty() { "tab".to_string() } else { base };
-                let mut cand = base.clone();
-                let mut n = 2usize;
-                while !used.insert(cand.clone()) {
-                    cand = format!("{base}-{n}");
-                    n += 1;
-                }
-                alias.insert(m.clone(), json!(cand));
-            }
-            g.meta.insert(
-                "members".into(),
-                Value::Array(members.iter().map(|s| json!(s)).collect()),
-            );
-            g.meta.insert("alias".into(), Value::Object(alias));
-            let _ = Self::save_meta(&g.log.dir, &g.meta);
-        }
-        let view = Self::group_view_locked(&st, &st.store.groups[gid]);
-        self.cond.notify_all();
-        (200, view)
-    }
-
-    /// Record a cross-tab relay hop with 10-minute decay window matching `tabit_chat.py`.
-    pub fn check_and_bump_tab_hop(&self, key: &str) -> bool {
-        let mut st = self.inner.lock().unwrap();
-        let now = Instant::now();
-        let entry = st.tab_hops.entry(key.to_string()).or_insert((0, now));
-        if now.duration_since(entry.1) >= TAB_HOP_DECAY {
-            entry.0 = 0;
-        }
-        entry.1 = now;
-        if entry.0 >= TAB_MAX_HOPS {
-            return false;
-        }
-        entry.0 += 1;
-        true
-    }
-
-    /// Reset cross-tab relay hops when a genuine user message arrives.
-    pub fn reset_tab_hops_for(&self, key: &str) {
-        let mut st = self.inner.lock().unwrap();
-        st.tab_hops.remove(key);
-    }
-
-    /// Route group mentions from an assistant response (preserving `MAX_HOPS = 4`).
-    pub fn route_group_message(&self, gid: &str, sender_id: &str, text: &str) -> Vec<RouteOutcome> {
-        let mut st = self.inner.lock().unwrap();
-        let Some(g) = st.store.groups.get_mut(gid) else {
-            return Vec::new();
+            out
         };
-        let out = g.route_mentions(sender_id, text);
-        if !out.is_empty() {
-            self.cond.notify_all();
+        let mut guard = self.inner.lock().unwrap();
+        let st = &mut *guard;
+        let Some(g) = st.store.groups.get_mut(gid) else {
+            return (404, json!({ "error": "no such group" }));
+        };
+        let members = g.member_ids();
+        let add: Vec<String> = ids("add").into_iter().filter(|i| !members.contains(i)).collect();
+        let remove: Vec<String> = ids("remove").into_iter().filter(|i| members.contains(i)).collect();
+        if add.iter().any(|i| !st.store.chats.contains_key(i)) {
+            return (400, json!({ "error": "no such chat" }));
         }
-        out
+        if members.len() + add.len() < 2 + remove.len() {
+            return (400, json!({ "error": "a group needs at least two chats: delete the group instead" }));
+        }
+        for cid in &remove {
+            Self::leave_group(g, cid, "was taken out of the group");
+        }
+        for cid in &add {
+            let title = st.store.chats[cid].meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let used: HashSet<String> = g
+                .meta
+                .get("alias")
+                .and_then(|v| v.as_object())
+                .map(|a| a.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let base = slug(&title);
+            let (mut name, mut n) = (base.clone(), 2);
+            while used.contains(&name) {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            if let Some(a) = g.meta.entry("alias").or_insert_with(|| json!({})).as_object_mut() {
+                a.insert(cid.clone(), json!(name));
+            }
+            if let Some(m) = g.meta.entry("members").or_insert_with(|| json!([])).as_array_mut() {
+                m.push(json!(cid));
+            }
+            g.log.emit(Self::event("notice", json!({ "text": format!("{name} joined the group.") })));
+        }
+        g.meta.insert("briefed".into(), json!([]));
+        let _ = Self::save_meta(&g.log.dir, &g.meta);
+        let summary = Self::group_summary_locked(st, &st.store.groups[gid]);
+        self.cond.notify_all();
+        (200, json!({ "group": summary }))
+    }
+
+    /// A chat leaves a group, which says so: "<name> <why>." (Python's
+    /// Group._leave). The caller saves the group.
+    fn leave_group(g: &mut GroupRecord, cid: &str, why: &str) {
+        let name = g
+            .meta
+            .get_mut("alias")
+            .and_then(|v| v.as_object_mut())
+            .and_then(|a| a.remove(cid))
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| cid.to_string());
+        if let Some(arr) = g.meta.get_mut("members").and_then(|v| v.as_array_mut()) {
+            arr.retain(|v| v.as_str() != Some(cid));
+        }
+        g.log.emit(Self::event("notice", json!({ "text": format!("{name} {why}.") })));
     }
 
     /// Spawn headless Claude process for a non-mirrored chat and stream its JSONL stdout.
@@ -2426,9 +4005,16 @@ impl ChatService {
             .args(&argv)
             .current_dir(expand_tilde(&cwd))
             .env("TABIT_SOCK", &self.sock_path)
-            .env("TABIT_OWNER", &self.owner)
+            .env("TABIT_OWNER", self.owner())
             .env("TABIT_CHAT_ID", cid)
             .env("TABIT_SESSION", session_id)
+            // `tabit-tabs send` waits for the user's yes; Bash's default 2
+            // minutes would kill it first, and a late Allow would type anyway
+            .env(
+                "BASH_DEFAULT_TIMEOUT_MS",
+                std::env::var("BASH_DEFAULT_TIMEOUT_MS")
+                    .unwrap_or_else(|_| ((ASK_WAIT.as_secs() + 60) * 1000).to_string()),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2464,24 +4050,59 @@ impl ChatService {
                     let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
-                    if let Some((rid, name, input, suggestions, _)) = ask_of(&msg) {
-                        let ev = json!({
-                            "t": "ask",
-                            "rid": rid,
-                            "name": name,
-                            "input": input,
-                            "suggestions": suggestions,
-                        });
+                    if let Some((rid, tool, input, suggest, use_id)) = ask_of(&msg) {
+                        // the card the page draws, as Python's Chat._read builds it
+                        let mut ev = Map::new();
+                        ev.insert("t".into(), json!("ask"));
+                        ev.insert("rid".into(), json!(rid));
+                        ev.insert("tool".into(), json!(tool));
+                        ev.insert("id".into(), json!(use_id));
+                        ev.insert("summary".into(), json!(tool_summary(&input)));
+                        let pretty = serde_json::to_string_pretty(&input).unwrap_or_default();
+                        ev.insert("detail".into(), json!(cut(&pretty, KEEP_TEXT)));
+                        let can_remember = suggest.as_array().is_some_and(|a| !a.is_empty());
+                        ev.insert("can_remember".into(), json!(can_remember));
+                        if tool == "ExitPlanMode" {
+                            if let Some(plan) = input.get("plan").and_then(|v| v.as_str()) {
+                                ev.insert("plan".into(), json!(cut(plan, 20_000)));
+                            }
+                        }
+                        if tool == "AskUserQuestion" {
+                            if let Some(qs) = input.get("questions").filter(|v| v.is_array()) {
+                                ev.insert("questions".into(), qs.clone());
+                            }
+                        }
                         let mut st = svc.inner.lock().unwrap();
                         if let Some(r) = st.rt.get_mut(&chat_id) {
                             r.pending.insert(
                                 rid,
-                                PendingAsk {
-                                    ev,
-                                    tool_name: name,
-                                    input,
-                                },
+                                PendingAsk { ev: Value::Object(ev.clone()), input, suggest, ..PendingAsk::default() },
                             );
+                        }
+                        // Claude is silent while it waits: the event is what wakes the page
+                        if let Some(chat) = st.store.chats.get_mut(&chat_id) {
+                            chat.log.emit(ev);
+                        }
+                        svc.cond.notify_all();
+                        continue;
+                    }
+                    if msg.get("type").and_then(|v| v.as_str()) == Some("control_cancel_request") {
+                        let rid = msg.get("request_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut st = svc.inner.lock().unwrap();
+                        let gone = st
+                            .rt
+                            .get_mut(&chat_id)
+                            .and_then(|r| r.pending.remove(rid))
+                            .is_some();
+                        if gone {
+                            if let Some(chat) = st.store.chats.get_mut(&chat_id) {
+                                let mut ev = Map::new();
+                                ev.insert("t".into(), json!("answered"));
+                                ev.insert("rid".into(), json!(rid));
+                                ev.insert("allow".into(), json!(false));
+                                ev.insert("why".into(), json!("cancelled"));
+                                chat.log.emit(ev);
+                            }
                         }
                         svc.cond.notify_all();
                         continue;
@@ -2491,6 +4112,7 @@ impl ChatService {
                     if events.is_empty() {
                         continue;
                     }
+                    let mut heard: Vec<(String, String, String)> = Vec::new();
                     let mut st = svc.inner.lock().unwrap();
                     for ev in events {
                         match ev.get("t").and_then(|v| v.as_str()) {
@@ -2507,18 +4129,24 @@ impl ChatService {
                                 if let Some(r) = st.rt.get_mut(&chat_id) {
                                     r.live.clear();
                                     r.live_ver += 1;
-                                    if let Some((_, qtxt)) = r.queued.pop_front() {
-                                        if let Some(ref mut stdin) = r.proc_stdin {
+                                    r.owners.pop_front(); // the next answer is the next message's
+                                    if let Some((key, qtxt)) = r.queued.pop_front() {
+                                        let sent = r.proc_stdin.as_mut().is_some_and(|stdin| {
                                             let msg_val = json!({
                                                 "type": "user",
                                                 "message": { "role": "user", "content": qtxt },
                                             });
-                                            if let Ok(line) = serde_json::to_string(&msg_val) {
-                                                if writeln!(stdin, "{line}").is_ok() && stdin.flush().is_ok() {
-                                                    r.state = "working".to_string();
-                                                    next_queued = Some(qtxt);
-                                                }
-                                            }
+                                            serde_json::to_string(&msg_val).is_ok_and(|line| {
+                                                writeln!(stdin, "{line}").is_ok() && stdin.flush().is_ok()
+                                            })
+                                        });
+                                        if sent {
+                                            r.state = "working".to_string();
+                                            let o = r.queued_owner.remove(&key);
+                                            r.owners.push_back(o);
+                                            next_queued = Some(qtxt);
+                                        } else {
+                                            r.queued.push_front((key, qtxt)); // kept: the next try sends it
                                         }
                                     }
                                     if next_queued.is_none() {
@@ -2534,9 +4162,23 @@ impl ChatService {
                                     if let Some(m) = ev.as_object() {
                                         c.log.emit(m.clone());
                                     }
+                                    if let Some(Value::Object(m)) = next_queued.as_deref().map(typed_event) {
+                                        c.log.emit(m);
+                                    }
                                 }
                             }
                             _ => {
+                                // what Claude says while it answers a group shows there too
+                                let kind = ev.get("t").and_then(|v| v.as_str()).unwrap_or("");
+                                let quiet = ev.get("note").and_then(|v| v.as_bool()) == Some(true)
+                                    || ev.get("unsent").and_then(|v| v.as_bool()) == Some(true);
+                                if matches!(kind, "text" | "error") && !quiet {
+                                    let owner = st.rt.get(&chat_id).and_then(|r| r.owners.front().cloned()).flatten();
+                                    if let Some(gid) = owner {
+                                        let text = ev.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                                        heard.push((gid, kind.to_string(), text.to_string()));
+                                    }
+                                }
                                 if let Some(c) = st.store.chats.get_mut(&chat_id) {
                                     if let Some(m) = ev.as_object() {
                                         c.log.emit(m.clone());
@@ -2546,13 +4188,53 @@ impl ChatService {
                         }
                     }
                     svc.cond.notify_all();
+                    drop(st);
+                    for (gid, kind, text) in heard {
+                        svc.group_hears(&gid, &chat_id, &kind, &text);
+                    }
                 }
                 let _ = child.wait();
                 let mut st = svc.inner.lock().unwrap();
+                let mut lost = 0;
+                let mut stopped = Vec::new();
                 if let Some(r) = st.rt.get_mut(&chat_id) {
-                    r.proc_stdin = None;
-                    r.proc_pid = None;
-                    r.state = "idle".to_string();
+                    // a newer Claude (reload, settings) runs already: its
+                    // stdin, queue and questions are not this one's to clear
+                    if r.proc_pid.is_none() || r.proc_pid == Some(pid) {
+                        r.proc_stdin = None;
+                        r.proc_pid = None;
+                        r.state = "idle".to_string();
+                        lost = r.queued.len();
+                        r.queued.clear();
+                        r.queued_owner.clear();
+                        r.owners.clear(); // a new Claude answers nothing of this one's
+
+                        // its open questions can no longer be answered (Python's _died)
+                        stopped = r.pending.iter().filter(|(_, p)| !p.from_tab()).map(|(k, _)| k.clone()).collect();
+                        for k in &stopped {
+                            r.pending.remove(k);
+                        }
+                        r.live_ver += 1;
+                    }
+                }
+                if let Some(c) = st.store.chats.get_mut(&chat_id) {
+                    for rid in stopped {
+                        let mut ev = Map::new();
+                        ev.insert("t".into(), json!("answered"));
+                        ev.insert("rid".into(), json!(rid));
+                        ev.insert("allow".into(), json!(false));
+                        ev.insert("why".into(), json!("stopped"));
+                        c.log.emit(ev);
+                    }
+                    if lost > 0 {
+                        let mut ev = Map::new();
+                        ev.insert("t".into(), json!("error"));
+                        ev.insert(
+                            "text".into(),
+                            json!(format!("Claude ended: {lost} waiting message(s) did not go. Send them again.")),
+                        );
+                        c.log.emit(ev);
+                    }
                 }
                 svc.cond.notify_all();
             });
@@ -2580,6 +4262,36 @@ impl ChatService {
         }
         json!({ "files": files, "bytes": bytes })
     }
+}
+
+/// An agy model id split into its model and its effort, as Python's
+/// agy_split: "gemini-4-neon-high" is ("gemini-4-neon", "high").
+pub(crate) fn agy_split(model: &str) -> (String, String) {
+    for e in ["low", "medium", "high", "xhigh", "max"] {
+        if let Some(m) = model.strip_suffix(e).and_then(|m| m.strip_suffix('-')) {
+            if !m.is_empty() {
+                return (m.to_string(), e.to_string());
+            }
+        }
+    }
+    (model.to_string(), String::new())
+}
+
+/// The `.jsonl` files next to `path`, newest first, `path` itself left out.
+fn newest_siblings(path: &Path, limit: usize) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && p != path)
+        .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
 fn builtins_for_cli(mirrored: bool, cli: &str) -> Value {
@@ -2627,4 +4339,60 @@ fn builtins_for_cli(mirrored: bool, cli: &str) -> Value {
         "builtins": builtins,
         "skills": [],
     })
+}
+
+
+/// The tabs a message calls at its start: "@a @b, text" or "@a: text".
+/// Returns ([(name, chat id)], the rest). A name must be a tab's @name; an
+/// @word followed by `.`, `/` or `\` and more text is a file, not a name
+/// (Python's NAME_END).
+fn leading_tab_names(text: &str, names: &HashMap<String, String>) -> (Vec<(String, String)>, String) {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut called: Vec<(String, String)> = Vec::new();
+    let mut rest = text;
+    loop {
+        let s = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        let Some(after) = s.strip_prefix('@') else {
+            break;
+        };
+        let end = after.find(|c: char| !is_name(c)).unwrap_or(after.len());
+        let (word, tail) = after.split_at(end);
+        let mut chars = tail.chars();
+        if let (Some(c), Some(next)) = (chars.next(), chars.next()) {
+            if matches!(c, '.' | '/' | '\\') && !next.is_whitespace() {
+                break;
+            }
+        }
+        let Some(target) = (!word.is_empty()).then(|| names.get(&word.to_lowercase())).flatten() else {
+            break;
+        };
+        let pair = (word.to_lowercase(), target.clone());
+        if !called.contains(&pair) {
+            called.push(pair);
+        }
+        rest = tail.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':');
+    }
+    (called, rest.to_string())
+}
+
+#[cfg(test)]
+mod leading_name_tests {
+    use super::*;
+
+    #[test]
+    fn leading_names_are_read_like_python() {
+        let names: HashMap<String, String> =
+            [("ben".to_string(), "c1".to_string()), ("amy".to_string(), "c2".to_string())].into();
+        let (c, r) = leading_tab_names("@ben, @Amy: look at this", &names);
+        assert_eq!(c, vec![("ben".into(), "c1".into()), ("amy".into(), "c2".into())]);
+        assert_eq!(r, "look at this");
+        assert!(leading_tab_names("hi @ben", &names).0.is_empty());
+        assert!(leading_tab_names("@nobody hi", &names).0.is_empty());
+        // a file, not a name
+        assert!(leading_tab_names("@ben/notes.md says hi", &names).0.is_empty());
+        let (c, r) = leading_tab_names("@ben. hi", &names);
+        assert_eq!((c.len(), r.as_str()), (1, ". hi"));
+        let (c, r) = leading_tab_names("@ben @ben hi", &names);
+        assert_eq!((c.len(), r.as_str()), (1, "hi"));
+    }
 }

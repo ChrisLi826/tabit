@@ -1,21 +1,27 @@
 //! Main native GTK3 + VTE desktop application (`TabitApp`).
 
-use crate::ai_monitor::{hooks_dir, AiTracker, PressureGuard};
+use crate::ai_monitor::{
+    agent_hook_bg_stop, bg_env, bg_items, hooks_dir, mem_pressure, tmux_pane_pid, AiTracker,
+    PressureGuard,
+};
 use crate::bridge_impl::{GuiCommand, GtkTabitBridge};
 use crate::note::NotePane;
 use crate::session::{
-    default_shell, detect_serial_ports, expand_tilde, generate_tab_id, has_ssh_tool,
-    load_commands, load_saved_tabs, load_telegram_secrets, resolve_data_dir,
-    resolve_tab_transcript, save_commands, spawn_argv_for, ssh_tool_dir, ssh_tool_envs,
-    tmux_capture_pane, tmux_kill_session, write_saved_tabs, QuickCmd, SavedTab,
+    default_shell, expand_tilde, generate_tab_id, has_ssh_tool,
+    load_commands, load_saved_tabs, resolve_data_dir,
+    resolve_tab_transcript, spawn_argv_for, ssh_tool_dir, ssh_tool_envs,
+    should_kill_tmux_on_close,
+    tmux_kill_session, write_saved_tabs, QuickCmd, SavedTab, ai_resume_session, argv_with_resume,
+    clear_hook_files, ai_account_of_in, ai_accounts_in, ai_accounts_root, claude_session_saved, cli_prog,
+    parse_ai_cmd,
 };
 use crate::settings_dialog::{
     check_latest_for_channel, ensure_local_key_file, run_release_upgrade, show_settings_dialog,
-    uploads_clean,
+    uploads_clean, InstallGuard,
 };
 use crate::shortcuts::KeyMap;
 use crate::theme::{all_group_colors, build_theme_css, get_theme, group_hex_map, group_label};
-use libc::c_void;
+use libc::{c_int, c_void};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -28,37 +34,89 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tabit_core::agent_detect::ManifestStore;
 use tabit_core::config::{config_dir, load_settings, save_settings, share_dir};
 use tabit_server::bridge::TabitBridge;
-use tabit_server::tailscale;
-use tabit_server::telegram::TelegramClient;
 use tabit_server::{AppRouter, ChatService, MirrorPoller, ServerConfig, TabitServer};
-use tabit_vte::events::{connect_event, connect_int, connect_ptr, connect_void, timeout_add};
+use tabit_vte::events::{connect_event, connect_int, connect_ptr, connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, event_button, event_key, g_object_ref_sink,
     gtk_box_new, gtk_box_pack_end, gtk_box_pack_start, gtk_button_new_with_label,
-    gtk_combo_box_get_active_id, gtk_combo_box_set_active_id, gtk_combo_box_text_append,
-    gtk_combo_box_text_new, gtk_container_add, gtk_dialog_add_button, gtk_dialog_get_content_area,
+    gtk_combo_box_text_append,
+    gtk_combo_box_text_new, gtk_container_add, gtk_dialog_get_content_area,
     gtk_dialog_new, gtk_dialog_run, gtk_entry_get_text, gtk_entry_new,
+    gtk_entry_set_activates_default,
     gtk_entry_set_placeholder_text, gtk_entry_set_text, gtk_frame_new, gtk_frame_set_shadow_type,
-    gtk_label_new, gtk_label_set_ellipsize, gtk_label_set_text, gtk_label_set_xalign,
-    gtk_list_box_new, gtk_list_box_row_new, gtk_list_box_row_set_selectable,
+    gtk_label_new, gtk_label_set_text, gtk_label_set_xalign,
+    gtk_list_box_new,
     gtk_list_box_select_row, gtk_main_quit, gtk_menu_item_new_with_label, gtk_menu_new,
-    gtk_menu_popup_at_pointer, gtk_menu_shell_append, gtk_notebook_append_page,
-    gtk_notebook_get_current_page, gtk_notebook_new, gtk_paned_get_position, gtk_paned_new,
+    gtk_menu_popup_at_pointer, gtk_menu_shell_append, gtk_paned_new,
     gtk_paned_pack1, gtk_paned_pack2, gtk_paned_set_position, gtk_scrolled_window_new,
-    gtk_scrolled_window_set_policy, gtk_separator_menu_item_new, gtk_widget_destroy,
-    gtk_widget_get_parent, gtk_widget_grab_focus, gtk_widget_hide, gtk_widget_set_can_focus,
-    gtk_widget_set_hexpand, gtk_widget_set_no_show_all, gtk_widget_set_size_request,
-    gtk_widget_set_vexpand, gtk_widget_show, gtk_widget_show_all, gtk_window_new, gtk_window_present, gtk_window_set_default_size, gtk_window_set_icon,
+    gtk_scrolled_window_set_policy, gtk_widget_destroy,
+    gtk_widget_get_parent, gtk_widget_grab_focus, gtk_widget_set_can_focus,
+    gtk_widget_set_hexpand, gtk_widget_set_size_request,
+    gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_new, gtk_window_present, gtk_window_set_default_size,
     gtk_window_set_modal, gtk_window_set_position, gtk_window_set_title,
-    gtk_window_set_transient_for, pixbuf_from_svg, ptr_to_string, remove_class, GDK_CONTROL_MASK,
+    gtk_window_set_transient_for, ptr_to_string, remove_class, GDK_CONTROL_MASK,
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_POLICY_AUTOMATIC,
     GTK_POLICY_NEVER, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_SHADOW_NONE,
     GTK_WIN_POS_CENTER_ON_PARENT,
 };
 use tabit_vte::{scrollback_lines_for_argv, TerminalPane};
 
+/// Note / terminal-link glue (open paths, note dialogs, note actions).
+#[path = "app_glue.rs"]
+pub(crate) mod glue;
+
+// GTK calls not wrapped by tabit-vte (the library is linked there).
+extern "C" {
+    fn gtk_menu_item_set_submenu(item: *mut c_void, submenu: *mut c_void);
+    fn gtk_widget_set_sensitive(widget: *mut c_void, sensitive: c_int);
+}
+
+/// What a sleeping AI tab shows under its name (Python `_ai_mark_asleep`).
+const ASLEEP_SUB: &str = "💤 asleep to free memory · open to wake";
+
+/// A woken tab's screen still shows its old prompt: until its hooks write
+/// again (claude, grok) or a few seconds pass, it counts as not up yet
+/// (Python `_WAKE_GRACE`, `_WAKE_NO_HOOKS`).
+const WAKE_GRACE_SEC: f64 = 30.0;
+const WAKE_NO_HOOKS_SEC: f64 = 8.0;
+
+fn wall_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Where `stop` may reach for one AI tab's background tasks.
+pub struct BgInfo {
+    pub key: String,
+    pub tmux: Option<String>,
+    pub can_ui: bool,
+    /// The process its tasks run below: tabit itself for a plain tab; for a
+    /// tmux tab None, looked up (`tmux_pane_pid`) off the GTK thread.
+    pub root: Option<i32>,
+}
+
+impl BgInfo {
+    /// The root PID; asks tmux, so call it off the GTK thread.
+    pub fn root_pid(&self) -> i32 {
+        self.root
+            .or_else(|| self.tmux.as_deref().and_then(tmux_pane_pid))
+            // pane gone: nothing below tabit is that tab's, so nothing is signalled
+            .unwrap_or(std::process::id() as i32)
+    }
+}
+
 thread_local! {
     static GTK_APP: RefCell<Option<Rc<RefCell<TabitApp>>>> = const { RefCell::new(None) };
+    /// The main window, readable while the app itself is borrowed.
+    static MAIN_WIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The main tabit window, once `TabitApp::launch` made it (GTK thread only).
+pub fn main_window() -> Option<*mut c_void> {
+    let w = MAIN_WIN.with(|c| c.get());
+    (w != 0).then_some(w as *mut c_void)
 }
 
 fn manifests() -> &'static ManifestStore {
@@ -89,10 +147,49 @@ pub struct TabEntry {
     pub ai_tracker: AiTracker,
     pub last_status: String,
     pub needs_ack: bool,
+    /// When it was last woken (monotonic secs), for the wake grace.
+    pub woke_at: Option<f64>,
+    /// When it last worked (wall secs): the idle tab used longest ago
+    /// sleeps first.
+    pub last_busy: f64,
+    /// Chat lines that came while it slept or woke: typed once it is up.
+    pub held_lines: Vec<String>,
 }
 
 impl TabEntry {
+    /// The name its hooks write under: its tmux session, else its tab id
+    /// (given to a plain AI tab as `TABIT_AGENT`).
+    pub fn hook_key(&self) -> String {
+        self.saved.tmux_session().unwrap_or_else(|| self.id.clone())
+    }
+
     fn cli_hint(&self) -> &str {
+        // An `ai-{cli}-...` session names its CLI (Python `_tmux_ai_cli`);
+        // the argv also holds the folder, which may contain "codex" etc.
+        if let Some(sess) = self.saved.tmux_session() {
+            if let Some(cli) = sess
+                .strip_prefix("ai-")
+                .and_then(|r| r.split('-').next())
+            {
+                for known in ["claude", "codex", "grok", "agy"] {
+                    if cli == known {
+                        return known;
+                    }
+                }
+            }
+        }
+        // the program word of the command (Python `_ai_cli_path_of`): a
+        // folder named "codex-x" inside `cd ...` is not the program
+        if let Some(prog) = crate::ai_launch::ai_cli_path_of(&self.saved.argv)
+            .map(|(cli, _)| cli)
+            .or_else(|| parse_ai_cmd(&self.saved.argv).map(|i| i.cli))
+        {
+            for known in ["claude", "codex", "grok", "agy"] {
+                if cli_prog(&prog) == known {
+                    return known;
+                }
+            }
+        }
         for tok in &self.saved.argv {
             if tok.contains("codex") {
                 return "codex";
@@ -127,9 +224,7 @@ pub struct TabitApp {
     pub win: *mut c_void,
     pub css_provider: *mut c_void,
     pub main_paned: *mut c_void,
-    pub content_paned: *mut c_void,
-    pub left_frame: *mut c_void,
-    pub right_frame: *mut c_void,
+    pub content_frame: *mut c_void,
     pub listbox: *mut c_void,
     pub search_entry: *mut c_void,
     pub find_bar: *mut c_void,
@@ -141,10 +236,7 @@ pub struct TabitApp {
     pub keys: KeyMap,
     pub commands: Vec<QuickCmd>,
     pub tabs: Vec<TabEntry>,
-    pub active_left: Option<String>,
-    pub active_right: Option<String>,
-    pub split_on: bool,
-    pub focus_pane: &'static str,
+    pub active_tab: Option<String>,
     pub sessions_unreadable: bool,
     pub filter_text: String,
     pub pressure_guard: PressureGuard,
@@ -152,12 +244,15 @@ pub struct TabitApp {
     pub mirror_poller: Option<MirrorPoller>,
     pub chat_service: Option<Arc<ChatService>>,
     pub bridge: Option<Arc<dyn TabitBridge>>,
-    pub tailscale_published: bool,
+    /// Remote's Tailscale setup and publish (remote_setup.rs).
+    pub remote: crate::remote_setup::RemoteSetup,
     pub update_state: Arc<Mutex<Option<Value>>>,
     pub no_remote: bool,
     pub data_dir: PathBuf,
     pub cfg_dir: PathBuf,
     pub server_owner: String,
+    /// Sidebar chrome: last tab, picked tabs, toasts (`chrome.rs`).
+    pub chrome: crate::chrome::ChromeState,
 }
 
 impl TabitApp {
@@ -165,7 +260,8 @@ impl TabitApp {
         let css_provider = tabit_vte::gtk::install_app_css_provider();
         let cfg_dir = config_dir();
         let data_dir = resolve_data_dir();
-        let settings = load_settings(&cfg_dir.join("settings.json"));
+        let mut settings = load_settings(&cfg_dir.join("settings.json"));
+        migrate_update_channel(&cfg_dir.join("settings.json"), &mut settings);
         let theme_key = settings
             .get("theme")
             .and_then(|v| v.as_str())
@@ -176,35 +272,36 @@ impl TabitApp {
             .unwrap_or(10) as i32;
         tabit_vte::gtk::load_css(css_provider, &build_theme_css(theme_key, ui_sz));
 
+        // Python main: the dark variant, so menus and entries draw dark
+        crate::chrome::prefer_dark_theme();
         let win = unsafe { gtk_window_new(0) };
         unsafe {
             gtk_window_set_title(win, cstr("tabit").as_ptr());
             gtk_window_set_default_size(win, 1100, 700);
-            if let Ok(svg) = fs::read(data_dir.join("tabit.svg")) {
-                let pb = pixbuf_from_svg(&svg, 64);
-                if !pb.is_null() {
-                    gtk_window_set_icon(win, pb);
-                    tabit_vte::gtk::g_object_unref(pb);
-                }
-            }
         }
+        crate::chrome::set_app_icon(win, &data_dir);
 
         let sidebar = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 2) };
         add_class(sidebar, "sidebar");
-        unsafe { gtk_widget_set_size_request(sidebar, 195, -1) };
+        unsafe { gtk_widget_set_size_request(sidebar, 175, -1) }; // Python min width
 
         let hdr = unsafe { gtk_label_new(cstr("SESSIONS").as_ptr()) };
         add_class(hdr, "section");
         unsafe { gtk_label_set_xalign(hdr, 0.0) };
 
+        // Rust only (Python has no filter): always shown above the list,
+        // so it is easy to find; it never takes the keyboard at start
         let search_entry = unsafe { gtk_entry_new() };
+        add_class(search_entry, "tab-filter");
         unsafe {
             gtk_entry_set_placeholder_text(search_entry, cstr("Filter tabs...").as_ptr());
             gtk_box_pack_start(sidebar, hdr, 0, 0, 0);
-            gtk_box_pack_start(sidebar, search_entry, 0, 0, 2);
+            gtk_box_pack_start(sidebar, search_entry, 0, 0, 0);
         }
 
         let listbox = unsafe { gtk_list_box_new() };
+        // click selects without grabbing focus (Python: no focus ring flash)
+        unsafe { crate::chrome::ffi::gtk_widget_set_focus_on_click(listbox, 0) };
         let sb_scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
         unsafe {
             gtk_scrolled_window_set_policy(sb_scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -212,79 +309,22 @@ impl TabitApp {
             gtk_box_pack_start(sidebar, sb_scroll, 1, 1, 0);
         }
 
-        // Scrollable bottom button bar so narrow sidebar never squeezes VTE
-        let adder_scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
-        let adder = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3) };
-        add_class(adder, "adder");
-        let btn_shell = unsafe { gtk_button_new_with_label(cstr("+Shell").as_ptr()) };
-        let btn_ai = unsafe { gtk_button_new_with_label(cstr("+AI").as_ptr()) };
-        let btn_note = unsafe { gtk_button_new_with_label(cstr("+Note").as_ptr()) };
-        let btn_connect = unsafe { gtk_button_new_with_label(cstr("+Conn").as_ptr()) };
-        let btn_split = unsafe { gtk_button_new_with_label(cstr("Split").as_ptr()) };
-        let btn_settings = unsafe { gtk_button_new_with_label(cstr("Settings").as_ptr()) };
-        let btn_chat = unsafe { gtk_button_new_with_label(cstr("Chat").as_ptr()) };
-        for b in [
-            btn_shell,
-            btn_ai,
-            btn_note,
-            btn_connect,
-            btn_split,
-            btn_settings,
-            btn_chat,
-        ] {
-            unsafe {
-                gtk_widget_set_can_focus(b, 0);
-                gtk_box_pack_start(adder, b, 0, 0, 0);
-            }
-        }
-        unsafe {
-            gtk_scrolled_window_set_policy(adder_scroll, GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-            gtk_container_add(adder_scroll, adder);
-            gtk_box_pack_start(sidebar, adder_scroll, 0, 0, 0);
-        }
+        // The "+" buttons, Settings… and the Remote label are built once
+        // the app exists (chrome::build_adder), below the list.
 
-        // Right content area: Find bar + split frames (direct child frames, NEVER GtkStack around VTE)
+        // Right content area: Find bar + content frame (direct child frame, NEVER GtkStack around VTE)
         let right_col = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
-        let find_bar = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
-        add_class(find_bar, "find-bar");
-        let find_entry = unsafe { gtk_entry_new() };
-        unsafe {
-            gtk_entry_set_placeholder_text(find_entry, cstr("Search terminal output...").as_ptr());
-        }
-        let find_prev_btn = unsafe { gtk_button_new_with_label(cstr("Prev").as_ptr()) };
-        let find_next_btn = unsafe { gtk_button_new_with_label(cstr("Next").as_ptr()) };
-        let find_close_btn = unsafe { gtk_button_new_with_label(cstr("x").as_ptr()) };
-        unsafe {
-            gtk_box_pack_start(find_bar, find_entry, 1, 1, 0);
-            gtk_box_pack_start(find_bar, find_prev_btn, 0, 0, 0);
-            gtk_box_pack_start(find_bar, find_next_btn, 0, 0, 0);
-            gtk_box_pack_start(find_bar, find_close_btn, 0, 0, 0);
-            gtk_widget_set_no_show_all(find_bar, 1);
-            gtk_widget_hide(find_bar);
-            gtk_box_pack_start(right_col, find_bar, 0, 0, 0);
-        }
+        // Python `_build_term_search_bar` (chrome.rs)
+        let (find_bar, find_entry, find_parts) = crate::chrome::build_find_bar();
+        unsafe { gtk_box_pack_start(right_col, find_bar, 0, 0, 0) };
 
-        let left_frame = unsafe { gtk_frame_new(ptr::null()) };
-        let right_frame = unsafe { gtk_frame_new(ptr::null()) };
+        // One page shown at a time; the frame holds it
+        let content_frame = unsafe { gtk_frame_new(ptr::null()) };
         unsafe {
-            gtk_frame_set_shadow_type(left_frame, GTK_SHADOW_NONE);
-            gtk_frame_set_shadow_type(right_frame, GTK_SHADOW_NONE);
-            gtk_widget_set_hexpand(left_frame, 1);
-            gtk_widget_set_vexpand(left_frame, 1);
-            gtk_widget_set_hexpand(right_frame, 1);
-            gtk_widget_set_vexpand(right_frame, 1);
-            gtk_widget_set_no_show_all(right_frame, 1);
-            gtk_widget_hide(right_frame);
-        }
-        add_class(left_frame, "pane-frame");
-        add_class(right_frame, "pane-frame");
-
-        let content_paned = unsafe { gtk_paned_new(GTK_ORIENTATION_HORIZONTAL) };
-        add_class(content_paned, "content-split");
-        unsafe {
-            gtk_paned_pack1(content_paned, left_frame, 1, 1);
-            gtk_paned_pack2(content_paned, right_frame, 1, 1);
-            gtk_box_pack_start(right_col, content_paned, 1, 1, 0);
+            gtk_frame_set_shadow_type(content_frame, GTK_SHADOW_NONE);
+            gtk_widget_set_hexpand(content_frame, 1);
+            gtk_widget_set_vexpand(content_frame, 1);
+            gtk_box_pack_start(right_col, content_frame, 1, 1, 0);
         }
 
         // Bottom scrollable quick-command bar (~/.config/tabit/commands.json)
@@ -302,7 +342,7 @@ impl TabitApp {
         unsafe {
             gtk_paned_pack1(main_paned, sidebar, 0, 0);
             gtk_paned_pack2(main_paned, right_col, 1, 1);
-            gtk_paned_set_position(main_paned, 250);
+            gtk_paned_set_position(main_paned, 200); // Python SIDEBAR_WIDTH
             gtk_container_add(win, main_paned);
         }
 
@@ -320,10 +360,6 @@ impl TabitApp {
                     .collect()
             })
             .unwrap_or_default();
-        let split_on = settings
-            .get("split_enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
         let keys = KeyMap::load(&cfg_dir.join("keys.json"));
         let commands = load_commands(&cfg_dir.join("commands.json"));
 
@@ -331,9 +367,7 @@ impl TabitApp {
             win,
             css_provider,
             main_paned,
-            content_paned,
-            left_frame,
-            right_frame,
+            content_frame,
             listbox,
             search_entry,
             find_bar,
@@ -345,10 +379,7 @@ impl TabitApp {
             keys,
             commands,
             tabs: Vec::new(),
-            active_left: None,
-            active_right: None,
-            split_on,
-            focus_pane: "left",
+            active_tab: None,
             sessions_unreadable: false,
             filter_text: String::new(),
             pressure_guard: PressureGuard::new(),
@@ -356,32 +387,31 @@ impl TabitApp {
             mirror_poller: None,
             chat_service: None,
             bridge: None,
-            tailscale_published: false,
+            remote: Default::default(),
             update_state: Arc::new(Mutex::new(None)),
             no_remote,
             data_dir,
             cfg_dir,
             server_owner: String::new(),
+            chrome: Default::default(),
         }));
 
+        app.borrow_mut().chrome.find = find_parts;
+        // Python `adders`: "+" grid, Settings…/Shortcuts…, Remote label
+        let (adder, remote_label) = crate::chrome::build_adder(&app);
+        unsafe { gtk_box_pack_start(sidebar, adder, 0, 0, 0) };
+        app.borrow_mut().remote.label = remote_label as usize;
         GTK_APP.with(|cell| {
             *cell.borrow_mut() = Some(Rc::clone(&app));
         });
+        MAIN_WIN.with(|c| c.set(win as usize));
 
         // Wire signals
-        Self::connect_ui_signals(
-            &app,
-            btn_shell,
-            btn_ai,
-            btn_note,
-            btn_connect,
-            btn_split,
-            btn_settings,
-            btn_chat,
-            find_prev_btn,
-            find_next_btn,
-            find_close_btn,
-        );
+        Self::connect_ui_signals(&app);
+
+        // screen.sh for serial tabs, timers (chrome.rs)
+        crate::serial::ensure_screen_sh(&crate::serial::screen_sh_path(&app.borrow().cfg_dir));
+        crate::chrome::install(&app);
 
         // Start in-process tabit-server (unless --no-remote)
         if !no_remote {
@@ -404,42 +434,33 @@ impl TabitApp {
             true
         });
 
-        let show_split = app.borrow().split_on;
-        let first_row = app.borrow().tabs.first().map(|t| t.row);
+        // Python selects the last restored tab, or its header when its
+        // group is folded. An AI tab restored as exited waits for Resume:
+        // do not open it first.
+        let first_row = app.borrow().start_row();
         unsafe {
             gtk_widget_show_all(win);
-            if show_split {
-                gtk_widget_show(right_frame);
-            }
             if let Some(row) = first_row {
                 gtk_list_box_select_row(listbox, row);
             }
             gtk_window_present(win);
         }
+        app.borrow().sync_chat_button();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn connect_ui_signals(
-        app: &Rc<RefCell<TabitApp>>,
-        btn_shell: *mut c_void,
-        btn_ai: *mut c_void,
-        btn_note: *mut c_void,
-        btn_connect: *mut c_void,
-        btn_split: *mut c_void,
-        btn_settings: *mut c_void,
-        btn_chat: *mut c_void,
-        find_prev_btn: *mut c_void,
-        find_next_btn: *mut c_void,
-        find_close_btn: *mut c_void,
-    ) {
+    fn connect_ui_signals(app: &Rc<RefCell<TabitApp>>) {
         let win = app.borrow().win;
         let listbox = app.borrow().listbox;
         let search_entry = app.borrow().search_entry;
-        let find_entry = app.borrow().find_entry;
 
         let a_del = Rc::clone(app);
         connect_event(win, "delete-event", move |_| {
-            a_del.borrow_mut().on_quit();
+            if !Self::confirm_all_notes(&a_del) {
+                return true; // Cancel: keep tabit open
+            }
+            if let Ok(mut m) = a_del.try_borrow_mut() {
+                m.on_quit();
+            }
             unsafe { gtk_main_quit() };
             false
         });
@@ -461,79 +482,49 @@ impl TabitApp {
             }
         });
 
-        let a_sh = Rc::clone(app);
-        connect_void(btn_shell, "clicked", move || {
-            Self::run_prompt_new_shell(&a_sh);
-        });
-        let a_ai = Rc::clone(app);
-        connect_void(btn_ai, "clicked", move || {
-            Self::run_prompt_new_ai(&a_ai);
-        });
-        let a_nt = Rc::clone(app);
-        connect_void(btn_note, "clicked", move || {
-            Self::run_prompt_new_note(&a_nt);
-        });
-        let a_cn = Rc::clone(app);
-        connect_void(btn_connect, "clicked", move || {
-            Self::run_prompt_new_connect(&a_cn);
-        });
-        let a_sp = Rc::clone(app);
-        connect_void(btn_split, "clicked", move || {
-            if let Ok(mut m) = a_sp.try_borrow_mut() {
-                m.toggle_split();
-            }
-        });
-        let settings_ui = Rc::clone(app);
-        let a_keys = Rc::clone(app);
-        connect_void(btn_settings, "clicked", move || {
-            let win_ptr = settings_ui.borrow().win;
-            let a_cb = Rc::clone(&a_keys);
-            show_settings_dialog(win_ptr, move |updated| {
-                if let Ok(mut app_m) = a_cb.try_borrow_mut() {
-                    app_m.apply_settings(updated);
-                    app_m.keys = KeyMap::load(&app_m.cfg_dir.join("keys.json"));
-                }
-            });
-        });
-        let a_ch = Rc::clone(app);
-        connect_void(btn_chat, "clicked", move || {
-            if let Ok(b) = a_ch.try_borrow() {
-                b.open_remote_browser();
-            }
-        });
-
-        let a_fp = Rc::clone(app);
-        connect_void(find_prev_btn, "clicked", move || {
-            if let Ok(b) = a_fp.try_borrow() {
-                b.terminal_find(false);
-            }
-        });
-        let a_fn = Rc::clone(app);
-        connect_void(find_next_btn, "clicked", move || {
-            if let Ok(b) = a_fn.try_borrow() {
-                b.terminal_find(true);
-            }
-        });
-        let a_fa = Rc::clone(app);
-        connect_void(find_entry, "activate", move || {
-            if let Ok(b) = a_fa.try_borrow() {
-                b.terminal_find(true);
-            }
-        });
-        let a_fc = Rc::clone(app);
-        connect_void(find_close_btn, "clicked", move || {
-            if let Ok(b) = a_fc.try_borrow() {
-                unsafe { gtk_widget_hide(b.find_bar) };
-                b.focus_active_content();
-            }
-        });
-
         // Keyboard shortcuts on main window (drops any RefCell borrow before modal dialogs)
         let a_key = Rc::clone(app);
         connect_event(win, "key-press-event", move |ev| {
             let (kv, state) = event_key(ev);
             Self::dispatch_window_key(&a_key, kv, state)
         });
+    }
+
+    /// Settings… in the sidebar foot.
+    pub(crate) fn settings_clicked(app: &Rc<RefCell<TabitApp>>) {
+        let Ok(win_ptr) = app.try_borrow().map(|b| b.win) else { return };
+        let a_cb = Rc::clone(app);
+        show_settings_dialog(win_ptr, move |updated| {
+            if let Ok(mut app_m) = a_cb.try_borrow_mut() {
+                // Save is a fresh go for Remote's setup: it may ask again
+                app_m.remote_fresh();
+                app_m.apply_settings(updated);
+                app_m.keys = KeyMap::load(&app_m.cfg_dir.join("keys.json"));
+                app_m.refresh_accel_labels();
+                app_m.sync_chat_button();
+            }
+        });
+    }
+
+    /// Chat… (Rust only): Tabit Chat in the browser.
+    pub(crate) fn chat_clicked(app: &Rc<RefCell<TabitApp>>) {
+        let Ok((win, up)) = app.try_borrow().map(|b| (b.win, b.server.is_some())) else {
+            return;
+        };
+        if !up {
+            // remote off (the default), or its server could not start:
+            // the page would not load
+            show_message(
+                win,
+                "Tabit Chat is off",
+                "Tabit Chat runs on tabit's web server, which is off.\n\
+                 Turn on \"Enable Remote & Tabit Chat web server\" in Settings > AI & Remote.",
+            );
+            return;
+        }
+        if let Ok(b) = app.try_borrow() {
+            b.open_remote_browser();
+        }
     }
 
     pub fn sync_server(&mut self) {
@@ -549,35 +540,42 @@ impl TabitApp {
             if let Some(srv) = self.server.take() {
                 srv.stop();
             }
-            if self.tailscale_published {
-                self.tailscale_published = false;
-                std::thread::spawn(|| {
-                    let _ = tailscale::serve_unpublish();
-                });
-            }
+            // Tailscale's side: setup stops; tabit's own Serve mapping goes
+            self.remote_off();
             return;
         }
         if self.server.is_some() {
+            // on again after a decline, or a failed setup: try again
+            self.remote_wanted();
             return;
         }
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let sock = runtime_dir.join("tabit-remote.sock");
-        let owner = tailscale::query_status()
-            .map(|s| s.login_name)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "chris".to_string()));
+        // No owner until Remote is published (remote_setup.rs): the socket
+        // refuses every request until then, as Python's does.
+        let owner = String::new();
         self.server_owner = owner.clone();
         let key_path = self.cfg_dir.join("remote-local-key");
+        // no key: the local door is not opened at all
         let local_key = ensure_local_key_file(&key_path);
-        let local_port = std::env::var("TABIT_LOCAL_PORT").unwrap_or_else(|_| "47810".to_string());
+        let local_bind = local_key.as_ref().map(|_| {
+            let port = std::env::var("TABIT_LOCAL_PORT").unwrap_or_else(|_| "47810".to_string());
+            format!("127.0.0.1:{port}")
+        });
 
         let bridge: Arc<dyn TabitBridge> = Arc::new(GtkTabitBridge::new(
             share_dir(),
             self.data_dir.clone(),
             self.cfg_dir.clone(),
             Box::new(|cmd| {
+                // asks GitHub here, on the server's worker thread, not on the GTK thread
+                if let GuiCommand::Admin { op, body } = &cmd {
+                    if op == "update-check" {
+                        return Ok(remote_update_check(body));
+                    }
+                }
                 GtkTabitBridge::dispatch_on_idle(move || {
                     GTK_APP.with(|cell| {
                         let b = cell.borrow();
@@ -599,8 +597,8 @@ impl TabitApp {
             ServerConfig {
                 unix_sock: Some(sock.clone()),
                 owner,
-                local_bind: Some(format!("127.0.0.1:{local_port}")),
-                local_key,
+                local_bind,
+                local_key: local_key.unwrap_or_default(),
             },
         ) {
             let mp = MirrorPoller::start(Arc::clone(&bridge), Arc::clone(&chat), Some(hooks_dir()));
@@ -608,18 +606,16 @@ impl TabitApp {
             self.server = Some(srv);
             self.chat_service = Some(chat);
             self.bridge = Some(bridge);
-            if !self.no_remote && std::env::var_os("TABIT_NO_TAILSCALE").is_none() {
-                self.tailscale_published = true;
-                std::thread::spawn(move || {
-                    let _ = tailscale::serve_publish(&sock);
-                });
-            }
+            // get Tailscale ready (asking first) and publish the socket
+            self.remote_on(sock);
         }
     }
 
     fn open_remote_browser(&self) {
         let key_path = self.cfg_dir.join("remote-local-key");
-        let key = ensure_local_key_file(&key_path);
+        let Some(key) = ensure_local_key_file(&key_path) else {
+            return;
+        };
         let port = self
             .server
             .as_ref()
@@ -633,9 +629,10 @@ impl TabitApp {
         let (saved, unreadable) = load_saved_tabs(&self.cfg_dir.join("sessions.json"));
         self.sessions_unreadable = unreadable;
         if saved.is_empty() && !unreadable {
+            // Python `_on_add_shell`: "shell", its subtitle the live folder
             let def = SavedTab {
-                label: "bash".to_string(),
-                sub: "~".to_string(),
+                label: "shell".to_string(),
+                sub: String::new(),
                 icon: "utilities-terminal-symbolic".to_string(),
                 argv: vec![default_shell()],
                 cwd: "~".to_string(),
@@ -645,15 +642,35 @@ impl TabitApp {
                 ai_sessions: None,
                 tg: None,
                 hunt: false,
-                track_cwd: false,
+                track_cwd: true,
                 extra: Map::new(),
             };
             self.add_tab(def, true);
         } else {
-            for s in saved {
-                let deferred = s.asleep;
-                self.add_tab(s, !deferred);
+            // Python: a one-time move from the old global switch: tabs saved
+            // before each tab kept its own choice start fresh once more
+            let migrate = self.settings.get("ai_fresh_on_restore").and_then(|v| v.as_bool()).unwrap_or(false)
+                && !self.settings.get("ai_resume_per_tab").and_then(|v| v.as_bool()).unwrap_or(false);
+            for mut s in saved {
+                if s.is_ai() {
+                    // each AI tab runs its own saved choice, rewrapped so an
+                    // older wrapper gets exact targets and its own scope
+                    s.argv = restore_ai_argv(&s.argv, &s.cwd, migrate);
+                }
+                let exited = s.saved_exited();
+                let deferred = s.asleep || exited;
+                let id = self.add_tab(s, !deferred);
+                if exited {
+                    self.mark_exited(&id);
+                }
             }
+        }
+        // Python writes this on every start, so the one-time move runs once
+        if !self.settings.get("ai_resume_per_tab").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let mut p = Map::new();
+            p.insert("ai_resume_per_tab".into(), json!(true));
+            let _ = save_settings(&self.cfg_dir.join("settings.json"), &p);
+            self.settings.insert("ai_resume_per_tab".into(), json!(true));
         }
         self.rebuild_sidebar();
     }
@@ -673,59 +690,34 @@ impl TabitApp {
         if saved.tg_id() != Some(id.as_str()) {
             saved.tg = Some(json!(id));
         }
-        let row = unsafe { gtk_list_box_row_new() };
+        // Python `_make_sidebar_row` (groups_ui.rs); the tooltip is the
+        // command line, as in Python
+        let parts = crate::groups_ui::build_tab_row(&saved.label, &saved.sub, &saved.icon, &saved.argv.join(" "));
+        let (row, group_bar, title_lbl, sub_lbl, status_lbl, close_btn) =
+            (parts.row, parts.group_bar, parts.title, parts.sub, parts.glyph, parts.close);
         unsafe { g_object_ref_sink(row) };
-
-        let hbox = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5) };
-        let group_bar = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
-        add_class(group_bar, "group-bar");
         if let Some(ref c) = saved.color {
             add_class(group_bar, &format!("grp-{c}"));
         }
-        unsafe { gtk_widget_set_size_request(group_bar, 4, -1) };
-
-        let text_col = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 1) };
-        let title_lbl = unsafe { gtk_label_new(cstr(&saved.label).as_ptr()) };
-        let sub_lbl = unsafe { gtk_label_new(cstr(&saved.sub).as_ptr()) };
-        add_class(sub_lbl, "session-sub");
-        unsafe {
-            gtk_label_set_xalign(title_lbl, 0.0);
-            gtk_label_set_xalign(sub_lbl, 0.0);
-            gtk_label_set_ellipsize(title_lbl, 3); // PANGO_ELLIPSIZE_END
-            gtk_label_set_ellipsize(sub_lbl, 3);
-            gtk_box_pack_start(text_col, title_lbl, 0, 0, 0);
-            if !saved.sub.is_empty() {
-                gtk_box_pack_start(text_col, sub_lbl, 0, 0, 0);
-            } else {
-                gtk_widget_set_no_show_all(sub_lbl, 1);
-                gtk_widget_hide(sub_lbl);
-            }
+        // a shell's live folder; it follows the shell (chrome.rs)
+        crate::chrome::set_row_sub(sub_lbl, &crate::chrome::shown_sub(&saved));
+        if saved.asleep && saved.is_ai() && !saved.sub.is_empty() {
+            crate::chrome::set_row_sub(sub_lbl, ASLEEP_SUB);
         }
-
-        let status_lbl = unsafe { gtk_label_new(cstr(if saved.asleep { "zz" } else { "" }).as_ptr()) };
-        add_class(status_lbl, "agent-status-glyph");
-        let close_btn = unsafe { gtk_button_new_with_label(cstr("×").as_ptr()) };
-        add_class(close_btn, "close");
-        unsafe {
-            gtk_widget_set_can_focus(close_btn, 0);
-            gtk_box_pack_start(hbox, group_bar, 0, 0, 0);
-            gtk_box_pack_start(hbox, text_col, 1, 1, 0);
-            gtk_box_pack_start(hbox, status_lbl, 0, 0, 0);
-            gtk_box_pack_end(hbox, close_btn, 0, 0, 0);
-            gtk_container_add(row, hbox);
+        if saved.asleep {
+            set_status_glyph(status_lbl, "asleep");
         }
 
         let id_close = id.clone();
         connect_void(close_btn, "clicked", move || {
             GTK_APP.with(|cell| {
                 if let Some(ref rc) = *cell.borrow() {
-                    if let Ok(mut app) = rc.try_borrow_mut() {
-                        app.close_tab(&id_close, true);
-                    }
+                    Self::close_tab_confirmed(rc, &id_close);
                 }
             });
         });
 
+        crate::groups_ui::enable_row_dnd(row, crate::groups_ui::RowKey::Tab(id.clone()));
         let id_ctx = id.clone();
         connect_event(row, "button-press-event", move |ev| {
             let (btn, _st) = event_button(ev);
@@ -755,6 +747,11 @@ impl TabitApp {
         } else {
             None
         };
+        if let Some(TabContent::Note(ref np)) = content {
+            // Python: the path as tooltip, why it is not loaded in the
+            // subtitle, and " *" on the name while unsaved (chrome.rs)
+            crate::chrome::dress_note_row(&id, np, row, title_lbl, sub_lbl, &saved);
+        }
 
         self.tabs.push(TabEntry {
             id: id.clone(),
@@ -771,6 +768,9 @@ impl TabitApp {
             ai_tracker: AiTracker::default(),
             last_status: if spawn_now { "idle" } else { "asleep" }.to_string(),
             needs_ack: false,
+            woke_at: None,
+            last_busy: 0.0,
+            held_lines: Vec::new(),
         });
         id
     }
@@ -802,6 +802,7 @@ impl TabitApp {
 
         let pane = TerminalPane::new(sb, line_sp, font, font_sz);
         pane.term.set_colors(theme.fg, theme.bg, &theme.palette);
+        glue::attach_terminal(&pane.term);
 
         let id_exit = id.to_string();
         connect_int(pane.term.as_ptr(), "child-exited", move |_status| {
@@ -815,7 +816,12 @@ impl TabitApp {
         });
 
         let spawn_argv = spawn_argv_for(&saved.argv);
-        let cwd = expand_tilde(&saved.cwd);
+        let cwd_raw = expand_tilde(&saved.cwd);
+        let cwd = if std::path::Path::new(&cwd_raw).is_dir() {
+            cwd_raw
+        } else {
+            expand_tilde("~")
+        };
         let mut envv = std::env::vars()
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<String>>();
@@ -827,16 +833,37 @@ impl TabitApp {
                 envv.push(format!("TABIT_OWNER={}", self.server_owner));
             }
         }
-        let title_for_err = saved.label.clone();
-        pane.term.spawn_async(Some(&cwd), &spawn_argv, &envv, move |res| {
-            if let Err(e) = res {
-                eprintln!("[tabit] spawn {title_for_err} failed: {e}");
+        if saved.is_ai() {
+            // Python writes the hook files before each new AI tab
+            crate::hooks::ensure_all();
+            if saved.tmux_session().is_none() {
+                // a plain AI tab: its hooks name their status file after this;
+                // never inherit parent TMUX/TMUX_PANE which hooks prefer over TABIT_AGENT
+                envv.retain(|e| {
+                    !e.starts_with("TABIT_AGENT=")
+                        && !e.starts_with("TMUX=")
+                        && !e.starts_with("TMUX_PANE=")
+                });
+                envv.push(format!("TABIT_AGENT={id}"));
             }
+        }
+        if saved.track_cwd {
+            crate::chrome::watch_cwd(id, pane.term.as_ptr());
+        }
+        let title_for_err = saved.label.clone();
+        let pid_cell = Rc::clone(&pane.child_pid);
+        pane.term.spawn_async(Some(&cwd), &spawn_argv, &envv, move |res| match res {
+            // kept for the live folder (Python `_term_cwd`)
+            Ok(pid) => pid_cell.set(pid),
+            Err(e) => eprintln!("[tabit] spawn {title_for_err} failed: {e}"),
         });
         pane
     }
 
     pub fn rebuild_sidebar(&mut self) {
+        // a group's tabs sit together (groups_ui)
+        self.normalize_group_order();
+        crate::groups_ui::forget_headers();
         container_clear(self.listbox);
         let filter = self.filter_text.to_ascii_lowercase();
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -857,43 +884,14 @@ impl TabitApp {
             if let Some(ref color) = t.saved.color {
                 if seen_groups.insert(color.clone()) {
                     let collapsed = self.collapsed_groups.contains(color);
-                    let hdr_row = unsafe { gtk_list_box_row_new() };
-                    unsafe { gtk_list_box_row_set_selectable(hdr_row, 0) };
-                    add_class(hdr_row, "group-header");
-                    add_class(hdr_row, &format!("grp-{color}"));
-                    let box_h = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
-                    let chev = unsafe { gtk_label_new(cstr(if collapsed { "▸" } else { "▾" }).as_ptr()) };
-                    add_class(chev, "group-chevron");
-                    let lbl = unsafe {
-                        gtk_label_new(cstr(&group_label(color, Some(&Value::Object(self.group_names.clone())))).as_ptr())
-                    };
-                    add_class(lbl, "group-name");
+                    let name = group_label(color, Some(&Value::Object(self.group_names.clone())));
                     let cnt = counts.get(color).copied().unwrap_or(0);
-                    let cnt_lbl = unsafe { gtk_label_new(cstr(&format!("({cnt})")).as_ptr()) };
-                    add_class(cnt_lbl, "group-count");
-                    unsafe {
-                        gtk_label_set_xalign(lbl, 0.0);
-                        gtk_box_pack_start(box_h, chev, 0, 0, 0);
-                        gtk_box_pack_start(box_h, lbl, 1, 1, 0);
-                        gtk_box_pack_end(box_h, cnt_lbl, 0, 0, 0);
-                        gtk_container_add(hdr_row, box_h);
-                        gtk_container_add(self.listbox, hdr_row);
-                    }
-                    let c_click = color.clone();
-                    connect_event(hdr_row, "button-press-event", move |ev| {
-                        let (btn, _) = event_button(ev);
-                        if btn == 1 {
-                            GTK_APP.with(|cell| {
-                                if let Some(ref rc) = *cell.borrow() {
-                                    if let Ok(mut app) = rc.try_borrow_mut() {
-                                        app.toggle_group_collapse(&c_click);
-                                    }
-                                }
-                            });
-                            return true;
-                        }
-                        false
-                    });
+                    // Python `_make_group_header` (groups_ui.rs)
+                    let hdr_row = crate::groups_ui::build_group_header(color, &name, collapsed, cnt);
+                    unsafe { gtk_container_add(self.listbox, hdr_row) };
+                    // clicks, fold, menu and drag of headers: the list
+                    // handles them (groups_ui::install_listbox)
+                    crate::groups_ui::enable_row_dnd(hdr_row, crate::groups_ui::RowKey::Header(color.clone()));
                 }
                 if self.collapsed_groups.contains(color) && filter.is_empty() {
                     continue;
@@ -921,36 +919,41 @@ impl TabitApp {
             return;
         };
         let id = self.tabs[idx].id.clone();
-        self.mount_tab_in_focused_pane(&id);
+        self.chrome_tab_shown(&id);
+        self.mount_tab(&id);
     }
 
-    pub fn mount_tab_in_focused_pane(&mut self, id: &str) {
-        // Wake asleep tab lazily when clicked
+    pub fn mount_tab(&mut self, id: &str) {
+        // Wake asleep tab lazily when clicked (exited AI tabs wait for Resume tab)
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-            if !self.tabs[idx].started && self.tabs[idx].content.is_none() {
+            if !self.tabs[idx].started
+                && self.tabs[idx].content.is_none()
+                && self.tabs[idx].saved.is_ai()
+                && self.tabs[idx].saved.asleep
+                && !self.tabs[idx].exited
+            {
+                self.ai_wake(idx);
+            } else if !self.tabs[idx].started && self.tabs[idx].content.is_none() && !self.tabs[idx].exited {
                 self.tabs[idx].saved.asleep = false;
+                self.tabs[idx].exited = false;
+                remove_class(self.tabs[idx].row, "dead");
                 let tp = self.build_and_spawn_terminal(&self.tabs[idx].id, &self.tabs[idx].saved);
                 self.tabs[idx].content = Some(TabContent::Terminal(tp));
                 self.tabs[idx].started = true;
                 self.tabs[idx].last_status = "idle".to_string();
-                unsafe { gtk_label_set_text(self.tabs[idx].status_lbl, cstr("").as_ptr()) };
+                set_status_glyph(self.tabs[idx].status_lbl, "");
+                crate::chrome::set_row_sub(self.tabs[idx].sub_lbl, &crate::chrome::shown_sub(&self.tabs[idx].saved));
             }
             self.tabs[idx].needs_ack = false;
         }
 
-        let target_frame = if self.split_on && self.focus_pane == "right" {
-            self.active_right = Some(id.to_string());
-            self.right_frame
-        } else {
-            self.active_left = Some(id.to_string());
-            self.left_frame
-        };
+        self.active_tab = Some(id.to_string());
+        let target_frame = self.content_frame;
 
-        // Sync lazy WebKit2 previews across notes (0 MB when not visible in either pane)
+        // Sync lazy WebKit2 previews across notes (0 MB when not shown)
         for t in &self.tabs {
             if let Some(TabContent::Note(ref np)) = t.content {
-                let visible = self.active_left.as_deref() == Some(t.id.as_str())
-                    || (self.split_on && self.active_right.as_deref() == Some(t.id.as_str()));
+                let visible = self.active_tab.as_deref() == Some(t.id.as_str());
                 np.sync_visible(visible);
             }
         }
@@ -968,6 +971,8 @@ impl TabitApp {
                 self.focus_widget_of(t);
             }
         }
+        self.sync_window_title();
+        self.sync_cmd_bar_visible();
     }
 
     fn focus_widget_of(&self, t: &TabEntry) {
@@ -983,12 +988,7 @@ impl TabitApp {
             self.main_paned,
             self.tabs.first().map(|t| (t.group_bar, t.sub_lbl, t.close_btn)),
         );
-        let aid = if self.split_on && self.focus_pane == "right" {
-            self.active_right.as_deref().or(self.active_left.as_deref())
-        } else {
-            self.active_left.as_deref()
-        };
-        if let Some(id) = aid {
+        if let Some(id) = self.active_tab.as_deref() {
             if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
                 self.focus_widget_of(t);
             }
@@ -997,10 +997,17 @@ impl TabitApp {
 
     pub fn mark_exited(&mut self, id: &str) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            if t.saved.asleep {
+                // put to sleep for memory: its AI ended on purpose
+                return;
+            }
             t.exited = true;
             t.last_status = "exited".to_string();
             add_class(t.row, "dead");
-            unsafe { gtk_label_set_text(t.status_lbl, cstr("×").as_ptr()) };
+            // Python `_on_child_exited`: "exited" below the name; only an
+            // AI tab shows the ✕
+            crate::chrome::set_row_sub(t.sub_lbl, "exited");
+            set_status_glyph(t.status_lbl, if t.saved.is_ai() { "exited" } else { "" });
         }
     }
 
@@ -1008,23 +1015,23 @@ impl TabitApp {
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
-        let removed = self.tabs.remove(pos);
+        let mut removed = self.tabs.remove(pos);
         if kill_tmux {
-            if let Some(ref sess) = removed.saved.tmux_session() {
-                tmux_kill_session(sess);
+            if let Some(sess) = removed.saved.tmux_session() {
+                if should_kill_tmux_on_close(&sess, self.tabs.iter().map(|t| &t.saved)) {
+                    std::thread::spawn(move || tmux_kill_session(&sess));
+                }
             }
         }
+        crate::groups_ui::forget_row(removed.row);
+        removed.content = None;
         unsafe {
             gtk_widget_destroy(removed.row);
             tabit_vte::gtk::g_object_unref(removed.row);
         }
-        if self.active_left.as_deref() == Some(id) {
-            self.active_left = None;
-            container_clear(self.left_frame);
-        }
-        if self.active_right.as_deref() == Some(id) {
-            self.active_right = None;
-            container_clear(self.right_frame);
+        if self.active_tab.as_deref() == Some(id) {
+            self.active_tab = None;
+            container_clear(self.content_frame);
         }
         self.rebuild_sidebar();
         if let Some((next_id, next_row)) = self
@@ -1033,41 +1040,7 @@ impl TabitApp {
             .map(|t| (t.id.clone(), t.row))
         {
             unsafe { gtk_list_box_select_row(self.listbox, next_row) };
-            self.mount_tab_in_focused_pane(&next_id);
-        }
-        self.save_state_soon();
-    }
-
-    pub fn toggle_split(&mut self) {
-        self.split_on = !self.split_on;
-        unsafe {
-            if self.split_on {
-                gtk_widget_show(self.right_frame);
-                add_class(self.left_frame, "pane-split");
-                add_class(self.right_frame, "pane-split");
-                if self.active_right.is_none() {
-                    if let Some(other) = self
-                        .tabs
-                        .iter()
-                        .find(|t| Some(t.id.as_str()) != self.active_left.as_deref())
-                        .or_else(|| self.tabs.first())
-                    {
-                        self.active_right = Some(other.id.clone());
-                    }
-                }
-                if let Some(rid) = self.active_right.clone() {
-                    let prev_focus = self.focus_pane;
-                    self.focus_pane = "right";
-                    self.mount_tab_in_focused_pane(&rid);
-                    self.focus_pane = prev_focus;
-                }
-            } else {
-                container_clear(self.right_frame);
-                gtk_widget_hide(self.right_frame);
-                remove_class(self.left_frame, "pane-split");
-                remove_class(self.right_frame, "pane-split");
-                self.focus_pane = "left";
-            }
+            self.mount_tab(&next_id);
         }
         self.save_state_soon();
     }
@@ -1117,123 +1090,264 @@ impl TabitApp {
 
     pub fn tick_ai_monitor(&mut self) {
         let store = manifests();
-        let notify_on = self
-            .settings
-            .get("ai_notify")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let crit = self
-            .settings
-            .get("ai_notify_urgency")
-            .and_then(|v| v.as_str())
-            .unwrap_or("critical")
-            == "critical";
-        let selected_id = self.active_left.clone();
-
-        let tg_enabled = self
-            .settings
-            .get("telegram_enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let mut tg_alerts: Vec<(String, String)> = Vec::new();
+        let selected_id = self.active_tab.clone();
+        // (tab id, before, now) for the in-app cards (toasts.rs)
+        let mut changes: Vec<(String, String, String)> = Vec::new();
 
         for t in &mut self.tabs {
             if !t.saved.is_ai() {
                 continue;
             }
             let is_sel = selected_id.as_deref() == Some(t.id.as_str());
-            let sess = t.saved.tmux_session();
+            let key = t.hook_key();
             let lines = t
                 .vte()
                 .map(|v| v.bottom_lines(18))
                 .unwrap_or_default();
             let cli = t.cli_hint().to_string();
-            let title = t.saved.label.clone();
             let asleep = t.saved.asleep;
             let exited = t.exited;
             let prev_st = t.last_status.clone();
             let st = t.ai_tracker.update(
                 store,
                 &cli,
-                sess.as_deref(),
+                Some(key.as_str()),
                 &lines,
                 is_sel,
                 exited,
                 asleep,
-                notify_on,
-                &title,
-                crit,
             );
+            if st == "working" {
+                t.last_busy = wall_secs();
+            }
             if st != prev_st {
-                if tg_enabled && !is_sel && prev_st == "working" && (st == "ready" || st == "blocked") {
-                    let msg = if st == "blocked" {
-                        format!("[tabit] {title}: waiting for approval")
-                    } else {
-                        format!("[tabit] {title}: finished turn")
-                    };
-                    tg_alerts.push((title.clone(), msg));
-                }
-                for cls in ["working", "blocked", "idle", "ready", "subagents", "exited", "unknown"] {
-                    remove_class(t.status_lbl, cls);
-                }
-                add_class(t.status_lbl, &st);
-                let glyph = match st.as_str() {
-                    "working" => "▶",
-                    "blocked" => "?",
-                    "ready" => "✓",
-                    "asleep" => "zz",
-                    "exited" => "×",
-                    _ => "",
-                };
-                unsafe { gtk_label_set_text(t.status_lbl, cstr(glyph).as_ptr()) };
+                set_status_glyph(t.status_lbl, &st);
+                changes.push((t.id.clone(), prev_st, st.clone()));
                 t.last_status = st;
             }
         }
+        self.toasts_status_changes(changes);
 
-        if !tg_alerts.is_empty() {
-            let sec = load_telegram_secrets();
-            let client = TelegramClient::new(sec.bot_token, sec.chat_id);
-            if client.configured() {
-                std::thread::spawn(move || {
-                    for (_title, msg) in tg_alerts {
-                        let _ = client.send_message(&msg, None);
-                    }
-                });
-            }
-        }
+        self.type_held_lines();
+        self.ai_follow_sessions();
 
         let sleep_on = self
             .settings
             .get("ai_sleep_on_pressure")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        if self.pressure_guard.should_sleep_idle_ai(sleep_on) {
-            if let Some(cand) = self.tabs.iter_mut().find(|t| {
-                t.saved.is_ai()
-                    && !t.saved.asleep
-                    && Some(t.id.as_str()) != selected_id.as_deref()
-                    && matches!(t.last_status.as_str(), "idle" | "ready")
-            }) {
-                cand.saved.asleep = true;
-                cand.content = None;
-                cand.started = false;
-                cand.last_status = "asleep".to_string();
-                unsafe { gtk_label_set_text(cand.status_lbl, cstr("zz").as_ptr()) };
+        let now = PressureGuard::now();
+        if let Some(p) = self.pressure_guard.look(sleep_on, now, mem_pressure) {
+            let pick = (0..self.tabs.len())
+                .filter(|&i| self.can_sleep(i))
+                .map(|i| (i, self.last_used(i)))
+                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((i, _)) = pick {
+                eprintln!("[tabit] memory pressure {p:.0}%: {} sleeps", self.tabs[i].saved.label);
+                if self.ai_sleep(i) {
+                    self.pressure_guard.slept(now);
+                }
             }
         }
     }
 
-    fn show_tab_context_menu(&self, id: &str, ev: *const c_void) {
+    /// Type the chat lines held while a tab woke, once it is up.
+    fn type_held_lines(&mut self) {
+        for idx in 0..self.tabs.len() {
+            if self.tabs[idx].held_lines.is_empty() {
+                continue;
+            }
+            let t = &self.tabs[idx];
+            if t.exited {
+                eprintln!("[tabit] {} ended while waking: {} held line(s) dropped", t.saved.label, t.held_lines.len());
+                self.tabs[idx].held_lines.clear();
+                continue;
+            }
+            let up = t.started && !t.saved.asleep && t.vte().is_some() && !self.tab_waking(t);
+            if !held_lines_may_go(up, &t.last_status) {
+                continue;
+            }
+            let id = t.id.clone();
+            for line in std::mem::take(&mut self.tabs[idx].held_lines) {
+                let (code, out) = self.handle_bridge_cmd(GuiCommand::Act {
+                    id: id.clone(),
+                    op: "send".into(),
+                    body: json!({ "text": line }),
+                });
+                if code != 200 {
+                    eprintln!("[tabit] held line for {id} not typed: {out}");
+                }
+            }
+        }
+    }
+
+    /// When this AI tab last worked, or its conversation last changed.
+    fn last_used(&self, idx: usize) -> f64 {
+        let t = &self.tabs[idx];
+        let tx = resolve_tab_transcript(&hooks_dir(), &t.hook_key(), t.cli_hint(), &t.saved.argv);
+        let mtime = tx
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        t.last_busy.max(mtime)
+    }
+
+    /// The command that makes this AI tab go on with its conversation, or
+    /// None when it has none to go on with (then it must not sleep).
+    fn resume_argv_of(&self, idx: usize) -> Option<Vec<String>> {
+        let t = &self.tabs[idx];
+        let cli = t.cli_hint();
+        let tx = resolve_tab_transcript(&hooks_dir(), &t.hook_key(), cli, &t.saved.argv);
+        let projects = PathBuf::from(expand_tilde("~/.claude/projects"));
+        let sid = ai_resume_session(tx.as_deref(), &t.saved.argv, cli, &expand_tilde(&t.saved.cwd), &projects)?;
+        // Python's command form is rebuilt whole (`_ai_argv_with_session`):
+        // that session and nothing else
+        if crate::ai_launch::ai_cli_path_of(&t.saved.argv).is_some() {
+            return Some(crate::ai_launch::ai_argv_with_session(&t.saved.argv, &sid));
+        }
+        argv_with_resume(&t.saved.argv, cli, &sid)
+    }
+
+    /// Whether this AI tab can stop now and later go on with the same
+    /// conversation (Python `_ai_can_sleep`): it runs, waits for you (idle
+    /// or ready, never working, asking or with background work), is not on
+    /// screen, and has a conversation to resume.
+    fn can_sleep(&self, idx: usize) -> bool {
+        let t = &self.tabs[idx];
+        let shown = self.active_tab.as_deref() == Some(t.id.as_str());
+        let facts = SleepFacts {
+            is_ai: t.saved.is_ai(),
+            running: !t.exited && !t.saved.asleep && t.started && matches!(t.content, Some(TabContent::Terminal(_))),
+            status: &t.last_status,
+            shown,
+        };
+        // the costly checks (a /proc scan, transcript lookup) only when needed;
+        // a dev server it keeps up is running work too
+        may_sleep(&facts)
+            && bg_items(&hooks_dir(), &t.hook_key(), &bg_env()).is_empty()
+            && self.resume_argv_of(idx).is_some()
+    }
+
+    /// Stop this AI tab's agent to free memory (Python `_ai_sleep` +
+    /// `_ai_mark_asleep`): its command now resumes its conversation, its
+    /// tmux session (exact name) ends, its terminal goes, and it is saved
+    /// as `"asleep": true`. Opening it, or a chat line, wakes it.
+    fn ai_sleep(&mut self, idx: usize) -> bool {
+        let Some(argv) = self.resume_argv_of(idx) else {
+            return false;
+        };
+        let id = self.tabs[idx].id.clone();
+        let t = &mut self.tabs[idx];
+        let sess = t.saved.tmux_session();
+        t.saved.argv = argv;
+        t.saved.asleep = true;
+        if let Some(sess) = sess {
+            std::thread::spawn(move || tmux_kill_session(&sess));
+        }
+        // dropping the terminal also ends a plain (non-tmux) AI (SIGHUP)
+        t.content = None;
+        t.started = false;
+        t.last_status = "asleep".to_string();
+        set_status_glyph(t.status_lbl, "asleep");
+        crate::chrome::set_row_sub(t.sub_lbl, ASLEEP_SUB);
+        if self.active_tab.as_deref() == Some(id.as_str()) {
+            container_clear(self.content_frame);
+        }
+        self.save_state_soon();
+        true
+    }
+
+    /// Start a sleeping or exited AI tab again; its command resumes the
+    /// conversation (Python `_ai_wake`).
+    fn ai_wake(&mut self, idx: usize) {
+        if !self.tabs[idx].saved.asleep {
+            // an exited tab: go on with the conversation it had (read before
+            // its hook files are cleared below)
+            if let Some(argv) = self.resume_argv_of(idx) {
+                self.tabs[idx].saved.argv = argv;
+            }
+        }
+        let t = &mut self.tabs[idx];
+        if matches!(t.cli_hint(), "claude" | "grok") {
+            clear_hook_files(&hooks_dir(), &t.hook_key());
+        }
+        t.ai_tracker = AiTracker::default();
+        t.woke_at = Some(PressureGuard::now());
+        // not the first to sleep again before it is used
+        t.last_busy = wall_secs();
+        crate::chrome::set_row_sub(t.sub_lbl, &t.saved.sub);
+        let id = t.id.clone();
+        self.respawn_tab_terminal(&id);
+        self.tabs[idx].last_status = "unknown".to_string();
+        set_status_glyph(self.tabs[idx].status_lbl, "unknown");
+        self.save_state_soon();
+    }
+
+    /// True while a tab woken a moment ago may not be up yet.
+    fn tab_waking(&self, t: &TabEntry) -> bool {
+        let Some(at) = t.woke_at else {
+            return false;
+        };
+        let since = PressureGuard::now() - at;
+        if since >= WAKE_GRACE_SEC {
+            return false;
+        }
+        if matches!(t.cli_hint(), "claude" | "grok") {
+            return !hooks_dir().join(t.hook_key()).exists();
+        }
+        since < WAKE_NO_HOOKS_SEC
+    }
+
+    /// For a background-task stop of AI tab `id`: its hook key, its tmux
+    /// session, whether Claude's own panel may be used (Python: a tmux tab
+    /// that runs and is not working or asking), and the process the task
+    /// must run below (the tmux pane's AI, else tabit itself).
+    pub fn bg_info(&self, id: &str) -> Option<BgInfo> {
+        let t = self.tabs.iter().find(|t| t.id == id && t.saved.is_ai())?;
+        let tmux = t.saved.tmux_session();
+        let can_ui = tmux.is_some()
+            && !t.exited
+            && !t.saved.asleep
+            && !matches!(t.last_status.as_str(), "working" | "blocked");
+        let root = tmux.is_none().then_some(std::process::id() as i32);
+        Some(BgInfo { key: t.hook_key(), tmux, can_ui, root })
+    }
+
+    pub(crate) fn show_tab_context_menu(&self, id: &str, ev: *const c_void) {
+        // Python `_on_tab_button` right-click: Rename…, Resume /
+        // Background tasks for an AI tab, Group color ▸ (no split view here)
         let menu = unsafe { gtk_menu_new() };
-        let items = [
-            ("Rename tab", "rename"),
-            ("Move tab up", "up"),
-            ("Move tab down", "down"),
-            ("Set group color...", "color"),
-            ("Split right / focus left", "split"),
-            ("Put to sleep", "sleep"),
-            ("Close tab", "close"),
-        ];
+        let idx = self.tabs.iter().position(|t| t.id == id);
+        let is_ai = idx.is_some_and(|i| self.tabs[i].saved.is_ai());
+        let should_select = idx.is_some_and(|i| {
+            !self.tabs[i].saved.asleep && !self.tabs[i].exited && !self.can_sleep(i)
+        });
+        if should_select {
+            // Look up row by id inside idle_add so a remote close in between never dereferences a freed row
+            let id_sel = id.to_string();
+            idle_add(move || {
+                GTK_APP.with(|cell| {
+                    if let Some(ref rc) = *cell.borrow() {
+                        if let Ok(app) = rc.try_borrow() {
+                            if let Some(t) = app.tabs.iter().find(|t| t.id == id_sel) {
+                                unsafe { gtk_list_box_select_row(app.listbox, t.row) };
+                            }
+                        }
+                    }
+                });
+            });
+        }
+        let mut items: Vec<(&str, &str)> = vec![("Rename…", "rename")];
+        if let Some(i) = idx.filter(|_| is_ai) {
+            if self.tabs[i].exited {
+                items.push(("Resume tab", "resume"));
+            } else if self.can_sleep(i) {
+                // Rust only: Python sleeps tabs on memory pressure alone
+                items.push(("Put to sleep (frees memory)", "sleep"));
+            }
+        }
         for (lbl, op) in items {
             let mi = unsafe { gtk_menu_item_new_with_label(cstr(lbl).as_ptr()) };
             unsafe { gtk_menu_shell_append(menu, mi) };
@@ -1244,31 +1358,18 @@ impl TabitApp {
                     if let Some(ref rc) = *cell.borrow() {
                         match op_s.as_str() {
                             "rename" => Self::run_prompt_rename_tab(rc, &id_c),
-                            "color" => Self::run_prompt_set_group_color(rc, &id_c),
                             _ => {
                                 if let Ok(mut app) = rc.try_borrow_mut() {
+                                    let pos = app.tabs.iter().position(|x| x.id == id_c);
                                     match op_s.as_str() {
-                                        "up" => app.move_tab(&id_c, -1),
-                                        "down" => app.move_tab(&id_c, 1),
-                                        "close" => app.close_tab(&id_c, true),
                                         "sleep" => {
-                                            if let Some(t) = app.tabs.iter_mut().find(|x| x.id == id_c) {
-                                                t.saved.asleep = true;
-                                                t.content = None;
-                                                t.started = false;
-                                                t.last_status = "asleep".to_string();
-                                                unsafe { gtk_label_set_text(t.status_lbl, cstr("zz").as_ptr()) };
+                                            if let Some(i) = pos.filter(|&i| app.can_sleep(i)) {
+                                                app.ai_sleep(i);
                                             }
                                         }
-                                        "split" => {
-                                            app.active_right = Some(id_c.clone());
-                                            if !app.split_on {
-                                                app.toggle_split();
-                                            } else {
-                                                let prev = app.focus_pane;
-                                                app.focus_pane = "right";
-                                                app.mount_tab_in_focused_pane(&id_c);
-                                                app.focus_pane = prev;
+                                        "resume" => {
+                                            if let Some(i) = pos {
+                                                app.ai_wake(i);
                                             }
                                         }
                                         _ => {}
@@ -1280,20 +1381,84 @@ impl TabitApp {
                 });
             });
         }
-        let sep = unsafe { gtk_separator_menu_item_new() };
+        if is_ai {
+            self.append_bg_submenu(menu, id);
+        }
+        if let Some(i) = idx {
+            let used = crate::groups_ui::used_colors(&self.tabs.iter().map(|t| (t.id.clone(), t.saved.color.clone())).collect::<Vec<_>>());
+            crate::groups_ui::append_group_color_menu(menu, id, self.tabs[i].saved.color.as_deref(), &used, &self.group_names);
+        }
+        // Free the menu once it closes. "deactivate" comes before the chosen
+        // item's "activate", so destroy it from idle, after that handler.
+        let menu_addr = menu as usize;
+        let mut freed = false;
+        connect_void(menu, "deactivate", move || {
+            if !std::mem::replace(&mut freed, true) {
+                idle_add(move || unsafe { gtk_widget_destroy(menu_addr as *mut c_void) });
+            }
+        });
         unsafe {
-            gtk_menu_shell_append(menu, sep);
             gtk_widget_show_all(menu);
             gtk_menu_popup_at_pointer(menu, ev);
         }
     }
 
-    fn focused_tab_id(&self) -> Option<String> {
-        if self.split_on && self.focus_pane == "right" {
-            self.active_right.clone().or_else(|| self.active_left.clone())
-        } else {
-            self.active_left.clone()
+    /// Python v2.4.3 "Background tasks (N)" submenu: one Stop item per
+    /// stoppable task (a server shows its ports), the rest greyed out.
+    fn append_bg_submenu(&self, menu: *mut c_void, id: &str) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let items = bg_items(&hooks_dir(), &t.hook_key(), &bg_env());
+        if items.is_empty() {
+            return;
         }
+        let sub = unsafe { gtk_menu_new() };
+        let root = unsafe { gtk_menu_item_new_with_label(cstr(&format!("Background tasks ({})", items.len())).as_ptr()) };
+        unsafe { gtk_menu_item_set_submenu(root, sub) };
+        for it in &items {
+            let label = bg_menu_label(it);
+            let mi = unsafe { gtk_menu_item_new_with_label(cstr(&label).as_ptr()) };
+            if it.get("stoppable").and_then(|v| v.as_bool()) == Some(true) {
+                let id_c = id.to_string();
+                let task_id = it.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                connect_void(mi, "activate", move || {
+                    let info = GTK_APP.with(|cell| {
+                        let b = cell.borrow();
+                        let rc = b.as_ref()?;
+                        let app = rc.try_borrow().ok()?;
+                        app.bg_info(&id_c)
+                    });
+                    let Some(info) = info else {
+                        return;
+                    };
+                    let tid = task_id.clone();
+                    // the panel path waits for Claude's screen: off the GTK thread
+                    std::thread::spawn(move || {
+                        let (code, out) = agent_hook_bg_stop(
+                            &bg_env(),
+                            &hooks_dir(),
+                            &info.key,
+                            &tid,
+                            info.tmux.as_deref(),
+                            info.can_ui,
+                            info.root_pid(),
+                        );
+                        if code != 200 {
+                            eprintln!("[tabit] stop background task {tid}: {out}");
+                        }
+                    });
+                });
+            } else {
+                unsafe { gtk_widget_set_sensitive(mi, 0) };
+            }
+            unsafe { gtk_menu_shell_append(sub, mi) };
+        }
+        unsafe { gtk_menu_shell_append(menu, root) };
+    }
+
+    fn focused_tab_id(&self) -> Option<String> {
+        self.active_tab.clone()
     }
 
     fn step_tab(&mut self, delta: isize) {
@@ -1308,26 +1473,40 @@ impl TabitApp {
         let next = (cur_idx + delta).rem_euclid(n) as usize;
         let (next_id, row) = (self.tabs[next].id.clone(), self.tabs[next].row);
         unsafe { gtk_list_box_select_row(self.listbox, row) };
-        self.mount_tab_in_focused_pane(&next_id);
+        // row-selected cannot borrow the app now: tell chrome here
+        self.chrome_tab_shown(&next_id);
+        self.mount_tab(&next_id);
     }
 
     fn move_tab(&mut self, id: &str, delta: isize) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
-        let target = (idx as isize + delta).clamp(0, self.tabs.len().saturating_sub(1) as isize) as usize;
-        if target == idx {
+        // Python `_move_session`: groups stay whole (groups_ui)
+        let row = self.tabs[idx].row;
+        let mut st = self.group_state();
+        if let Some(c) = st.slots[idx].1.clone() {
+            st.collapsed.remove(&c); // a move inside a folded group unfolds it
+        }
+        let mut moved = false;
+        for _ in 0..delta.unsigned_abs() {
+            let Some(i) = st.slots.iter().position(|s| s.0 == id) else { break };
+            match crate::groups_ui::move_session(&st.slots, &st.collapsed, i, delta.signum()) {
+                Some(next) => {
+                    st.slots = next;
+                    moved = true;
+                }
+                None => break,
+            }
+        }
+        if !moved {
             return;
         }
-        let entry = self.tabs.remove(idx);
-        self.tabs.insert(target, entry);
-        let row = self.tabs[target].row;
-        self.rebuild_sidebar();
+        self.apply_group_state(st);
         unsafe { gtk_list_box_select_row(self.listbox, row) };
-        self.save_state_soon();
     }
 
-    fn set_tab_group_color(&mut self, id: &str, color: Option<String>, group_name: Option<String>) {
+    pub(crate) fn set_tab_group_color(&mut self, id: &str, color: Option<String>, group_name: Option<String>) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             if let Some(ref prev) = t.saved.color {
                 remove_class(t.group_bar, &format!("grp-{prev}"));
@@ -1349,66 +1528,17 @@ impl TabitApp {
         }
     }
 
-    fn run_prompt_set_group_color(app: &Rc<RefCell<TabitApp>>, id: &str) {
-        let (win, gnames, cur) = {
-            let b = app.borrow();
-            let cur = b
-                .tabs
-                .iter()
-                .find(|t| t.id == id)
-                .and_then(|t| t.saved.color.clone())
-                .unwrap_or_default();
-            (b.win, b.group_names.clone(), cur)
-        };
-        let dlg = unsafe { gtk_dialog_new() };
-        unsafe {
-            gtk_window_set_title(dlg, cstr("Set Group Color").as_ptr());
-            gtk_window_set_transient_for(dlg, win);
-            gtk_window_set_modal(dlg, 1);
-            gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-            gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-            gtk_dialog_add_button(dlg, cstr("Apply").as_ptr(), GTK_RESPONSE_OK);
-        }
-        let area = unsafe { gtk_dialog_get_content_area(dlg) };
-        let cb = unsafe { gtk_combo_box_text_new() };
-        unsafe { gtk_combo_box_text_append(cb, cstr("").as_ptr(), cstr("(ungrouped)").as_ptr()) };
-        let gn_val = Value::Object(gnames);
-        for (c, hx) in all_group_colors() {
-            let lbl = format!("{} ({hx})", group_label(c, Some(&gn_val)));
-            unsafe { gtk_combo_box_text_append(cb, cstr(c).as_ptr(), cstr(&lbl).as_ptr()) };
-        }
-        unsafe { gtk_combo_box_set_active_id(cb, cstr(&cur).as_ptr()) };
-        let name_e = unsafe { gtk_entry_new() };
-        unsafe {
-            gtk_entry_set_placeholder_text(name_e, cstr("Optional custom group label").as_ptr());
-            gtk_box_pack_start(area, gtk_label_new(cstr("Group color (77 choices):").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, cb, 0, 0, 2);
-            gtk_box_pack_start(area, name_e, 0, 0, 2);
-            gtk_widget_show_all(dlg);
-        }
-        let apply = if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
-            let col = unsafe { ptr_to_string(gtk_combo_box_get_active_id(cb)) };
-            let gn = unsafe { ptr_to_string(gtk_entry_get_text(name_e)) };
-            Some((col, gn))
-        } else {
-            None
-        };
-        unsafe { gtk_widget_destroy(dlg) };
-        if let Some((col, gn)) = apply {
-            app.borrow_mut().set_tab_group_color(
-                id,
-                (!col.is_empty()).then_some(col),
-                (!gn.trim().is_empty()).then_some(gn),
-            );
-        }
-    }
-
     pub fn rebuild_cmd_bar(&self) {
         container_clear(self.cmd_bar);
+        // Python `_populate_cmd_bar`: Find first, the commands, then the
+        // edit icon at the end
+        crate::chrome::add_cmd_bar_find(self);
         for qc in &self.commands {
             let label: String = qc.cmd.chars().take(28).collect();
             let btn = unsafe { gtk_button_new_with_label(cstr(&label).as_ptr()) };
+            let tip = format!("{} “{}”", if qc.enter { "runs" } else { "types" }, qc.cmd);
             unsafe {
+                tabit_vte::gtk::gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr());
                 gtk_widget_set_can_focus(btn, 0);
                 gtk_box_pack_start(self.cmd_bar, btn, 0, 0, 0);
             }
@@ -1432,43 +1562,23 @@ impl TabitApp {
                 });
             });
         }
-        let add_btn = unsafe { gtk_button_new_with_label(cstr("+Cmd").as_ptr()) };
+        // Python: one edit icon opens the list (add / edit / delete)
+        let add_btn = unsafe {
+            crate::chrome::ffi::gtk_button_new_from_icon_name(c"document-edit-symbolic".as_ptr(), crate::chrome::ffi::GTK_ICON_SIZE_MENU)
+        };
         unsafe {
+            crate::chrome::ffi::gtk_button_set_relief(add_btn, crate::chrome::ffi::GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(add_btn, 0);
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(add_btn, cstr("Edit quick commands…").as_ptr());
             gtk_box_pack_end(self.cmd_bar, add_btn, 0, 0, 0);
         }
         connect_void(add_btn, "clicked", || {
-            GTK_APP.with(|cell| {
-                if let Some(ref rc) = *cell.borrow() {
-                    Self::run_prompt_add_quick_cmd(rc);
-                }
-            });
+            let app = GTK_APP.with(|cell| cell.borrow().clone());
+            if let Some(rc) = app {
+                crate::chrome::run_edit_commands(&rc);
+            }
         });
         unsafe { gtk_widget_show_all(self.cmd_bar) };
-    }
-
-    fn run_prompt_add_quick_cmd(app: &Rc<RefCell<TabitApp>>) {
-        let win = app.borrow().win;
-        if let Some((cmd, send_enter)) = prompt_two_fields_win(
-            win,
-            "Add Quick Command",
-            "Command text:",
-            "",
-            "Press Enter automatically? (yes/no):",
-            "yes",
-        ) {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let enter = !matches!(send_enter.trim().to_ascii_lowercase().as_str(), "no" | "n" | "false" | "0");
-                let mut m = app.borrow_mut();
-                m.commands.push(QuickCmd {
-                    cmd: trimmed.to_string(),
-                    enter,
-                });
-                save_commands(&m.cfg_dir.join("commands.json"), &m.commands);
-                m.rebuild_cmd_bar();
-            }
-        }
     }
 
     fn dispatch_window_key(app: &Rc<RefCell<TabitApp>>, kv: u32, state: u32) -> bool {
@@ -1479,6 +1589,10 @@ impl TabitApp {
             b.keys.match_action(kv, state).map(str::to_string)
         };
         if let Some(ref a) = act {
+            // serial / command / tmux / group / pin / last-tab keys (chrome.rs)
+            if let Some(done) = crate::chrome::dispatch_action(app, a) {
+                return done;
+            }
             match a.as_str() {
                 "new_shell" => {
                     Self::run_prompt_new_shell(app);
@@ -1495,6 +1609,14 @@ impl TabitApp {
                 "new_connect" | "new_serial" => {
                     Self::run_prompt_new_connect(app);
                     return true;
+                }
+                "close_session" => {
+                    let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());
+                    if let Some(id) = fid {
+                        Self::close_tab_confirmed(app, &id);
+                        return true;
+                    }
+                    return false;
                 }
                 "rename_session" => {
                     let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());
@@ -1513,8 +1635,11 @@ impl TabitApp {
         m.handle_non_dialog_key(act.as_deref(), kv, state)
     }
 
-    fn handle_non_dialog_key(&mut self, act: Option<&str>, kv: u32, state: u32) -> bool {
+    pub(crate) fn handle_non_dialog_key(&mut self, act: Option<&str>, kv: u32, state: u32) -> bool {
         if let Some(act) = act {
+            if glue::run_note_action(self, act) {
+                return true;
+            }
             match act {
                 "copy" => {
                     if let Some(vte) = self.active_vte() {
@@ -1529,10 +1654,7 @@ impl TabitApp {
                     }
                 }
                 "term_find" => {
-                    unsafe {
-                        gtk_widget_show_all(self.find_bar);
-                        gtk_widget_grab_focus(self.find_entry);
-                    }
+                    crate::chrome::open_find(self);
                     return true;
                 }
                 "note_find" => {
@@ -1575,12 +1697,6 @@ impl TabitApp {
                         }
                     }
                 }
-                "close_session" => {
-                    if let Some(id) = self.focused_tab_id() {
-                        self.close_tab(&id, true);
-                        return true;
-                    }
-                }
                 "prev_session" => {
                     self.step_tab(-1);
                     return true;
@@ -1607,33 +1723,6 @@ impl TabitApp {
                             self.toggle_group_collapse(&c);
                             return true;
                         }
-                    }
-                }
-                "toggle_split" => {
-                    self.toggle_split();
-                    return true;
-                }
-                "focus_other_pane" => {
-                    if self.split_on {
-                        self.focus_pane = if self.focus_pane == "left" { "right" } else { "left" };
-                        self.focus_active_content();
-                        return true;
-                    }
-                }
-                "swap_panes" => {
-                    if self.split_on {
-                        std::mem::swap(&mut self.active_left, &mut self.active_right);
-                        let l = self.active_left.clone();
-                        let r = self.active_right.clone();
-                        if let Some(id) = l {
-                            self.focus_pane = "left";
-                            self.mount_tab_in_focused_pane(&id);
-                        }
-                        if let Some(id) = r {
-                            self.focus_pane = "right";
-                            self.mount_tab_in_focused_pane(&id);
-                        }
-                        return true;
                     }
                 }
                 _ => {}
@@ -1667,408 +1756,481 @@ impl TabitApp {
         false
     }
 
-    fn active_vte(&self) -> Option<&tabit_vte::VteTerminal> {
-        let id = if self.split_on && self.focus_pane == "right" {
-            self.active_right.as_deref().or(self.active_left.as_deref())
-        } else {
-            self.active_left.as_deref()
-        }?;
+    pub(crate) fn active_vte(&self) -> Option<&tabit_vte::VteTerminal> {
+        let id = self.active_tab.as_deref()?;
         self.tabs.iter().find(|t| t.id == id)?.vte()
     }
 
-    fn terminal_find(&self, forward: bool) {
-        let Some(vte) = self.active_vte() else {
+
+    /// Python `_on_add_shell`: no dialog, a shell tab named "shell" opens at
+    /// once (in the focused tab's folder when that setting is on).
+    pub(crate) fn run_prompt_new_shell(app: &Rc<RefCell<TabitApp>>) {
+        let cwd = app.borrow().new_tab_folder();
+        let saved = SavedTab {
+            label: "shell".into(),
+            sub: cwd.clone(),
+            icon: "utilities-terminal-symbolic".into(),
+            argv: vec![default_shell()],
+            cwd,
+            color: None,
+            asleep: false,
+            preview: false,
+            ai_sessions: None,
+            tg: None,
+            hunt: false,
+            track_cwd: true,
+            extra: Map::new(),
+        };
+        app.borrow_mut().create_and_focus_tab(saved);
+    }
+
+    /// The +AI dialog (Python `_on_add_ai`): CLI from ai_clis.json, account,
+    /// folder, Resume session (an id or a pick of the folder's sessions),
+    /// "Resume when tabit reopens", tmux, bypass, and the agents still
+    /// running in tmux to attach.
+    pub(crate) fn run_prompt_new_ai(app: &Rc<RefCell<TabitApp>>) {
+        let (win, settings, used, focused_cwd) = {
+            let b = app.borrow();
+            (b.win, b.settings.clone(), b.ai_session_ids_held(), b.focused_cwd())
+        };
+        let Some(picked) = crate::ai_dialog::run_new_ai_dialog(win, &settings, focused_cwd, used) else {
             return;
         };
-        let pat = unsafe { ptr_to_string(gtk_entry_get_text(self.find_entry)) };
-        if vte.search_set_pattern(&pat, true) && !pat.is_empty() {
-            if forward {
-                vte.search_find_next();
-            } else {
-                vte.search_find_previous();
+        crate::hooks::ensure_all();
+        match picked {
+            crate::ai_dialog::NewAi::Attach(saved) => {
+                app.borrow_mut().create_and_focus_tab(saved);
+            }
+            crate::ai_dialog::NewAi::Tab(saved, launch) => {
+                let cli = crate::ai_launch::ai_cli_path_of(&saved.argv).map(|(c, _)| c).unwrap_or_default();
+                if !cli.is_empty() && !on_path(&cli) {
+                    show_message(
+                        win,
+                        "AI not found",
+                        &format!(
+                            "\"{cli}\" was not found on PATH, so this tab may stop at once.\n\
+                             Install it, or start tabit from a shell where `{cli}` works."
+                        ),
+                    );
+                }
+                app.borrow_mut().create_ai_tab(saved, launch);
             }
         }
     }
 
-    fn run_prompt_new_shell(app: &Rc<RefCell<TabitApp>>) {
-        let win = app.borrow().win;
-        if let Some((name, cwd)) = prompt_two_fields_win(win, "New Shell", "Title:", "bash", "Folder:", "~") {
-            let saved = SavedTab {
-                label: if name.trim().is_empty() { "bash".into() } else { name.trim().into() },
-                sub: cwd.trim().into(),
-                icon: "utilities-terminal-symbolic".into(),
-                argv: vec![default_shell()],
-                cwd: if cwd.trim().is_empty() { "~".into() } else { cwd.trim().into() },
-                color: None,
-                asleep: false,
-                preview: false,
-                ai_sessions: None,
-                tg: None,
-                hunt: false,
-                track_cwd: true,
-                extra: Map::new(),
-            };
-            app.borrow_mut().create_and_focus_tab(saved);
+    /// The session ids AI tabs hold, for the +AI pick list (Python
+    /// `_ai_tab_session_ids`): their commands, and what their hooks and the
+    /// agents left running in tmux name.
+    fn ai_session_ids_held(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        let mut keys: Vec<String> = crate::ai_sessions::tmux_ai_sessions().into_iter().map(|r| r.0).collect();
+        for t in self.tabs.iter().filter(|t| t.saved.is_ai()) {
+            ids.extend(crate::session::uuids_in(&t.saved.argv.join(" ")));
+            keys.push(t.hook_key());
         }
+        ids.extend(crate::ai_sessions::hook_session_ids(&hooks_dir(), &keys));
+        ids
     }
 
-    fn run_prompt_new_ai(app: &Rc<RefCell<TabitApp>>) {
-        let (win, gnames, use_tmux, bypass) = {
-            let b = app.borrow();
-            (
-                b.win,
-                b.group_names.clone(),
-                b.settings.get("ai_use_tmux").and_then(|v| v.as_bool()).unwrap_or(true),
-                b.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false),
-            )
+    /// How many running tabs run program `cli` (Settings refuses to remove
+    /// a Codex account that one uses). GTK thread.
+    pub(crate) fn tabs_running(cli: &str) -> usize {
+        GTK_APP.with(|cell| {
+            let Some(ref rc) = *cell.borrow() else { return 0 };
+            let Ok(app) = rc.try_borrow() else { return 0 };
+            app.tabs
+                .iter()
+                .filter(|t| !t.exited && parse_ai_cmd(&t.saved.argv).is_some_and(|i| i.cli == cli))
+                .count()
+        })
+    }
+
+    /// A tab that runs a program's own login, then a shell (Python
+    /// Settings `acct_login`). GTK thread.
+    pub(crate) fn open_login_tab(run: &str, name: &str) {
+        let prog = crate::ai_launch::prog_of(run);
+        let label = format!("{}{} login · {name}", prog[..1].to_uppercase(), &prog[1..]);
+        let saved = SavedTab {
+            label,
+            sub: String::new(),
+            icon: "system-run-symbolic".into(),
+            argv: crate::accounts::login_tab_argv(run),
+            cwd: "~".into(),
+            color: None,
+            asleep: false,
+            preview: false,
+            ai_sessions: None,
+            tg: None,
+            hunt: false,
+            track_cwd: false,
+            extra: Map::new(),
         };
-        let dlg = unsafe { gtk_dialog_new() };
-        unsafe {
-            gtk_window_set_title(dlg, cstr("New AI Session").as_ptr());
-            gtk_window_set_transient_for(dlg, win);
-            gtk_window_set_modal(dlg, 1);
-            gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-            gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-            gtk_dialog_add_button(dlg, cstr("Start").as_ptr(), GTK_RESPONSE_OK);
-        }
-        let area = unsafe { gtk_dialog_get_content_area(dlg) };
-        let cli_cb = unsafe { gtk_combo_box_text_new() };
-        for c in ["claude", "codex", "grok", "agy"] {
-            unsafe { gtk_combo_box_text_append(cli_cb, cstr(c).as_ptr(), cstr(c).as_ptr()) };
-        }
-        unsafe { gtk_combo_box_set_active_id(cli_cb, cstr("claude").as_ptr()) };
-        let name_e = unsafe { gtk_entry_new() };
-        let cwd_e = unsafe { gtk_entry_new() };
-        unsafe { gtk_entry_set_text(cwd_e, cstr("~").as_ptr()) };
-        let grp_cb = unsafe { gtk_combo_box_text_new() };
-        unsafe { gtk_combo_box_text_append(grp_cb, cstr("").as_ptr(), cstr("(none)").as_ptr()) };
-        let gn_val = Value::Object(gnames);
-        for (c, _) in all_group_colors().iter().take(20) {
-            let lbl = group_label(c, Some(&gn_val));
-            unsafe { gtk_combo_box_text_append(grp_cb, cstr(c).as_ptr(), cstr(&lbl).as_ptr()) };
-        }
-        unsafe {
-            gtk_combo_box_set_active_id(grp_cb, cstr("").as_ptr());
-            gtk_box_pack_start(area, gtk_label_new(cstr("AI CLI:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, cli_cb, 0, 0, 2);
-            gtk_box_pack_start(area, gtk_label_new(cstr("Title:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, name_e, 0, 0, 2);
-            gtk_box_pack_start(area, gtk_label_new(cstr("Folder:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, cwd_e, 0, 0, 2);
-            gtk_box_pack_start(area, gtk_label_new(cstr("Group:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(area, grp_cb, 0, 0, 2);
-            gtk_widget_show_all(dlg);
-        }
-        let picked = if unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
-            let cli = unsafe { ptr_to_string(gtk_combo_box_get_active_id(cli_cb)) };
-            let title = unsafe { ptr_to_string(gtk_entry_get_text(name_e)) };
-            let cwd = unsafe { ptr_to_string(gtk_entry_get_text(cwd_e)) };
-            let grp = unsafe { ptr_to_string(gtk_combo_box_get_active_id(grp_cb)) };
-            Some((cli, title, cwd, grp))
-        } else {
-            None
-        };
-        unsafe { gtk_widget_destroy(dlg) };
-        if let Some((cli, title, cwd, grp)) = picked {
-            let sess_name = format!(
-                "ai-{}-{}",
-                cli,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0)
-            );
-            let argv = build_ai_argv(&cli, &sess_name, use_tmux, bypass);
-            let saved = SavedTab {
-                label: if title.trim().is_empty() { cli } else { title.trim().into() },
-                sub: cwd.trim().into(),
-                icon: if use_tmux {
-                    "tabit-ai-tmux".into()
-                } else {
-                    "utilities-terminal-symbolic".into()
-                },
-                argv,
-                cwd: if cwd.trim().is_empty() { "~".into() } else { cwd.trim().into() },
-                color: (!grp.is_empty()).then_some(grp),
-                asleep: false,
-                preview: false,
-                ai_sessions: None,
-                tg: None,
-                hunt: false,
-                track_cwd: false,
-                extra: Map::new(),
-            };
-            app.borrow_mut().create_and_focus_tab(saved);
-        }
+        GTK_APP.with(|cell| {
+            if let Some(ref rc) = *cell.borrow() {
+                if let Ok(mut app) = rc.try_borrow_mut() {
+                    app.create_and_focus_tab(saved);
+                }
+            }
+        });
     }
 
-    fn run_prompt_new_note(app: &Rc<RefCell<TabitApp>>) {
-        let win = app.borrow().win;
-        if let Some((title, path)) = prompt_two_fields_win(win, "New Note", "Title:", "note", "File path:", "~/note.md") {
-            let fp = path.trim();
-            let resolved = expand_tilde(if fp.is_empty() { "~/note.md" } else { fp });
-            let saved = SavedTab {
-                label: if title.trim().is_empty() { "note".into() } else { title.trim().into() },
-                sub: fp.into(),
-                icon: "text-x-generic-symbolic".into(),
-                argv: vec!["__tabit_note__".into(), resolved],
-                cwd: "~".into(),
-                color: None,
-                asleep: false,
-                preview: false,
-                ai_sessions: None,
-                tg: None,
-                hunt: false,
-                track_cwd: false,
-                extra: Map::new(),
-            };
-            app.borrow_mut().create_and_focus_tab(saved);
-        }
+    /// Python `_on_add_note`: a blank note, or a file chosen to open.
+    pub(crate) fn run_prompt_new_note(_app: &Rc<RefCell<TabitApp>>) {
+        glue::run_open_note_dialog();
     }
 
-    fn create_and_focus_tab(&mut self, saved: SavedTab) -> String {
+    pub(crate) fn create_and_focus_tab(&mut self, saved: SavedTab) -> String {
         let id = self.add_tab(saved, true);
         self.rebuild_sidebar();
         if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
             unsafe { gtk_list_box_select_row(self.listbox, row) };
         }
-        self.mount_tab_in_focused_pane(&id);
+        self.chrome_tab_shown(&id);
+        self.mount_tab(&id);
         self.save_state_soon();
         id
     }
 
-    fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
+    /// Python `_on_add_connect`: the "New Cloud Connect session" form of
+    /// ssh_tool (one grid, labels on the left), remembered between uses.
+    /// Without ssh_tool there is nothing to open (Python hides the button).
+    pub(crate) fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
+        use crate::serial::{connect_launch, connect_remember, load_connect_last, save_connect_last, ConnectFields};
+        use crate::ui_util::ffi as uf;
+        mod cf {
+            extern "C" {
+                pub fn gtk_combo_box_set_active(cb: *mut libc::c_void, i: libc::c_int);
+                pub fn gtk_combo_box_get_active(cb: *mut libc::c_void) -> libc::c_int;
+                pub fn gtk_entry_set_visibility(e: *mut libc::c_void, on: libc::c_int);
+            }
+        }
+        if !has_ssh_tool() {
+            return;
+        }
         let (win, cfg_dir) = {
             let b = app.borrow();
             (b.win, b.cfg_dir.clone())
         };
+        let last_path = cfg_dir.join("connect_last.json");
+        let last = load_connect_last(&last_path);
+        let s = |k: &str| last.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let b = |k: &str, d: bool| last.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
-            gtk_window_set_title(dlg, cstr("New Connection").as_ptr());
+            gtk_window_set_title(dlg, cstr("New Cloud Connect session").as_ptr());
             gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-            gtk_window_set_default_size(dlg, 400, -1);
-            gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-            gtk_dialog_add_button(dlg, cstr("Connect").as_ptr(), GTK_RESPONSE_OK);
         }
-        let area = unsafe { gtk_dialog_get_content_area(dlg) };
-        let nb = unsafe { gtk_notebook_new() };
-
-        // Page 0: Serial
-        let ser_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
-        let ports = detect_serial_ports();
-        let port_cb = unsafe { gtk_combo_box_text_new() };
-        for p in &ports {
-            unsafe { gtk_combo_box_text_append(port_cb, cstr(p).as_ptr(), cstr(p).as_ptr()) };
-        }
-        if let Some(first) = ports.first() {
-            unsafe { gtk_combo_box_set_active_id(port_cb, cstr(first).as_ptr()) };
-        }
-        let port_custom_e = unsafe { gtk_entry_new() };
+        let grid = unsafe { uf::gtk_grid_new() };
         unsafe {
-            gtk_entry_set_placeholder_text(port_custom_e, cstr("/dev/ttyUSB0 (override)").as_ptr());
+            uf::gtk_grid_set_row_spacing(grid, 8);
+            uf::gtk_grid_set_column_spacing(grid, 10);
         }
-        let baud_e = unsafe { gtk_entry_new() };
-        let ser_title_e = unsafe { gtk_entry_new() };
-        unsafe {
-            gtk_entry_set_text(baud_e, cstr("115200").as_ptr());
-            gtk_entry_set_placeholder_text(ser_title_e, cstr("Optional title").as_ptr());
-            gtk_box_pack_start(ser_box, gtk_label_new(cstr("Detected Port:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(ser_box, port_cb, 0, 0, 2);
-            gtk_box_pack_start(ser_box, gtk_label_new(cstr("Or Custom Device:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(ser_box, port_custom_e, 0, 0, 2);
-            gtk_box_pack_start(ser_box, gtk_label_new(cstr("Baud Rate:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(ser_box, baud_e, 0, 0, 2);
-            gtk_box_pack_start(ser_box, gtk_label_new(cstr("Title:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(ser_box, ser_title_e, 0, 0, 2);
-            gtk_notebook_append_page(nb, ser_box, gtk_label_new(cstr("Serial").as_ptr()));
-        }
-
-        // Optional SSH Tool page
-        let ssh_available = has_ssh_tool();
-        let sn_e = unsafe { gtk_entry_new() };
-        let env_cb = unsafe { gtk_combo_box_text_new() };
-        let ssh_title_e = unsafe { gtk_entry_new() };
-        let ssh_page = if ssh_available {
-            let ssh_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
-            let envs = ssh_tool_envs();
-            for e in &envs {
-                unsafe { gtk_combo_box_text_append(env_cb, cstr(e).as_ptr(), cstr(e).as_ptr()) };
-            }
-            if let Some(first) = envs.first() {
-                unsafe { gtk_combo_box_set_active_id(env_cb, cstr(first).as_ptr()) };
-            }
+        crate::ui_util::set_margin(grid, 12);
+        let entry = |text: &str, hint: &str, secret: bool| -> *mut c_void {
+            let e = unsafe { gtk_entry_new() };
             unsafe {
-                gtk_entry_set_placeholder_text(sn_e, cstr("Device Serial Number").as_ptr());
-                gtk_entry_set_placeholder_text(ssh_title_e, cstr("Optional title").as_ptr());
-                gtk_box_pack_start(ssh_box, gtk_label_new(cstr("Serial Number (SN):").as_ptr()), 0, 0, 2);
-                gtk_box_pack_start(ssh_box, sn_e, 0, 0, 2);
-                gtk_box_pack_start(ssh_box, gtk_label_new(cstr("Environment:").as_ptr()), 0, 0, 2);
-                gtk_box_pack_start(ssh_box, env_cb, 0, 0, 2);
-                gtk_box_pack_start(ssh_box, gtk_label_new(cstr("Title:").as_ptr()), 0, 0, 2);
-                gtk_box_pack_start(ssh_box, ssh_title_e, 0, 0, 2);
-                Some(gtk_notebook_append_page(nb, ssh_box, gtk_label_new(cstr("SSH Tool").as_ptr())))
+                gtk_entry_set_text(e, cstr(text).as_ptr());
+                gtk_entry_set_placeholder_text(e, cstr(hint).as_ptr());
+                uf::gtk_entry_set_width_chars(e, 24);
+                gtk_widget_set_hexpand(e, 1);
+                gtk_entry_set_activates_default(e, 1);
+                if secret {
+                    cf::gtk_entry_set_visibility(e, 0);
+                }
             }
-        } else {
-            None
+            e
         };
-
-        // Custom Command page
-        let cmd_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
-        let cmd_title_e = unsafe { gtk_entry_new() };
-        let cmd_entry = unsafe { gtk_entry_new() };
-        unsafe {
-            gtk_entry_set_text(cmd_title_e, cstr("custom").as_ptr());
-            gtk_entry_set_text(cmd_entry, cstr("picocom -b 115200 /dev/ttyUSB0").as_ptr());
-            gtk_box_pack_start(cmd_box, gtk_label_new(cstr("Title:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(cmd_box, cmd_title_e, 0, 0, 2);
-            gtk_box_pack_start(cmd_box, gtk_label_new(cstr("Command:").as_ptr()), 0, 0, 2);
-            gtk_box_pack_start(cmd_box, cmd_entry, 0, 0, 2);
-            gtk_notebook_append_page(nb, cmd_box, gtk_label_new(cstr("Custom").as_ptr()));
-            gtk_box_pack_start(area, nb, 1, 1, 4);
-            gtk_widget_show_all(dlg);
-        }
-
-        let resp = unsafe { gtk_dialog_run(dlg) };
-        let page = unsafe { gtk_notebook_get_current_page(nb) };
-        let maybe_saved = if resp == GTK_RESPONSE_OK {
-            if page == 0 {
-                let custom = unsafe { ptr_to_string(gtk_entry_get_text(port_custom_e)) };
-                let sel = unsafe { ptr_to_string(gtk_combo_box_get_active_id(port_cb)) };
-                let dev = if !custom.trim().is_empty() {
-                    custom.trim().to_string()
-                } else if !sel.trim().is_empty() {
-                    sel.trim().to_string()
-                } else {
-                    "/dev/ttyUSB0".to_string()
-                };
-                let baud_raw = unsafe { ptr_to_string(gtk_entry_get_text(baud_e)) };
-                let baud = if baud_raw.trim().is_empty() { "115200" } else { baud_raw.trim() };
-                let title = unsafe { ptr_to_string(gtk_entry_get_text(ser_title_e)) };
-                let screen_sh = cfg_dir.join("screen.sh");
-                let argv = if screen_sh.is_file() {
-                    vec!["bash".into(), screen_sh.to_string_lossy().into(), dev.clone(), baud.into()]
-                } else {
-                    vec!["picocom".into(), "-b".into(), baud.into(), dev.clone()]
-                };
-                let short = std::path::Path::new(&dev)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("serial");
-                Some(SavedTab {
-                    label: if title.trim().is_empty() { short.into() } else { title.trim().into() },
-                    sub: format!("{dev} @ {baud}"),
-                    icon: "network-wired-symbolic".into(),
-                    argv,
-                    cwd: "~".into(),
-                    color: None,
-                    asleep: false,
-                    preview: false,
-                    ai_sessions: None,
-                    tg: None,
-                    hunt: false,
-                    track_cwd: false,
-                    extra: Map::new(),
-                })
-            } else if Some(page) == ssh_page {
-                let sn = unsafe { ptr_to_string(gtk_entry_get_text(sn_e)) };
-                let env_s = unsafe { ptr_to_string(gtk_combo_box_get_active_id(env_cb)) };
-                let title = unsafe { ptr_to_string(gtk_entry_get_text(ssh_title_e)) };
-                let sn_t = sn.trim();
-                let env_t = env_s.trim();
-                if sn_t.is_empty() {
-                    None
-                } else {
-                    let conn_py = ssh_tool_dir().join("connect.py");
-                    let mut argv = vec!["python3".into(), conn_py.to_string_lossy().into(), "--sn".into(), sn_t.into()];
-                    if !env_t.is_empty() {
-                        argv.push("--env".into());
-                        argv.push(env_t.into());
-                    }
-                    Some(SavedTab {
-                        label: if title.trim().is_empty() { sn_t.into() } else { title.trim().into() },
-                        sub: if env_t.is_empty() { sn_t.into() } else { format!("{sn_t} ({env_t})") },
-                        icon: "network-server-symbolic".into(),
-                        argv,
-                        cwd: ssh_tool_dir().to_string_lossy().into(),
-                        color: None,
-                        asleep: false,
-                        preview: false,
-                        ai_sessions: None,
-                        tg: None,
-                        hunt: false,
-                        track_cwd: false,
-                        extra: Map::new(),
-                    })
-                }
-            } else {
-                let title = unsafe { ptr_to_string(gtk_entry_get_text(cmd_title_e)) };
-                let cmd = unsafe { ptr_to_string(gtk_entry_get_text(cmd_entry)) };
-                let argv: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
-                if argv.is_empty() {
-                    None
-                } else {
-                    Some(SavedTab {
-                        label: if title.trim().is_empty() { "connect".into() } else { title.trim().into() },
-                        sub: cmd.trim().into(),
-                        icon: "network-wired-symbolic".into(),
-                        argv,
-                        cwd: "~".into(),
-                        color: None,
-                        asleep: false,
-                        preview: false,
-                        ai_sessions: None,
-                        tg: None,
-                        hunt: false,
-                        track_cwd: false,
-                        extra: Map::new(),
-                    })
-                }
+        let choice = |items: &[String], cur: &str| -> *mut c_void {
+            let cb = unsafe { gtk_combo_box_text_new() };
+            for it in items {
+                unsafe { gtk_combo_box_text_append(cb, cstr(it).as_ptr(), cstr(it).as_ptr()) };
             }
-        } else {
-            None
+            let i = items.iter().position(|x| x == cur).unwrap_or(0);
+            unsafe {
+                cf::gtk_combo_box_set_active(cb, i as libc::c_int);
+                gtk_widget_set_hexpand(cb, 1);
+            }
+            cb
+        };
+        let envs = ssh_tool_envs();
+        let types = crate::serial::ssh_tool_device_types();
+        let env_cur = if s("env").is_empty() { "prod".to_string() } else { s("env") };
+        let dt_cur = if s("device_type").is_empty() { "auto".to_string() } else { s("device_type") };
+        let sn_e = entry(&s("sn"), "e.g. 2340X421DCGQ", false);
+        let env_cb = choice(&envs, &env_cur);
+        let email_e = entry(&s("email"), "Email (e.g. user@senao.com)", false);
+        let pwd_e = entry(&s("password"), "Password", true);
+        let ticket_e = entry(&s("ticket"), "Passcode (optional)", false);
+        let org_e = entry(&s("org"), "Org name or ID (optional)", false);
+        let net_e = entry(&s("network"), "Network name or ID (optional)", false);
+        let dt_cb = choice(&types, &dt_cur);
+        let gw_e = entry(&s("gateway_pass"), "Gateway root password (optional)", true);
+        let magic_e = entry(&s("magic_words"), "e.g. word1,word2 (comma-separated)", false);
+        let agent_e = entry("", "EHR agent SN/MAC/IP or auto (optional)", false);
+        unsafe {
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(
+                agent_e,
+                cstr("EHR mesh only: Serial Number is the controller; after connecting, hop into this agent (--agent)").as_ptr(),
+            )
+        };
+        let nocache = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Bypass device cache (--no-cache)").as_ptr()) };
+        let use_tmux = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Run inside tmux session (AI collaboration)").as_ptr()) };
+        let reconnect = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Force reconnect (kills existing tmux session)").as_ptr()) };
+        unsafe {
+            tabit_vte::gtk::gtk_toggle_button_set_active(nocache, i32::from(b("no_cache", false)));
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(nocache, cstr("Bypass local device_cache.json and do a full cloud org scan").as_ptr());
+            tabit_vte::gtk::gtk_toggle_button_set_active(use_tmux, i32::from(b("use_tmux", true)));
+            tabit_vte::gtk::gtk_toggle_button_set_active(reconnect, i32::from(b("reconnect", false)));
+        }
+        let rows: [(&str, *mut c_void); 11] = [
+            ("Serial Number", sn_e),
+            ("Environment", env_cb),
+            ("Email", email_e),
+            ("Password", pwd_e),
+            ("Passcode", ticket_e),
+            ("Organization", org_e),
+            ("Network", net_e),
+            ("Device Type", dt_cb),
+            ("Gateway Pass", gw_e),
+            ("Magic Words", magic_e),
+            ("EHR Agent", agent_e),
+        ];
+        for (i, (name, w)) in rows.iter().enumerate() {
+            unsafe {
+                uf::gtk_grid_attach(grid, crate::ui_util::label_left(name), 0, i as libc::c_int, 1, 1);
+                uf::gtk_grid_attach(grid, *w, 1, i as libc::c_int, 1, 1);
+            }
+        }
+        // buttons right under the fields, Connect in the accent colour
+        let btns = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
+        let cancel_b = unsafe { gtk_button_new_with_label(cstr("Cancel").as_ptr()) };
+        let connect_b = unsafe { gtk_button_new_with_label(cstr("Connect").as_ptr()) };
+        add_class(connect_b, "suggested-action");
+        unsafe {
+            uf::gtk_grid_attach(grid, nocache, 1, 11, 1, 1);
+            uf::gtk_grid_attach(grid, use_tmux, 1, 12, 1, 1);
+            uf::gtk_grid_attach(grid, reconnect, 1, 13, 1, 1);
+            tabit_vte::gtk::gtk_widget_set_halign(btns, 2); // GTK_ALIGN_END
+            uf::gtk_widget_set_margin_top(btns, 6);
+            gtk_box_pack_start(btns, cancel_b, 0, 0, 0);
+            gtk_box_pack_start(btns, connect_b, 0, 0, 0);
+            uf::gtk_grid_attach(grid, btns, 0, 14, 2, 1);
+            gtk_container_add(gtk_dialog_get_content_area(dlg), grid);
+        }
+        connect_void(cancel_b, "clicked", move || unsafe { tabit_vte::gtk::gtk_dialog_response(dlg, GTK_RESPONSE_CANCEL) });
+        connect_void(connect_b, "clicked", move || unsafe { tabit_vte::gtk::gtk_dialog_response(dlg, GTK_RESPONSE_OK) });
+        crate::ui_util::make_default(dlg, connect_b);
+        crate::ui_util::enter_is_ok(dlg);
+        unsafe { gtk_widget_show_all(dlg) };
+        let text = |e: *mut c_void| unsafe { ptr_to_string(gtk_entry_get_text(e)) }.trim().to_string();
+        let on = |c: *mut c_void| unsafe { tabit_vte::gtk::gtk_toggle_button_get_active(c) != 0 };
+        let pick = |cb: *mut c_void, items: &[String], d: &str| {
+            let i = unsafe { cf::gtk_combo_box_get_active(cb) };
+            usize::try_from(i).ok().and_then(|i| items.get(i).cloned()).unwrap_or_else(|| d.to_string())
+        };
+        let fields = loop {
+            if unsafe { gtk_dialog_run(dlg) } != GTK_RESPONSE_OK {
+                break None;
+            }
+            let sn = text(sn_e);
+            if sn.is_empty() {
+                crate::ui_util::message(dlg, "Please enter a serial number", "Device SN is required to open a Connect session.");
+                continue;
+            }
+            if !crate::serial::ssh_tool_has_pexpect() {
+                crate::ui_util::message(dlg, "Connect needs pexpect", "Install it with:  sudo apt install python3-pexpect\n(or: pip install pexpect)");
+                continue;
+            }
+            break Some(ConnectFields {
+                sn,
+                env: pick(env_cb, &envs, "prod"),
+                email: text(email_e),
+                password: text(pwd_e),
+                ticket: text(ticket_e),
+                org: text(org_e),
+                network: text(net_e),
+                device_type: pick(dt_cb, &types, "auto"),
+                no_cache: on(nocache),
+                use_tmux: on(use_tmux),
+                reconnect: on(reconnect),
+                gateway_pass: text(gw_e),
+                magic_words: text(magic_e),
+                agent: text(agent_e),
+            });
         };
         unsafe { gtk_widget_destroy(dlg) };
-        if let Some(saved) = maybe_saved {
-            app.borrow_mut().create_and_focus_tab(saved);
+        let Some(f) = fields else { return };
+        // Python `_start_connect`: remember the form, then open the tab
+        save_connect_last(&last_path, &connect_remember(&f));
+        let spec = connect_launch(&f, &ssh_tool_dir().join("connect.py").to_string_lossy());
+        if f.use_tmux {
+            crate::serial::tmux_apply_user_conf();
+            if let Some(session) = spec.session.as_deref().filter(|_| f.reconnect) {
+                crate::session::tmux_kill_session(session);
+            }
+        }
+        let saved = SavedTab {
+            label: spec.label,
+            sub: spec.sub,
+            icon: spec.icon,
+            argv: spec.argv,
+            cwd: ssh_tool_dir().to_string_lossy().into(),
+            color: None,
+            asleep: false,
+            preview: false,
+            ai_sessions: None,
+            tg: None,
+            hunt: false,
+            track_cwd: false,
+            extra: Map::new(),
+        };
+        app.borrow_mut().create_and_focus_tab(saved);
+    }
+
+    /// Close a tab from the GUI. A note with unsaved changes asks first:
+    /// Save / Discard / Cancel (Python `_confirm_close_row`).
+    fn close_tab_confirmed(app: &Rc<RefCell<TabitApp>>, id: &str) {
+        let (win, note) = {
+            let Ok(b) = app.try_borrow() else {
+                return;
+            };
+            let note = b.tabs.iter().find(|t| t.id == id).and_then(|t| match &t.content {
+                Some(TabContent::Note(np)) => Some((Rc::clone(np), t.saved.label.clone())),
+                _ => None,
+            });
+            (b.win, note)
+        };
+        if let Some((np, name)) = note {
+            if np.is_modified() && !confirm_note_close(win, &np, &name) {
+                return;
+            }
+        }
+        if let Ok(mut m) = app.try_borrow_mut() {
+            m.close_tab(id, true);
         }
     }
 
-    fn run_prompt_rename_tab(app: &Rc<RefCell<TabitApp>>, id: &str) {
-        let (win, cur) = {
+    /// Before quitting: ask about every note with unsaved changes. False
+    /// when the user cancels (tabit stays open).
+    fn confirm_all_notes(app: &Rc<RefCell<TabitApp>>) -> bool {
+        let (win, notes) = {
+            let Ok(b) = app.try_borrow() else {
+                return true;
+            };
+            let notes: Vec<(Rc<NotePane>, String)> = b
+                .tabs
+                .iter()
+                .filter_map(|t| match &t.content {
+                    Some(TabContent::Note(np)) if np.is_modified() => Some((Rc::clone(np), t.saved.label.clone())),
+                    _ => None,
+                })
+                .collect();
+            (b.win, notes)
+        };
+        notes.iter().all(|(np, name)| confirm_note_close(win, np, name))
+    }
+
+    /// Rename a tab (Python `_rename_session`): a popover to the right of
+    /// its row with the name, the group colour swatches and, for an AI tab,
+    /// "Resume when tabit reopens", tmux and its account (a switch goes on
+    /// with the same conversation under another login, now).
+    pub(crate) fn run_prompt_rename_tab(app: &Rc<RefCell<TabitApp>>, id: &str) {
+        use crate::ai_launch::{ai_cli_path_of, ai_tmux_unwrap, prog_of};
+        let (row, title, argv, hunt, color, used, names, ai) = {
             let b = app.borrow();
-            let Some(cur) = b.tabs.iter().find(|t| t.id == id).map(|t| t.saved.label.clone()) else {
+            let Some(idx) = b.tabs.iter().position(|t| t.id == id) else {
                 return;
             };
-            (b.win, cur)
-        };
-        if let Some((new_name, _)) = prompt_two_fields_win(win, "Rename Tab", "Name:", &cur, "Subtitle (optional):", "") {
-            if !new_name.trim().is_empty() {
-                let mut m = app.borrow_mut();
-                if let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) {
-                    t.saved.label = new_name.trim().to_string();
-                    unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
-                }
-                m.save_state_soon();
+            let t = &b.tabs[idx];
+            let mut title = t.saved.label.clone();
+            if t.saved.is_note() {
+                title = title.trim_end_matches(" *").to_string();
             }
-        }
+            let used = crate::groups_ui::used_colors(&b.tabs.iter().map(|t| (t.id.clone(), t.saved.color.clone())).collect::<Vec<_>>());
+            let ai = t.saved.is_ai().then(|| {
+                let cli = ai_cli_path_of(&t.saved.argv).map(|(c, _)| c).or_else(|| parse_ai_cmd(&t.saved.argv).map(|i| i.cli)).unwrap_or_default();
+                let prog = prog_of(&cli).to_string();
+                let accounts = if matches!(prog.as_str(), "claude" | "codex") {
+                    ai_accounts_root(&prog).map(|r| ai_accounts_in(&r, &prog)).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                crate::ai_dialog::AiBoxes {
+                    has_resume: crate::ai_dialog::rename_has_resume(&t.saved.argv, t.saved.hunt),
+                    in_tmux: ai_tmux_unwrap(&t.saved.argv).1.is_some(),
+                    prog,
+                    accounts,
+                    cur_account: b.tab_account(idx),
+                }
+            });
+            (t.row, title, t.saved.argv.clone(), t.saved.hunt, t.saved.color.clone(), used, b.group_names.clone(), ai)
+        };
+        let cur_acct = ai.as_ref().map(|a| a.cur_account.clone()).unwrap_or_default();
+        let (app_c, id_c) = (Rc::clone(app), id.to_string());
+        crate::ai_dialog::show_rename_popover(row, &title, ai, color.as_deref(), &used, &names, move |r| {
+            let Ok(mut m) = app_c.try_borrow_mut() else { return };
+            let win = m.win;
+            let Some(idx) = m.tabs.iter().position(|t| t.id == id_c) else {
+                return;
+            };
+            if m.tabs[idx].saved.color != r.color {
+                if let Some(c) = &r.color {
+                    m.collapsed_groups.remove(c);
+                }
+                m.set_tab_group_color(&id_c, r.color.clone(), None);
+            }
+            let mut why = None;
+            if let Some((want_resume, want_tmux, account)) = r.ai {
+                // only touch the command when a box moved: rebuilding from
+                // the CLI list would throw away a session id chosen in +AI
+                let entries = crate::ai_launch::load_ai_clis();
+                if let Some((new, icon, hunt)) =
+                    crate::ai_dialog::rename_new_argv(&argv, hunt, want_resume, want_tmux, &entries, &crate::ai_launch::AiTokens::real())
+                {
+                    let t = &mut m.tabs[idx];
+                    t.saved.argv = new;
+                    t.saved.icon = icon.into();
+                    t.saved.hunt = hunt;
+                }
+                why = account.filter(|w| *w != cur_acct).and_then(|want| m.ai_switch_account(idx, &want, None, None).err());
+            }
+            if !r.name.is_empty() {
+                let t = &mut m.tabs[idx];
+                t.saved.label = r.name;
+                unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
+            }
+            m.save_state_soon();
+            drop(m);
+            if let Some(why) = why {
+                crate::ui_util::message(win, "Account not switched", &why);
+            }
+        });
     }
 
     pub fn save_state_soon(&mut self) {
         if !self.sessions_unreadable {
-            let tabs: Vec<SavedTab> = self.tabs.iter().map(|t| t.saved.clone()).collect();
+            let tabs = tabs_to_save(self.tabs.iter().map(|t| (&t.saved, t.exited)));
             write_saved_tabs(&self.cfg_dir.join("sessions.json"), &tabs);
         }
+        // the split_* keys stay as they are in settings.json (Python v2
+        // reads them; this app has no split view)
         let mut patch = Map::new();
-        patch.insert("split_enabled".into(), json!(self.split_on));
-        let pos = unsafe { gtk_paned_get_position(self.content_paned) };
-        if pos > 0 {
-            patch.insert("split_pos".into(), json!(pos));
-        }
         let collapsed: Vec<Value> = self.collapsed_groups.iter().map(|s| json!(s)).collect();
         patch.insert("collapsed_groups".into(), Value::Array(collapsed));
         let _ = save_settings(&self.cfg_dir.join("settings.json"), &patch);
+    }
+
+    /// The titles of note tabs with unsaved changes.
+    pub fn unsaved_notes(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter_map(|t| match &t.content {
+                Some(TabContent::Note(np)) if np.is_modified() => Some(t.saved.label.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn on_quit(&mut self) {
@@ -2079,10 +2241,8 @@ impl TabitApp {
         if let Some(srv) = self.server.take() {
             srv.stop();
         }
-        if self.tailscale_published {
-            self.tailscale_published = false;
-            let _ = tailscale::serve_unpublish();
-        }
+        // Keep the Tailscale mapping for the next start, like Python: a
+        // newer Tailscale refuses to set it up again for a non-root user.
     }
 
     fn respawn_tab_terminal(&mut self, id: &str) {
@@ -2094,19 +2254,15 @@ impl TabitApp {
         let new_w = tp.container;
         self.tabs[idx].saved.asleep = false;
         self.tabs[idx].exited = false;
+        remove_class(self.tabs[idx].row, "dead");
         self.tabs[idx].started = true;
         self.tabs[idx].last_status = "idle".to_string();
         self.tabs[idx].needs_ack = false;
         self.tabs[idx].content = Some(TabContent::Terminal(tp));
-        unsafe { gtk_label_set_text(self.tabs[idx].status_lbl, cstr("").as_ptr()) };
+        set_status_glyph(self.tabs[idx].status_lbl, "");
+        crate::chrome::set_row_sub(self.tabs[idx].sub_lbl, &crate::chrome::shown_sub(&self.tabs[idx].saved));
 
-        let mounted_frame = if self.active_left.as_deref() == Some(id) {
-            Some(self.left_frame)
-        } else if self.split_on && self.active_right.as_deref() == Some(id) {
-            Some(self.right_frame)
-        } else {
-            None
-        };
+        let mounted_frame = (self.active_tab.as_deref() == Some(id)).then_some(self.content_frame);
         if let Some(frame) = mounted_frame {
             container_clear(frame);
             unsafe {
@@ -2116,7 +2272,381 @@ impl TabitApp {
         }
     }
 
-    fn build_saved_tab_from_api(&mut self, body: &Value) -> SavedTab {
+    /// Python `_remote_new`: check the request, then open the tab.
+    /// `from_chat`: a chat's "bypass" is honoured.
+    fn new_tab_from_api(&mut self, body: &Value, from_chat: bool) -> (u16, Value) {
+        let used: HashSet<String> = self.tabs.iter().filter_map(|t| t.saved.color.clone()).collect();
+        let known: HashSet<String> = all_group_colors().iter().map(|(c, _)| c.clone()).collect();
+        let opts = match check_new_body(body, &used, &|c| known.contains(c)) {
+            Ok(o) => o,
+            Err(e) => return e,
+        };
+        let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("shell");
+        if matches!(kind, "shell" | "ai") {
+            let raw = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let cwd = expand_tilde(if raw.is_empty() { "~" } else { raw });
+            if !std::path::Path::new(&cwd).is_dir() {
+                return (400, json!({ "error": format!("no such folder: {cwd}") }));
+            }
+        }
+        if kind == "serial" {
+            if let Err(why) = self.serial_spec_from_api(body) {
+                return (400, json!({ "error": why }));
+            }
+        }
+        let mut connect = None;
+        if kind == "connect" {
+            match self.connect_from_api(body) {
+                Ok(spec) => connect = Some(spec),
+                Err(why) => return (400, json!({ "error": why })),
+            }
+        }
+        let mut account_cli = None;
+        if kind == "ai" {
+            let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
+            if !crate::ai_launch::load_ai_clis().iter().any(|e| e.cli == cli) {
+                return (400, json!({ "error": "pick an AI from tabit's list" }));
+            }
+            if !opts.account.is_empty() {
+                let root = ai_accounts_root(cli).unwrap_or_default();
+                match ai_accounts_in(&root, cli).into_iter().find(|(n, _)| *n == opts.account) {
+                    Some((_, path)) => account_cli = Some(path),
+                    None => {
+                        let who = if cli == "codex" { "Codex" } else { "Claude" };
+                        return (400, json!({ "error": format!("no {who} account “{}”", opts.account) }));
+                    }
+                }
+            }
+            if !opts.resume.is_empty() && self.session_in_use(&opts.resume) {
+                return (409, json!({ "error": "that conversation is open in another tab" }));
+            }
+        }
+        let bypass = from_chat && body.get("bypass").and_then(|v| v.as_bool()) == Some(true);
+        let mut saved = self.build_saved_tab_from_api(body, &opts, account_cli.as_deref(), bypass, connect);
+        let launch = saved.extra.remove("launch_argv").and_then(|v| serde_json::from_value::<Vec<String>>(v).ok());
+        let id = match launch {
+            Some(launch) => self.create_ai_tab(saved, launch),
+            None => self.create_and_focus_tab(saved),
+        };
+        (200, json!({ "ok": true, "id": id }))
+    }
+
+    /// Python `_remote_new` "connect" + `_start_connect`: check the phone's
+    /// Connect form, remember it (secrets too, in a 0600 file), and get the
+    /// tab's command. Err is the phone's error text. Never logs a field.
+    fn connect_from_api(&self, body: &Value) -> Result<crate::serial::ConnectSpec, String> {
+        use crate::serial::{connect_launch, connect_phone_error, connect_phone_values, connect_remember};
+        if !has_ssh_tool() {
+            return Err("connect is not on this machine".into());
+        }
+        let last_path = self.cfg_dir.join("connect_last.json");
+        let last = crate::serial::load_connect_last(&last_path);
+        let fields = connect_phone_values(body, &last, &crate::serial::ssh_tool_device_types())
+            .map_err(|k| connect_phone_error(k).to_string())?;
+        if !crate::serial::ssh_tool_has_pexpect() {
+            return Err("connect needs pexpect".into());
+        }
+        crate::serial::save_connect_last(&last_path, &connect_remember(&fields));
+        let spec = connect_launch(&fields, &ssh_tool_dir().join("connect.py").to_string_lossy());
+        if fields.use_tmux {
+            crate::serial::tmux_apply_user_conf();
+            if let Some(session) = spec.session.as_deref().filter(|_| fields.reconnect) {
+                // one-off: drop the stale session now; not stored in argv
+                crate::session::tmux_kill_session(session);
+            }
+        }
+        Ok(spec)
+    }
+
+    /// Whether some AI tab holds conversation `sid` (in its command, or as
+    /// the transcript its hooks name).
+    fn session_in_use(&self, sid: &str) -> bool {
+        self.tabs.iter().filter(|t| t.saved.is_ai()).any(|t| {
+            t.saved.argv.iter().any(|a| a.contains(sid))
+                || resolve_tab_transcript(&hooks_dir(), &t.hook_key(), t.cli_hint(), &t.saved.argv)
+                    .is_some_and(|p| p.contains(sid))
+        })
+    }
+
+    /// The login an AI tab runs ("" = Default).
+    fn tab_account(&self, idx: usize) -> String {
+        parse_ai_cmd(&self.tabs[idx].saved.argv)
+            .and_then(|i| ai_account_of_in(&ai_accounts_root(cli_prog(&i.cli))?, &i.cli))
+            .unwrap_or_default()
+    }
+
+    /// Python `_ai_switch_account`: go on with this Claude, Codex or
+    /// Antigravity tab's conversation under account `name` ("" = Default),
+    /// `model` and thinking `effort` (None keeps what it has, "" is the
+    /// program's default), restarting its AI in place. Err says why not.
+    fn ai_switch_account(&mut self, idx: usize, name: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
+        let t = &self.tabs[idx];
+        let info = parse_ai_cmd(&t.saved.argv).filter(|_| t.saved.is_ai());
+        let prog = info.as_ref().map(|i| cli_prog(&i.cli).to_string()).unwrap_or_default();
+        let Some(info) = info.filter(|_| matches!(prog.as_str(), "claude" | "codex" | "agy")) else {
+            return Err("only a Claude or Codex tab has an account".into());
+        };
+        if prog == "agy" && !name.is_empty() {
+            return Err("an Antigravity tab's login is set in the tab".into());
+        }
+        let who = match prog.as_str() {
+            "agy" => "Antigravity",
+            "codex" => "Codex",
+            _ => "Claude",
+        };
+        if t.exited {
+            return Err("that tab has exited".into());
+        }
+        if t.saved.asleep {
+            return Err("that tab is asleep: open it first".into());
+        }
+        let root = ai_accounts_root(&prog);
+        let old = root.as_deref().and_then(|r| ai_account_of_in(r, &info.cli)).unwrap_or_default();
+        let new_model = model.unwrap_or(&info.model).to_string();
+        let new_effort = effort.unwrap_or(&info.effort).to_string();
+        if name == old && new_model == info.model && new_effort == info.effort {
+            return Err(if model.is_none() && effort.is_none() {
+                format!("it is on {} already", if old.is_empty() { "Default" } else { &old })
+            } else if model.is_none() {
+                format!("it thinks at {} already", if info.effort.is_empty() { "the default effort" } else { &info.effort })
+            } else {
+                format!("it uses {} already", if info.model.is_empty() { "the default model" } else { &info.model })
+            });
+        }
+        let new_cli = if name.is_empty() {
+            prog.clone()
+        } else {
+            match root.as_deref().map(|r| ai_accounts_in(r, &prog)).unwrap_or_default().into_iter().find(|(n, _)| n == name) {
+                Some((_, p)) => p,
+                None => return Err(format!("no {who} account “{name}”")),
+            }
+        };
+        match t.last_status.as_str() {
+            "working" => return Err(format!("{who} is working: switch when it stops")),
+            "blocked" => return Err(format!("{who} is asking something: answer it first")),
+            "background" => return Err("background work still runs: switch when it is done".into()),
+            _ => {}
+        }
+        let path = self.ai_tab_path(idx);
+        let Some(sid) = self.ai_current_sid(idx) else {
+            return Err("no conversation yet: send one message first".into());
+        };
+        let t = &self.tabs[idx];
+        let sess = t.saved.tmux_session();
+        // A tab that never spoke has no transcript: --resume would fail. It
+        // starts that same session afresh instead, and resumes it later.
+        let projects = tabit_server::usage::fetch::claude_default_dir().join("projects");
+        let spoke = matches!(prog.as_str(), "codex" | "agy") || claude_session_saved(&projects, &path, &sid);
+        let (launch, stored, _icon) = crate::ai_launch::ai_launch_pair_here(&crate::ai_launch::LaunchReq {
+            cli: new_cli.clone(),
+            cwd: path,
+            opts: crate::ai_launch::AiOpts { bypass: info.bypass, model: new_model, effort: new_effort },
+            tmux: sess.is_some(),
+            continue_now: spoke,
+            resume_later: true,
+            resume_id: spoke.then(|| sid.clone()),
+            new_sid: (!spoke).then_some(sid),
+            account: (!name.is_empty()).then(|| name.to_string()),
+            ..Default::default()
+        });
+        // a title tabit gave ("claude · work") follows the login
+        let title_of = |acct: &str| if acct.is_empty() { prog.clone() } else { format!("{prog} · {acct}") };
+        let retitle = t.saved.label == title_of(&old);
+        if let Some(s) = sess {
+            tmux_kill_session(&s); // the old AI stops
+        }
+        let t = &mut self.tabs[idx];
+        t.saved.hunt = false;
+        t.saved.argv = stored.clone();
+        if prog == "claude" {
+            clear_hook_files(&hooks_dir(), &t.hook_key());
+        }
+        if retitle {
+            t.saved.label = title_of(name);
+            unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
+        }
+        t.ai_tracker = AiTracker::default();
+        t.woke_at = Some(PressureGuard::now());
+        self.respawn_ai_with(idx, launch, stored);
+        self.tabs[idx].last_status = "unknown".to_string();
+        set_status_glyph(self.tabs[idx].status_lbl, "unknown");
+        self.save_state_soon();
+        Ok(())
+    }
+
+    /// Start AI tab `idx` from `launch` now and keep `stored` as its saved
+    /// command (Python `_respawn`): a new Claude runs `--session-id X` but
+    /// saves `--resume X`, so a restart goes on with its own conversation.
+    fn respawn_ai_with(&mut self, idx: usize, launch: Vec<String>, stored: Vec<String>) {
+        let id = self.tabs[idx].id.clone();
+        self.tabs[idx].saved.argv = launch;
+        self.respawn_tab_terminal(&id);
+        self.tabs[idx].saved.argv = stored;
+    }
+
+    /// Open a new AI tab that runs `launch` now; `saved.argv` is what it
+    /// keeps for the next time tabit opens it (Python `launch_argv`).
+    pub(crate) fn create_ai_tab(&mut self, mut saved: SavedTab, launch: Vec<String>) -> String {
+        let stored = std::mem::replace(&mut saved.argv, launch);
+        let id = self.create_and_focus_tab(saved);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.saved.argv = stored;
+        }
+        self.save_state_soon();
+        id
+    }
+
+    /// The folder an AI tab works in: its command's `cd`, else its cwd.
+    fn ai_tab_path(&self, idx: usize) -> String {
+        let t = &self.tabs[idx];
+        crate::ai_launch::ai_cli_path_of(&t.saved.argv).map(|(_, p)| p).unwrap_or_else(|| expand_tilde(&t.saved.cwd))
+    }
+
+    /// The conversation AI tab `idx` is in now, or None before its first
+    /// message (Python `_ai_current_sid`): its transcript (hooks, Codex
+    /// rollout, agy log), a Codex notify, else for claude and grok the id
+    /// its command holds.
+    fn ai_current_sid(&self, idx: usize) -> Option<String> {
+        let t = &self.tabs[idx];
+        let (cli, key) = (t.cli_hint(), t.hook_key());
+        resolve_tab_transcript(&hooks_dir(), &key, cli, &t.saved.argv)
+            .and_then(|p| crate::session::uuids_in(&p).pop())
+            .or_else(|| crate::ai_sessions::tab_session_hint(&hooks_dir(), &key, cli))
+            .or_else(|| matches!(cli, "claude" | "grok").then(|| crate::session::uuids_in(&t.saved.argv.join(" ")).pop()).flatten())
+    }
+
+    /// Python `_ai_session_saved`: only a conversation that got a message
+    /// can be resumed. Codex's and agy's id is only known with a file.
+    fn ai_session_saved(prog: &str, cwd: &str, sid: &str) -> bool {
+        match prog {
+            "claude" => claude_session_saved(&tabit_server::usage::fetch::claude_default_dir().join("projects"), cwd, sid),
+            "grok" => {
+                let root = PathBuf::from(expand_tilde("~/.grok/sessions"));
+                let real = fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| cwd.to_string());
+                [cwd.to_string(), real].iter().any(|p| root.join(crate::ai_sessions::url_quote(p, "")).join(sid).join("updates.jsonl").is_file())
+            }
+            _ => true,
+        }
+    }
+
+    /// Python `_ai_switch_cli`: run another AI in this tab, in the same
+    /// folder. The new one goes on with its own earlier conversation of
+    /// this tab (kept per AI in `ai_sessions`), or starts a new one.
+    /// Ok(resumed), or Err(why not).
+    fn ai_switch_cli(&mut self, idx: usize, tool: &str) -> Result<bool, String> {
+        use crate::ai_launch::{ai_launch_pair_here, ai_takes_new_id, is_claude, load_ai_clis, prog_of, uuid4, AiOpts, LaunchReq};
+        let t = &self.tabs[idx];
+        if !t.saved.is_ai() || parse_ai_cmd(&t.saved.argv).is_none() {
+            return Err("that is not an AI tab".into());
+        }
+        let old = t.cli_hint().to_string();
+        let entry = load_ai_clis().into_iter().find(|e| prog_of(&e.cli) == tool);
+        let Some(entry) = entry.filter(|_| matches!(tool, "claude" | "codex" | "grok" | "agy")) else {
+            return Err("pick an AI from tabit's list".into());
+        };
+        let names = |c: &str| match c {
+            "codex" => "Codex",
+            "grok" => "Grok",
+            "agy" => "Antigravity",
+            _ => "Claude",
+        };
+        if tool == old {
+            return Err(format!("it runs {} already", names(tool)));
+        }
+        let gone = t.exited || t.saved.asleep || t.content.is_none();
+        if !gone {
+            match t.last_status.as_str() {
+                "working" => return Err(format!("{} is working: switch when it stops", names(&old))),
+                "blocked" => return Err(format!("{} is asking something: answer it first", names(&old))),
+                "background" => return Err("background work still runs: switch when it is done".into()),
+                _ => {}
+            }
+        }
+        let path = self.ai_tab_path(idx);
+        let sessions: Map<String, Value> = t.saved.ai_sessions.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let old_sid = self.ai_current_sid(idx).filter(|sid| Self::ai_session_saved(&old, &path, sid));
+        // open in another tab (or its hooks, or an agent left in tmux): a new one here
+        let (sessions, resume) =
+            crate::ai_launch::switch_sessions(&sessions, &old, old_sid.as_deref(), tool, &self.ai_session_ids_held());
+        let t = &self.tabs[idx];
+        let run = entry.cli.clone();
+        let bypass = self.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false) && is_claude(&run);
+        let had_tmux = t.saved.tmux_session();
+        let (launch, stored, _icon) = ai_launch_pair_here(&LaunchReq {
+            cli: run.clone(),
+            cwd: path,
+            tries: entry.tries.clone(),
+            opts: AiOpts { bypass, ..Default::default() },
+            tmux: had_tmux.is_some(),
+            continue_now: resume.is_some(),
+            resume_later: true,
+            resume_id: resume.clone(),
+            new_sid: (resume.is_none() && ai_takes_new_id(&run)).then(uuid4),
+            account: None,
+        });
+        if let (Some(s), false) = (had_tmux, gone) {
+            tmux_kill_session(&s); // the old AI stops
+        }
+        let t = &mut self.tabs[idx];
+        t.saved.argv = stored.clone();
+        t.saved.hunt = true; // a new codex or agy names its id with the first message
+        t.saved.ai_sessions = Some(Value::Object(sessions));
+        t.saved.asleep = false;
+        if matches!(tool, "claude" | "grok") {
+            // what an earlier run under the same name wrote says "idle"
+            clear_hook_files(&hooks_dir(), &t.hook_key());
+        }
+        t.ai_tracker = AiTracker::default();
+        t.woke_at = Some(PressureGuard::now());
+        t.last_busy = wall_secs();
+        unsafe { gtk_label_set_text(t.sub_lbl, cstr(&t.saved.sub).as_ptr()) };
+        self.respawn_ai_with(idx, launch, stored);
+        self.tabs[idx].last_status = "unknown".to_string();
+        set_status_glyph(self.tabs[idx].status_lbl, "unknown");
+        self.save_state_soon();
+        Ok(resume.is_some())
+    }
+
+    /// Keep each AI tab's saved command on the conversation its AI is in
+    /// now (Python `_ai_follow_session` and the hunt): /clear or /resume
+    /// gives claude another id, and a new Codex names its id only with the
+    /// first message. Every 10 s at most; it reads small hook files only.
+    fn ai_follow_sessions(&mut self) {
+        static LAST: Mutex<f64> = Mutex::new(0.0);
+        let now = PressureGuard::now();
+        {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if now - *last < 10.0 {
+                return;
+            }
+            *last = now;
+        }
+        let mut changed = false;
+        for t in &mut self.tabs {
+            if !t.saved.is_ai() || t.exited || t.saved.asleep || !t.started {
+                continue;
+            }
+            let Some(sid) = crate::ai_sessions::tab_session_hint(&hooks_dir(), &t.hook_key(), t.cli_hint()) else {
+                continue;
+            };
+            if let Some(new) = crate::ai_launch::follow_session_argv(&t.saved.argv, &sid, t.saved.hunt, crate::ai_launch::ai_argv_with_session) {
+                t.saved.argv = new;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_state_soon();
+        }
+    }
+
+    fn build_saved_tab_from_api(
+        &mut self,
+        body: &Value,
+        opts: &NewAiOpts,
+        account_cli: Option<&str>,
+        chat_bypass: bool,
+        connect: Option<crate::serial::ConnectSpec>,
+    ) -> SavedTab {
         let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("shell");
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
         let cwd_raw = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("~").trim();
@@ -2142,40 +2672,53 @@ impl TabitApp {
                 } else {
                     "claude"
                 };
-                let use_tmux = self
-                    .settings
-                    .get("ai_use_tmux")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let bypass = self
-                    .settings
-                    .get("ai_claude_bypass")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let sess_name = format!("ai-{cli}-{ts}");
-                let argv = build_ai_argv(cli, &sess_name, use_tmux, bypass);
+                // Python `_remote_new`: what "+ AI" does with its defaults: a
+                // fresh session (or the one asked for), resumed after a
+                // restart, inside tmux; bypass as Settings says, or when a
+                // chat asks for it
+                let bypass = (self.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false) || chat_bypass)
+                    && cli == "claude";
+                let use_tmux = on_path("tmux");
+                crate::hooks::ensure_all();
+                let run = account_cli.unwrap_or(cli).to_string();
+                let tries = crate::ai_launch::load_ai_clis().into_iter().find(|e| e.cli == cli).map(|e| e.tries).unwrap_or_default();
+                let resume = (!opts.resume.is_empty()).then(|| opts.resume.clone());
+                let full_cwd = expand_tilde(cwd);
+                let (launch, stored, icon) = crate::ai_launch::ai_launch_pair_here(&crate::ai_launch::LaunchReq {
+                    cli: run.clone(),
+                    cwd: full_cwd,
+                    tries,
+                    opts: crate::ai_launch::AiOpts { bypass, model: opts.model.clone(), effort: opts.effort.clone() },
+                    tmux: use_tmux,
+                    continue_now: resume.is_some(),
+                    resume_later: true,
+                    new_sid: (resume.is_none() && crate::ai_launch::ai_takes_new_id(&run)).then(crate::ai_launch::uuid4),
+                    resume_id: resume,
+                    account: (!opts.account.is_empty()).then(|| opts.account.clone()),
+                });
+                let default_label = if opts.account.is_empty() {
+                    cli.to_string()
+                } else {
+                    format!("{cli} · {}", opts.account)
+                };
+                // the command that runs now; new_tab_from_api takes it out
+                // again, so it is never saved
+                let mut extra = Map::new();
+                extra.insert("launch_argv".into(), json!(launch));
                 SavedTab {
-                    label: if name.is_empty() { cli.into() } else { name.into() },
+                    label: if name.is_empty() { default_label } else { name.into() },
                     sub: cwd.into(),
-                    icon: if use_tmux {
-                        "tabit-ai-tmux".into()
-                    } else {
-                        "utilities-terminal-symbolic".into()
-                    },
-                    argv,
+                    icon: icon.into(),
+                    argv: stored,
                     cwd: cwd.into(),
                     color,
                     asleep: false,
                     preview: false,
                     ai_sessions: None,
                     tg: None,
-                    hunt: false,
+                    hunt: true,
                     track_cwd: false,
-                    extra: Map::new(),
+                    extra,
                 }
             }
             "note" => {
@@ -2202,66 +2745,30 @@ impl TabitApp {
                 }
             }
             "serial" => {
-                let port = body
-                    .get("port")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("/dev/ttyUSB0")
-                    .trim();
-                let baud = body
-                    .get("baud")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("115200")
-                    .trim();
-                let screen_sh = self.cfg_dir.join("screen.sh");
-                let argv = if screen_sh.is_file() {
-                    vec![
-                        "bash".into(),
-                        screen_sh.to_string_lossy().into(),
-                        port.into(),
-                        baud.into(),
-                    ]
-                } else {
-                    vec!["picocom".into(), "-b".into(), baud.into(), port.into()]
-                };
-                SavedTab {
-                    label: if name.is_empty() { port.into() } else { name.into() },
-                    sub: format!("{port} @ {baud}"),
-                    icon: "network-wired-symbolic".into(),
-                    argv,
-                    cwd: "~".into(),
-                    color,
-                    asleep: false,
-                    preview: false,
-                    ai_sessions: None,
-                    tg: None,
-                    hunt: false,
-                    track_cwd: false,
-                    extra: Map::new(),
+                // checked in new_tab_from_api (Python `_serial_spec`)
+                let mut saved = self
+                    .serial_spec_from_api(body)
+                    .unwrap_or_else(|why| crate::serial::SerialSpec {
+                        label: "serial".into(),
+                        argv: vec!["echo".into(), why],
+                        icon: "network-wired-symbolic".into(),
+                        sub: String::new(),
+                    })
+                    .into_saved();
+                if !name.is_empty() {
+                    saved.label = name.into();
                 }
+                saved.color = color;
+                saved
             }
             "connect" => {
-                let sn = body.get("sn").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let env_s = body.get("env").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let conn_py = ssh_tool_dir().join("connect.py");
-                let mut argv = vec![
-                    "python3".into(),
-                    conn_py.to_string_lossy().into(),
-                    "--sn".into(),
-                    sn.into(),
-                ];
-                if !env_s.is_empty() {
-                    argv.push("--env".into());
-                    argv.push(env_s.into());
-                }
+                // checked and built in new_tab_from_api (connect_from_api)
+                let spec = connect.unwrap_or_default();
                 SavedTab {
-                    label: if name.is_empty() { sn.into() } else { name.into() },
-                    sub: if env_s.is_empty() {
-                        sn.into()
-                    } else {
-                        format!("{sn} ({env_s})")
-                    },
-                    icon: "network-server-symbolic".into(),
-                    argv,
+                    label: if name.is_empty() { spec.label } else { name.into() },
+                    sub: spec.sub,
+                    icon: spec.icon,
+                    argv: spec.argv,
                     cwd: ssh_tool_dir().to_string_lossy().into(),
                     color,
                     asleep: false,
@@ -2343,6 +2850,7 @@ impl TabitApp {
                     .collect();
                 let colors: Vec<String> = all_group_colors().iter().map(|(k, _)| k.clone()).collect();
                 let color_hex = group_hex_map();
+                let remote_send = self.settings.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false);
                 (
                     200,
                     json!({
@@ -2353,50 +2861,39 @@ impl TabitApp {
                         "connect": has_ssh_tool(),
                         "colors": colors,
                         "color_hex": color_hex,
-                        "clis": ["claude", "codex", "grok", "agy"],
-                        "accounts": [],
+                        // Python: the +AI list and the Claude logins, for a page that may open tabs
+                        "clis": if remote_send { crate::ai_launch::load_ai_clis().into_iter().map(|e| e.cli).collect::<Vec<_>>() } else { Vec::new() },
+                        "accounts": if remote_send {
+                            ai_accounts_root("claude").map(|r| ai_accounts_in(&r, "claude")).unwrap_or_default().into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        },
                         "groups": groups,
                         "tabs": tabs,
                     }),
                 )
             }
-            GuiCommand::Screen {
-                id,
-                color,
-                back,
-                cols: _cols,
-                rows: _rows,
-            } => {
+            GuiCommand::Screen { id } => {
                 let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
                     return (404, json!({ "error": "no such tab" }));
                 };
-                if let Some(ref sess) = t.saved.tmux_session() {
-                    if let Some(lines) = tmux_capture_pane(sess, color, back) {
-                        return (
-                            200,
-                            json!({
-                                "id": t.id,
-                                "title": t.saved.label,
-                                "sub": t.saved.sub,
-                                "ai_status": t.last_status,
-                                "lines": lines,
-                            }),
-                        );
-                    }
-                }
-                if let Some(vte) = t.vte() {
+                let tmux = t.saved.tmux_session();
+                let vte_lines: Option<Vec<String>> = t.vte().map(|vte| {
                     let txt = vte.text_all().unwrap_or_default();
-                    let lines: Vec<&str> = txt.lines().collect();
-                    return (
-                        200,
-                        json!({
-                            "id": t.id,
-                            "title": t.saved.label,
-                            "sub": t.saved.sub,
-                            "ai_status": t.last_status,
-                            "lines": lines,
-                        }),
-                    );
+                    txt.lines().map(str::to_string).collect()
+                });
+                if tmux.is_some() || vte_lines.is_some() {
+                    let mut out = json!({
+                        "id": t.id,
+                        "title": t.saved.label,
+                        "sub": t.saved.sub,
+                        "ai_status": t.last_status,
+                        "lines": vte_lines.unwrap_or_default(),
+                    });
+                    if let Some(sess) = tmux {
+                        out["_tmux_session"] = json!(sess);
+                    }
+                    return (200, out);
                 }
                 (409, json!({ "error": "not a terminal tab" }))
             }
@@ -2435,17 +2932,24 @@ impl TabitApp {
                             let bracketed = format!("\x1b[200~{clean}\x1b[201~");
                             vte.feed_child(bracketed.as_bytes());
                             let tid = id.clone();
+                            let mut tries = 0u32;
                             timeout_add(40, move || {
-                                GTK_APP.with(|cell| {
-                                    if let Some(ref rc) = *cell.borrow() {
-                                        if let Ok(b) = rc.try_borrow() {
-                                            if let Some(v) = b.tabs.iter().find(|t| t.id == tid).and_then(|t| t.vte()) {
-                                                v.feed_child(b"\r");
-                                            }
-                                        }
+                                // true: the app is busy now, try again shortly
+                                // rather than drop the Enter
+                                let busy = GTK_APP.with(|cell| {
+                                    let Some(ref rc) = *cell.borrow() else {
+                                        return false;
+                                    };
+                                    let Ok(b) = rc.try_borrow() else {
+                                        return true;
+                                    };
+                                    if let Some(v) = b.tabs.iter().find(|t| t.id == tid).and_then(|t| t.vte()) {
+                                        v.feed_child(b"\r");
                                     }
+                                    false
                                 });
-                                false
+                                tries += 1;
+                                busy && tries < 50
                             });
                         } else {
                             vte.feed_child(format!("{clean}\r").as_bytes());
@@ -2456,7 +2960,7 @@ impl TabitApp {
                         let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
                         let clean: String = raw
                             .chars()
-                            .filter(|&c| c >= ' ' && c != '\x7f')
+                            .filter(|&c| c >= ' ' && c != '\x7f' && !is_c1(c))
                             .collect();
                         if clean.is_empty() || clean.chars().count() > 2000 {
                             return (400, json!({ "error": "text must be 1..2000 characters" }));
@@ -2473,6 +2977,10 @@ impl TabitApp {
                             "down" => b"\x1bOB",
                             "right" => b"\x1bOC",
                             "left" => b"\x1bOD",
+                            "pgup" => b"\x1b[5~",
+                            "pgdn" => b"\x1b[6~",
+                            "home" => b"\x1bOH",
+                            "end" => b"\x1bOF",
                             "tab" => b"\t",
                             "backspace" => b"\x7f",
                             "space" => b" ",
@@ -2503,18 +3011,55 @@ impl TabitApp {
                     );
                 }
                 match op.as_str() {
-                "new" => {
-                    let saved = self.build_saved_tab_from_api(&body);
-                    let id = self.create_and_focus_tab(saved);
-                    (200, json!({ "ok": true, "id": id }))
+                "new" => self.new_tab_from_api(&body, false),
+                "account" => {
+                    let Some(id) = target else {
+                        return (404, json!({ "error": "that tab is gone" }));
+                    };
+                    let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+                        return (404, json!({ "error": "that tab is gone" }));
+                    };
+                    let Some(name) = body.get("account").and_then(|v| v.as_str()) else {
+                        return (400, json!({ "error": "account must be a name, or \"\" for Default" }));
+                    };
+                    match self.ai_switch_account(idx, name, None, None) {
+                        Ok(()) => (200, json!({ "ok": true })),
+                        Err(why) => (409, json!({ "error": why })),
+                    }
                 }
                 "close" => {
                     if let Some(id) = target {
-                        if !self.tabs.iter().any(|t| t.id == id) {
+                        let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
                             return (404, json!({ "error": "no such tab" }));
+                        };
+                        // the save question is a dialog nobody at the phone can
+                        // answer: the page asks, then sends discard (Python)
+                        if self.tabs.len() == 1 {
+                            // the last tab closes tabit, and the phone cannot start it again
+                            return (409, json!({ "error": "that is the last tab; closing it quits tabit, do it in tabit" }));
+                        }
+                        let mut kept = None;
+                        if let Some(TabContent::Note(np)) = &t.content {
+                            if np.is_modified() && body.get("discard").and_then(|v| v.as_bool()) != Some(true) {
+                                return (409, json!({ "error": "that note has unsaved changes", "unsaved": true }));
+                            }
+                            if np.is_modified() {
+                                // discard from the phone keeps a copy (Python `_keep_closed_note`)
+                                let fp = np.file_path.borrow().clone();
+                                match crate::note_tools::keep_closed_note(&share_dir().join("closed-notes"), fp.as_deref(), &np.text()) {
+                                    Ok(p) => kept = Some(p.to_string_lossy().into_owned()),
+                                    Err(e) => {
+                                        return (500, json!({ "error": format!("could not keep a copy, so it stays open: {e}") }));
+                                    }
+                                }
+                                np.set_modified(false);
+                            }
                         }
                         self.close_tab(&id, true);
-                        (200, json!({ "ok": true }))
+                        match kept {
+                            Some(k) => (200, json!({ "ok": true, "kept": k })),
+                            None => (200, json!({ "ok": true })),
+                        }
                     } else {
                         (404, json!({ "error": "no such tab" }))
                     }
@@ -2571,38 +3116,15 @@ impl TabitApp {
                     let Some(color) = target else {
                         return (404, json!({ "error": "no such group" }));
                     };
-                    let gop = body.get("op").and_then(|v| v.as_str()).unwrap_or("");
-                    match gop {
-                        "rename" => {
-                            let new_name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            if new_name.is_empty() {
-                                self.group_names.remove(&color);
-                            } else {
-                                self.group_names.insert(color, json!(new_name));
-                            }
-                            let mut p = Map::new();
-                            p.insert("group_names".into(), Value::Object(self.group_names.clone()));
-                            let _ = save_settings(&self.cfg_dir.join("settings.json"), &p);
-                            self.rebuild_sidebar();
+                    // Python `_remote_group_op`: name / color / collapsed /
+                    // delta / ungroup / loose, several in one body
+                    let mut st = self.group_state();
+                    match crate::groups_ui::remote_group_op(&mut st, &color, &body) {
+                        Ok(()) => {
+                            self.apply_group_state(st);
                             (200, json!({ "ok": true }))
                         }
-                        "collapse" | "toggle" => {
-                            self.toggle_group_collapse(&color);
-                            (200, json!({ "ok": true }))
-                        }
-                        "ungroup" => {
-                            for t in &mut self.tabs {
-                                if t.saved.color.as_deref() == Some(&color) {
-                                    remove_class(t.group_bar, &format!("grp-{color}"));
-                                    t.saved.color = None;
-                                }
-                            }
-                            self.collapsed_groups.remove(&color);
-                            self.rebuild_sidebar();
-                            self.save_state_soon();
-                            (200, json!({ "ok": true }))
-                        }
-                        _ => (400, json!({ "error": "unknown group op" })),
+                        Err(e) => e,
                     }
                 }
                 _ => (200, json!({ "ok": true })),
@@ -2610,12 +3132,22 @@ impl TabitApp {
             }
             GuiCommand::TabOps { op, target, body } => match op.as_str() {
                 "list_ai" => {
+                    // A tab list read from a broken sessions.json is not the
+                    // real one: an empty answer would make the chat service
+                    // retire every mirrored chat as "tab gone"
+                    if self.sessions_unreadable {
+                        return (
+                            503,
+                            json!({ "error": "sessions.json could not be read; the tab list is not known" }),
+                        );
+                    }
                     let gnames = Value::Object(self.group_names.clone());
                     let rows: Vec<Value> = self
                         .tabs
                         .iter()
-                        .filter(|t| t.saved.is_ai())
-                        .map(|t| {
+                        .enumerate()
+                        .filter(|(_, t)| t.saved.is_ai())
+                        .map(|(i, t)| {
                             let color = t.saved.color.clone().unwrap_or_default();
                             let sess = t.saved.tmux_session();
                             let key = sess.as_deref().unwrap_or(&t.id);
@@ -2626,8 +3158,13 @@ impl TabitApp {
                                 "cli": t.cli_hint(),
                                 "color": color,
                                 "group": group_label(&color, Some(&gnames)),
-                                "account": "",
-                                "effort": "",
+                                // its login, as Python's tabs hook: the chat
+                                // and its usage row go by it
+                                "account": self.tab_account(i),
+                                "effort": Some(crate::ai_launch::ai_effort_of(&t.saved.argv))
+                                    .filter(|e| !e.is_empty())
+                                    .or_else(|| parse_ai_cmd(&t.saved.argv).map(|i| i.effort))
+                                    .unwrap_or_default(),
                             })
                         })
                         .collect();
@@ -2660,8 +3197,43 @@ impl TabitApp {
                         .collect();
                     (200, json!({ "groups": used, "free": free }))
                 }
-                "new" | "close" | "rename" => {
+                // a chat may open a tab that skips permission questions
+                // (its "bypass"); the phone page may not (Python `_from_chat`)
+                "new" if self.settings.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false) => {
+                    self.new_tab_from_api(&body, true)
+                }
+                "model" => {
+                    let Some(idx) = target.as_deref().and_then(|id| self.tabs.iter().position(|t| t.id == id)) else {
+                        return (404, json!({ "error": "that is not an AI tab" }));
+                    };
+                    if !self.tabs[idx].saved.is_ai() || parse_ai_cmd(&self.tabs[idx].saved.argv).is_none() {
+                        return (404, json!({ "error": "that is not an AI tab" }));
+                    }
+                    let opt = |k: &str| body.get(k).and_then(|v| v.as_str());
+                    if [opt("model"), opt("effort")].into_iter().flatten().any(|v| !is_model_name(v)) {
+                        return (400, json!({ "error": "model and effort are names" }));
+                    }
+                    // no account given: it keeps the login it has (Python `_chat_model`)
+                    let name = match opt("account") {
+                        Some(a) => a.to_string(),
+                        None => self.tab_account(idx),
+                    };
+                    match self.ai_switch_account(idx, &name, opt("model"), opt("effort")) {
+                        Ok(()) => (200, json!({ "ok": true })),
+                        Err(why) => (409, json!({ "error": why })),
+                    }
+                }
+                "new" | "close" | "rename" | "account" => {
                     self.handle_bridge_cmd(GuiCommand::Manage { op, target, body })
+                }
+                "tmux_session" => {
+                    let Some(id) = target else {
+                        return (404, json!({ "error": "no such tab" }));
+                    };
+                    let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+                        return (404, json!({ "error": "no such tab" }));
+                    };
+                    (200, json!({ "tmux": t.saved.tmux_session() }))
                 }
                 "hook" => {
                     let Some(id) = target else {
@@ -2671,67 +3243,44 @@ impl TabitApp {
                         return (404, json!({ "error": "no such tab" }));
                     };
                     let cli = t.cli_hint();
-                    let sess = t.saved.tmux_session();
-                    let key = sess.as_deref().unwrap_or(&t.id);
-                    let transcript = resolve_tab_transcript(&hooks_dir(), key, cli, &t.saved.argv);
-                    let screen = if matches!(t.last_status.as_str(), "blocked" | "asking" | "waiting") {
-                        sess.as_deref()
-                            .and_then(|s| tmux_capture_pane(s, false, 40))
-                            .or_else(|| t.vte().map(|v| v.bottom_lines(40)))
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    (
-                        200,
-                        json!({
-                            "id": t.id,
-                            "title": t.saved.label,
-                            "cli": cli,
-                            "status": t.last_status,
-                            "asleep": t.saved.asleep,
-                            "exited": t.exited,
-                            "bg": [],
-                            "transcript": transcript,
-                            "screen": screen,
-                        }),
-                    )
+                    let key = t.hook_key();
+                    let transcript = resolve_tab_transcript(&hooks_dir(), &key, cli, &t.saved.argv);
+                    // Python `_chat_tab_hook`: an asleep tab reads "unknown"
+                    // with "asleep": true (a chat line wakes it); a tab woken a
+                    // moment ago reads "unknown" with "waking": true
+                    let waking = self.tab_waking(t);
+                    let status = hook_status(t.exited, t.saved.asleep, waking, &t.last_status);
+                    let mut info = json!({
+                        "id": t.id,
+                        "title": t.saved.label,
+                        "cli": cli,
+                        "status": status,
+                        "asleep": t.saved.asleep,
+                        "exited": t.exited,
+                        "bg": [],
+                        "transcript": transcript,
+                    });
+                    if status == "background" {
+                        info["_bg_key"] = json!(key);
+                    }
+                    if waking {
+                        info["waking"] = json!(true);
+                    }
+                    (200, info)
                 }
                 "switch" => {
-                    let Some(id) = target else {
-                        return (404, json!({ "error": "no such tab" }));
-                    };
-                    let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
-                    if !matches!(cli, "claude" | "codex" | "grok" | "agy") {
-                        return (400, json!({ "error": "unsupported cli" }));
-                    }
-                    let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
-                        return (404, json!({ "error": "no such tab" }));
+                    // Python `_chat_tab_ops` switch: another AI in the same tab
+                    let Some(idx) = target.as_deref().and_then(|id| self.tabs.iter().position(|t| t.id == id)) else {
+                        return (404, json!({ "error": "that is not an AI tab" }));
                     };
                     if !self.tabs[idx].saved.is_ai() {
                         return (404, json!({ "error": "that is not an AI tab" }));
                     }
-                    if let Some(old_sess) = self.tabs[idx].saved.tmux_session() {
-                        tmux_kill_session(&old_sess);
+                    let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
+                    match self.ai_switch_cli(idx, cli) {
+                        Ok(resumed) => (200, json!({ "ok": true, "resumed": resumed })),
+                        Err(why) => (409, json!({ "error": why })),
                     }
-                    let use_tmux = self
-                        .settings
-                        .get("ai_use_tmux")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    let bypass = self
-                        .settings
-                        .get("ai_claude_bypass")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    self.tabs[idx].saved.argv = build_ai_argv(cli, &format!("ai-{cli}-{ts}"), use_tmux, bypass);
-                    self.respawn_tab_terminal(&id);
-                    self.save_state_soon();
-                    (200, json!({ "ok": true, "resumed": false }))
                 }
                 "wake" => {
                     let Some(id) = target else {
@@ -2744,18 +3293,48 @@ impl TabitApp {
                         || self.tabs[idx].exited
                         || self.tabs[idx].content.is_none()
                     {
-                        self.respawn_tab_terminal(&id);
-                        self.save_state_soon();
+                        if self.tabs[idx].saved.is_ai() {
+                            self.ai_wake(idx);
+                        } else {
+                            self.respawn_tab_terminal(&id);
+                            self.save_state_soon();
+                        }
                     }
                     (200, json!({ "ok": true }))
                 }
                 "sessions" => (200, json!({ "sessions": [] })),
-                "bg_list" => (200, json!({ "tasks": [] })),
-                "send" => self.handle_bridge_cmd(GuiCommand::Act {
-                    id: target.unwrap_or_default(),
-                    op: "send".into(),
-                    body,
-                }),
+                // what GtkTabitBridge needs for bg_list / bg_stop; the /proc
+                // scan and the stop itself run on the server's thread
+                "bg_info" => {
+                    let Some(info) = target.as_deref().and_then(|id| self.bg_info(id)) else {
+                        return (404, json!({ "error": "that is not an AI tab" }));
+                    };
+                    (
+                        200,
+                        json!({ "key": info.key, "tmux": info.tmux, "can_ui": info.can_ui, "root": info.root }),
+                    ) // root null: a tmux tab, the bridge asks tmux on its own thread
+                }
+                "send" => {
+                    let id = target.unwrap_or_default();
+                    if let Some(idx) = self.tabs.iter().position(|t| t.id == id && t.saved.is_ai()) {
+                        let asleep = self.tabs[idx].saved.asleep;
+                        if asleep || self.tab_waking(&self.tabs[idx]) {
+                            // asleep to free memory: a chat line wakes it; the
+                            // line waits here and is typed once the AI is up
+                            // (Python's chat holds it the same way)
+                            let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                            if sanitize_remote_text(raw).is_none() {
+                                return (400, json!({ "error": "text must be 1..20000 characters" }));
+                            }
+                            if asleep {
+                                self.ai_wake(idx);
+                            }
+                            self.tabs[idx].held_lines.push(raw.to_string());
+                            return (200, json!({ "ok": true, "held": true }));
+                        }
+                    }
+                    self.handle_bridge_cmd(GuiCommand::Act { id, op: "send".into(), body })
+                }
                 _ => (404, json!({ "error": "unknown action" })),
             },
             GuiCommand::Admin { op, body } => {
@@ -2825,48 +3404,17 @@ impl TabitApp {
                     (200, json!({ "ok": true }))
                 }
                 "uploads-clean" => {
-                    let keep_days = body
-                        .get("keep_days")
-                        .and_then(|v| v.as_u64())
-                        .or_else(|| {
-                            self.settings
-                                .get("uploads_keep_days")
-                                .and_then(|v| v.as_u64())
-                        })
-                        .unwrap_or(30);
-                    let (removed, bytes) = uploads_clean(&share_dir().join("uploads"), keep_days);
-                    (200, json!({ "ok": true, "removed": removed, "bytes": bytes }))
+                    let Some(days) = clean_days_of(&body) else {
+                        return (400, json!({ "error": "days must be 1..3650" }));
+                    };
+                    (200, uploads_clean_reply(&share_dir().join("uploads"), days))
                 }
-                "update-check" => {
-                    let ch = body
-                        .get("channel")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| {
-                            self.settings
-                                .get("update_channel")
-                                .and_then(|v| v.as_str())
-                        })
-                        .unwrap_or("develop");
-                    match check_latest_for_channel(ch) {
-                        Ok(Some((rel, asset_url))) => {
-                            let info = json!({
-                                "available": true,
-                                "tag": rel.tag_name,
-                                "name": rel.name,
-                                "notes": rel.body,
-                                "asset_url": asset_url,
-                            });
-                            *self.update_state.lock().unwrap() = Some(info.clone());
-                            (200, info)
-                        }
-                        Ok(None) => {
-                            let info = json!({ "available": false });
-                            *self.update_state.lock().unwrap() = Some(info.clone());
-                            (200, info)
-                        }
-                        Err(e) => (502, json!({ "error": e })),
-                    }
-                }
+                // The real check runs on the server thread (`remote_update_check`).
+                // Here, on the GTK thread, only the last result is given: no network.
+                "update-check" => match LAST_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    Some(v) => (200, v),
+                    None => (503, json!({ "error": "no update check has run yet" })),
+                },
                 "update" => {
                     let ch = body
                         .get("channel")
@@ -2878,32 +3426,74 @@ impl TabitApp {
                         })
                         .unwrap_or("develop")
                         .to_string();
+                    // the restart after it would drop an unsaved note, and the
+                    // question is a dialog nobody at the phone can answer
+                    let unsaved = self.unsaved_notes();
+                    if !unsaved.is_empty() {
+                        return (409, json!({ "error": format!(
+                            "save your notes first: {} has unsaved changes", unsaved.join(", ")) }));
+                    }
+                    // one install at a time, shared with the Settings dialog
+                    let Some(guard) = InstallGuard::try_start() else {
+                        return (409, json!({ "error": "an update is running already" }));
+                    };
+                    // Python's update job, which settings.js draws: {state:
+                    // running|done|failed, latest, log, error}
                     let st = Arc::clone(&self.update_state);
-                    *st.lock().unwrap() = Some(json!({ "status": "running", "channel": ch }));
+                    *st.lock().unwrap() =
+                        Some(json!({ "state": "running", "latest": "", "log": [], "error": "" }));
                     std::thread::spawn(move || {
+                        let _guard = guard;
+                        let set = |k: &str, v: Value| {
+                            if let Some(Value::Object(m)) = st.lock().unwrap().as_mut() {
+                                m.insert(k.to_string(), v);
+                            }
+                        };
                         let res = check_latest_for_channel(&ch).and_then(|opt| {
                             let Some((rel, url)) = opt else {
                                 return Err("no release found for channel".into());
                             };
-                            run_release_upgrade(&rel, url.as_deref())
+                            let label = if rel.name.is_empty() { rel.tag_name.clone() } else { rel.name.clone() };
+                            set("latest", json!(label));
+                            let log = |line: &str| {
+                                if let Some(Value::Object(m)) = st.lock().unwrap().as_mut() {
+                                    if let Some(a) = m.get_mut("log").and_then(|v| v.as_array_mut()) {
+                                        a.push(json!(line));
+                                    }
+                                }
+                            };
+                            let channel = tabit_core::version::normalize_update_channel(&ch);
+                            run_release_upgrade(&rel, url.as_deref(), channel, &log)
                         });
                         match res {
-                            Ok(msg) => {
-                                *st.lock().unwrap() = Some(json!({ "status": "done", "message": msg }));
+                            Ok(_) => {
+                                set("state", json!("done"));
+                                // as Python: tabit restarts by itself on the new version
+                                let st2 = Arc::clone(&st);
+                                idle_add(move || {
+                                    timeout_add(1500, move || {
+                                        restart_when_safe(&st2);
+                                        false
+                                    });
+                                });
                             }
                             Err(e) => {
-                                *st.lock().unwrap() = Some(json!({ "status": "error", "error": e }));
+                                set("state", json!("failed"));
+                                set("error", json!(e));
                             }
                         }
                     });
-                    (200, json!({ "ok": true, "status": "running" }))
+                    (200, json!({ "ok": true }))
                 }
                 "restart" => {
+                    let unsaved = self.unsaved_notes();
+                    if !unsaved.is_empty() && body.get("discard").and_then(|v| v.as_bool()) != Some(true) {
+                        return (409, json!({ "error": format!(
+                            "save your notes first: {} has unsaved changes", unsaved.join(", ")), "unsaved": true }));
+                    }
                     self.save_state_soon();
                     timeout_add(300, || {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).exec();
-                        }
+                        restart_self();
                         false
                     });
                     (200, json!({ "ok": true }))
@@ -2915,71 +3505,302 @@ impl TabitApp {
     }
 }
 
-fn prompt_two_fields_win(win: *mut c_void, title: &str, l1: &str, v1: &str, l2: &str, v2: &str) -> Option<(String, String)> {
-    let dlg = unsafe { gtk_dialog_new() };
-    unsafe {
-        gtk_window_set_title(dlg, cstr(title).as_ptr());
-        gtk_window_set_transient_for(dlg, win);
-        gtk_window_set_modal(dlg, 1);
-        gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(dlg, cstr("OK").as_ptr(), GTK_RESPONSE_OK);
-    }
-    let area = unsafe { gtk_dialog_get_content_area(dlg) };
-    let e1 = unsafe { gtk_entry_new() };
-    let e2 = unsafe { gtk_entry_new() };
-    unsafe {
-        gtk_entry_set_text(e1, cstr(v1).as_ptr());
-        gtk_entry_set_text(e2, cstr(v2).as_ptr());
-        gtk_box_pack_start(area, gtk_label_new(cstr(l1).as_ptr()), 0, 0, 2);
-        gtk_box_pack_start(area, e1, 0, 0, 4);
-        gtk_box_pack_start(area, gtk_label_new(cstr(l2).as_ptr()), 0, 0, 2);
-        gtk_box_pack_start(area, e2, 0, 0, 4);
-        gtk_widget_show_all(dlg);
-    }
-    let r = unsafe { gtk_dialog_run(dlg) };
-    let res = if r == GTK_RESPONSE_OK {
-        let a = unsafe { ptr_to_string(gtk_entry_get_text(e1)) };
-        let b = unsafe { ptr_to_string(gtk_entry_get_text(e2)) };
-        Some((a, b))
-    } else {
-        None
+/// The last good `update-check` reply, for the GTK-thread fallback.
+static LAST_UPDATE_CHECK: Mutex<Option<Value>> = Mutex::new(None);
+
+/// Server thread: the remote `update-check`. Only the settings are read on
+/// the GTK thread (a short hop); GitHub is asked here, so curl's wait (up to
+/// 15 s) never freezes the window. Same gate and channel choice as the other
+/// admin ops; the reply is `update_check_reply`.
+fn remote_update_check(body: &Value) -> (u16, Value) {
+    let body_ch = body.get("channel").and_then(|v| v.as_str()).map(str::to_string);
+    let read = GtkTabitBridge::dispatch_on_idle(|| {
+        GTK_APP.with(|cell| {
+            let b = cell.borrow();
+            let app = b.as_ref()?.try_borrow().ok()?;
+            let send = app.settings.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ch = app
+                .settings
+                .get("update_channel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("develop")
+                .to_string();
+            Some((send, ch))
+        })
+    });
+    let (send, ch) = match read {
+        Ok(Some(v)) => v,
+        Ok(None) => return (503, json!({ "error": "tabit busy" })),
+        Err(e) => return (503, json!({ "error": e })),
     };
-    unsafe { gtk_widget_destroy(dlg) };
-    res
+    if !send {
+        return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+    }
+    let ch = body_ch.unwrap_or(ch);
+    let reply = update_check_reply(env!("CARGO_PKG_VERSION"), &ch, check_latest_for_channel(&ch));
+    if reply.0 == 200 {
+        *LAST_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.1.clone());
+    }
+    reply
 }
 
-fn build_ai_argv(cli: &str, sess_name: &str, use_tmux: bool, bypass: bool) -> Vec<String> {
-    let mut inner = vec![cli.to_string()];
-    if cli == "claude" {
-        if bypass {
-            inner.push("--dangerously-skip-permissions".into());
+/// The `update-check` answer in Python `_remote_admin`'s shape, which
+/// settings.js reads: 200 `{current, latest, tag, channel, newer,
+/// downgrade, can_switch}`, or 502 `{"error"}` when GitHub cannot be asked.
+fn update_check_reply(
+    version: &str,
+    channel: &str,
+    found: Result<Option<(tabit_core::version::ReleaseInfo, Option<String>)>, String>,
+) -> (u16, Value) {
+    use tabit_core::version::{normalize_update_channel, parse_release_version, UpdateChannel};
+    let rel = match found {
+        Ok(r) => r.map(|(rel, _)| rel),
+        Err(e) => return (502, json!({ "error": format!("could not ask GitHub: {e}") })),
+    };
+    let ch = match normalize_update_channel(channel) {
+        UpdateChannel::Develop => "develop",
+        UpdateChannel::Stable => "stable",
+    };
+    let (tag, latest) = match &rel {
+        Some(r) => {
+            let name = r.name.trim();
+            (r.tag_name.clone(), if name.is_empty() { r.tag_name.clone() } else { name.to_string() })
         }
-        let hooks = share_dir().join("claude-hooks.json");
-        if hooks.is_file() {
-            inner.push("--settings".into());
-            inner.push(hooks.to_string_lossy().into_owned());
+        None => (String::new(), String::new()),
+    };
+    let cur_v = parse_release_version(version);
+    let lat_v = parse_release_version(&tag);
+    let newer = !tag.is_empty() && lat_v > cur_v;
+    let downgrade = !tag.is_empty() && lat_v < cur_v;
+    (
+        200,
+        json!({
+            "current": format!("v{version} · Develop Preview"),
+            "latest": latest,
+            "tag": tag,
+            "channel": ch,
+            "newer": newer,
+            "downgrade": downgrade,
+            "can_switch": newer || downgrade,
+        }),
+    )
+}
+
+const GTK_RESPONSE_REJECT: i32 = -2;
+const GTK_RESPONSE_ACCEPT: i32 = -3;
+
+/// Ask what to do with a note's unsaved changes. True when it may close:
+/// it was saved, or the user chose Discard. Esc and the window X keep it.
+fn confirm_note_close(win: *mut c_void, np: &NotePane, name: &str) -> bool {
+    // Python `_confirm_close_row`: a question dialog, Save is the default;
+    // only Discard throws the text away (Esc and the window X keep it)
+    let resp = crate::ui_util::question(
+        win,
+        &format!("\"{}\" has unsaved changes.", name.trim_end_matches(" *")),
+        "Save before closing?",
+        &[("Cancel", GTK_RESPONSE_CANCEL), ("Discard", GTK_RESPONSE_REJECT), ("Save", GTK_RESPONSE_ACCEPT)],
+        GTK_RESPONSE_ACCEPT,
+    );
+    match resp {
+        GTK_RESPONSE_ACCEPT => np.save(),
+        GTK_RESPONSE_REJECT => true,
+        _ => false,
+    }
+}
+
+/// A warning like Python's `_note_msg`: the title in bold, the text under it.
+fn show_message(win: *mut c_void, title: &str, text: &str) {
+    crate::ui_util::message(win, title, text);
+}
+
+/// Show an AI status on a tab's glyph label (Python `_AGENT_STATUS_GLYPHS`,
+/// with background work shown in the "subagents" style).
+/// Python `_set_agent_status` look (groups_ui.rs).
+fn set_status_glyph(lbl: *mut c_void, st: &str) {
+    crate::groups_ui::set_agent_status(lbl, st);
+}
+
+/// Python's restore of one AI tab's command: stripped of its tries by the
+/// one-time move (`migrate`), and a tmux wrapper built again as this
+/// tabit builds it (exact targets, a scope of its own).
+fn restore_ai_argv(argv: &[String], cwd: &str, migrate: bool) -> Vec<String> {
+    let argv = crate::ai_launch::bare_to_python_form(argv, &expand_tilde(cwd));
+    let argv = if migrate { crate::ai_launch::ai_argv_plain(&argv) } else { argv };
+    match crate::ai_launch::ai_tmux_unwrap(&argv) {
+        (inner, Some(sess)) => crate::ai_launch::ai_tmux_wrap(&inner, &sess),
+        _ => argv,
+    }
+}
+
+/// Whether an executable `name` is on PATH (a name with a "/" is checked
+/// as a path).
+fn on_path(name: &str) -> bool {
+    on_path_in(name, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn on_path_in(name: &str, path: &std::ffi::OsStr) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let exec = |p: &std::path::Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.is_empty() {
+        return false;
+    }
+    if name.contains('/') {
+        return exec(std::path::Path::new(&expand_tilde(name)));
+    }
+    std::env::split_paths(path).any(|d| exec(&d.join(name)))
+}
+
+/// A model or effort name as the chat sends it (Python `[\w.-]{0,80}`).
+fn is_model_name(s: &str) -> bool {
+    s.chars().count() <= 80 && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// A session id as Python's new op takes it (`[0-9a-f-]{36}`).
+fn is_session_id(s: &str) -> bool {
+    s.len() == 36 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c) || c == '-')
+}
+
+/// The extra fields of a new AI tab from the chat's New form.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NewAiOpts {
+    account: String,
+    resume: String,
+    model: String,
+    effort: String,
+}
+
+/// Python `_remote_new`'s checks that need no tab state. `used` holds the
+/// group colours tabs use now.
+fn check_new_body(body: &Value, used: &HashSet<String>, known: &dyn Fn(&str) -> bool) -> Result<NewAiOpts, (u16, Value)> {
+    let bad = |code: u16, msg: &str| Err((code, json!({ "error": msg })));
+    if let Some(n) = body.get("name").and_then(|v| v.as_str()) {
+        if n.trim().chars().count() > 80 {
+            return bad(400, "name of 1 to 80 characters");
         }
     }
-    if use_tmux {
-        let mut argv = vec![
-            "tmux".into(),
-            "new-session".into(),
-            "-A".into(),
-            "-s".into(),
-            sess_name.into(),
-        ];
-        argv.extend(inner);
-        argv
+    let color = match body.get("group") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(c)) => c.as_str(),
+        Some(_) => return bad(400, "unknown group colour"),
+    };
+    match body.get("group_name") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(g)) => {
+            if g.trim().chars().count() > 40 {
+                return bad(400, "group name up to 40 characters");
+            }
+            if !g.trim().is_empty() {
+                if !known(color) {
+                    return bad(400, "unknown group colour");
+                }
+                if used.contains(color) {
+                    return bad(409, "that colour already has a group");
+                }
+            }
+        }
+        Some(_) => return bad(400, "group name up to 40 characters"),
+    }
+    if body.get("kind").and_then(|v| v.as_str()) != Some("ai") {
+        return Ok(NewAiOpts::default());
+    }
+    let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
+    if !matches!(cli, "claude" | "codex" | "grok" | "agy") {
+        return bad(400, "pick an AI from tabit's list");
+    }
+    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let account = if matches!(cli, "claude" | "codex") { text("account") } else { String::new() };
+    let resume = match body.get("resume") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(r)) if r.is_empty() || is_session_id(r) => r.clone(),
+        Some(_) => return bad(400, "resume is a session id"),
+    };
+    let (model, effort) = (text("model"), text("effort"));
+    let names_ok = |k: &str| body.get(k).is_none_or(|v| v.is_null() || v.as_str().is_some_and(is_model_name));
+    if !names_ok("model") || !names_ok("effort") {
+        return bad(400, "model and effort are names");
+    }
+    if (!model.is_empty() || !effort.is_empty()) && !matches!(cli, "claude" | "codex" | "agy") {
+        return Err((400, json!({ "error": format!("a {cli} tab's model is set in the tab") })));
+    }
+    Ok(NewAiOpts { account, resume, model, effort })
+}
+
+/// What decides whether an AI tab may sleep, before the costly checks.
+struct SleepFacts<'a> {
+    is_ai: bool,
+    /// its AI runs in a live terminal (not exited, not asleep)
+    running: bool,
+    status: &'a str,
+    /// shown on screen
+    shown: bool,
+}
+
+/// Never sleep a tab on screen, or one working, asking, with background
+/// work, waking (unknown) or not running (Python `_ai_can_sleep`).
+fn may_sleep(f: &SleepFacts) -> bool {
+    f.is_ai && f.running && !f.shown && matches!(f.status, "idle" | "ready")
+}
+
+/// The status a chat sees for a tab (Python `_chat_tab_hook`): asleep, or
+/// woken a moment ago and not up yet, reads "unknown".
+fn hook_status(exited: bool, asleep: bool, waking: bool, last: &str) -> &str {
+    if exited {
+        "exited"
+    } else if asleep || last.is_empty() || (waking && matches!(last, "idle" | "ready" | "unknown")) {
+        "unknown"
     } else {
-        inner
+        last
     }
 }
 
+/// Held chat lines go in once the tab is up and neither working nor asking.
+fn held_lines_may_go(up: bool, status: &str) -> bool {
+    up && !matches!(status, "working" | "blocked")
+}
+
+/// One Background tasks menu line (Python's context menu): "Stop · shell ·
+/// <what>", a server as "Stop · server :8080 · <what>", else its label.
+fn bg_menu_label(it: &Value) -> String {
+    let get = |k: &str| it.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let mut desc = [get("description"), get("command"), get("label"), get("id")]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    if desc.chars().count() > 55 {
+        desc = desc.chars().take(54).collect::<String>() + "…";
+    }
+    if it.get("stoppable").and_then(|v| v.as_bool()) != Some(true) {
+        let l = get("label");
+        return if l.is_empty() { desc } else { l.to_string() };
+    }
+    let tag = if it.get("server").and_then(|v| v.as_bool()) == Some(true) {
+        let ports: Vec<String> = it
+            .get("ports")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|p| p.as_u64()).map(|p| format!(":{p}")).collect())
+            .unwrap_or_default();
+        format!("server {}", ports.join(","))
+    } else {
+        let ty = get("type");
+        if ty.is_empty() { "shell".to_string() } else { ty.to_string() }
+    };
+    format!("Stop · {tag} · {desc}")
+}
+
+/// C1 controls (U+0080..U+009F): a terminal obeys them like ESC sequences.
+fn is_c1(c: char) -> bool {
+    ('\u{80}'..='\u{9f}').contains(&c)
+}
+
+/// Text with anything the terminal would obey taken out (Python
+/// `_tg_safe_text`): CR becomes LF; tabs and line breaks stay.
 fn sanitize_remote_text(raw: &str) -> Option<String> {
     let clean: String = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
         .chars()
-        .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\x7f'))
+        .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\x7f' && !is_c1(c)))
         .collect();
     if clean.trim().is_empty() || clean.chars().count() > 20_000 {
         None
@@ -3000,6 +3821,28 @@ fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
             .as_u64()
             .is_some_and(|n| (1..=3650).contains(&n)),
         _ => false,
+    })
+}
+
+/// The `days` of an uploads-clean request: a whole number, 1..3650
+/// (Python `_keep_days_ok`). The page sends `{"days": n}`.
+fn clean_days_of(body: &Value) -> Option<u64> {
+    body.get("days")
+        .and_then(|v| v.as_u64())
+        .filter(|n| (1..=3650).contains(n))
+}
+
+/// Clean the uploads folder and answer like Python's `_remote_admin`:
+/// `{"deleted": {files, bytes, days}, "uploads": {bytes, files, days}}`.
+fn uploads_clean_reply(dir: &std::path::Path, days: u64) -> Value {
+    let (files, bytes, gone_days) = uploads_clean(dir, days);
+    let (left_files, left_bytes) = upload_stats(dir);
+    let left_days = fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count())
+        .unwrap_or(0);
+    json!({
+        "deleted": { "files": files, "bytes": bytes, "days": gone_days },
+        "uploads": { "bytes": left_bytes, "files": left_files, "days": left_days },
     })
 }
 
@@ -3031,5 +3874,324 @@ pub fn touch_hooks_dir() {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Start tabit again in place. After an update the running file is gone
+/// ("/proc/self/exe" ends in " (deleted)"), so the installed
+/// ~/.local/bin/tabit comes first. The instance lock is closed on exec.
+pub fn restart_self() {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let installed = home.join(".local/bin/tabit");
+    let exe = if installed.is_file() {
+        installed
+    } else {
+        match std::env::current_exe() {
+            Ok(p) => p,
+            Err(_) => return,
+        }
+    };
+    let err = std::process::Command::new(&exe).exec();
+    eprintln!("[tabit] restart failed: {err}");
+}
+
+
+/// Enter in any of these boxes presses the dialog's OK, as in Python's dialogs.
+/// After an update: save the tabs and start again, unless a note was
+/// changed meanwhile; then say so and leave the restart to the user.
+fn restart_when_safe(state: &Arc<Mutex<Option<Value>>>) {
+    let unsaved = GTK_APP.with(|cell| {
+        let b = cell.borrow();
+        let Some(rc) = b.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(mut app) = rc.try_borrow_mut() else {
+            return vec!["(tabit is busy)".to_string()];
+        };
+        let unsaved = app.unsaved_notes();
+        if unsaved.is_empty() {
+            app.on_quit();
+        }
+        unsaved
+    });
+    if !unsaved.is_empty() {
+        if let Some(Value::Object(m)) = state.lock().unwrap().as_mut() {
+            if let Some(a) = m.get_mut("log").and_then(|v| v.as_array_mut()) {
+                a.push(json!(format!(
+                    "Installed. Not restarted: {} has unsaved changes. Save it, then restart tabit.",
+                    unsaved.join(", ")
+                )));
+            }
+        }
+        return;
+    }
+    restart_self();
+}
+
+
+/// Python v2 saves every default, so its settings.json always says
+/// "update_channel": "stable", and on the Stable channel an update installs
+/// the Python release over this one. The first time the native tabit
+/// starts, a "stable" it finds becomes "develop", once; a channel the user
+/// picks after that is kept.
+fn migrate_update_channel(path: &std::path::Path, settings: &mut Map<String, Value>) {
+    if settings.get("update_channel_native").and_then(|v| v.as_bool()) == Some(true) {
+        return;
+    }
+    let mut patch = Map::new();
+    patch.insert("update_channel_native".into(), json!(true));
+    if settings.get("update_channel").and_then(|v| v.as_str()) == Some("stable") {
+        patch.insert("update_channel".into(), json!("develop"));
+    }
+    if path.exists() && save_settings(path, &patch).is_err() {
+        return;
+    }
+    for (k, v) in patch {
+        settings.insert(k, v);
+    }
+}
+
+pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>) -> Vec<SavedTab> {
+    tabs.filter_map(|(saved, exited)| {
+        if exited && !saved.asleep && !saved.is_ai() {
+            return None;
+        }
+        let mut s = saved.clone();
+        s.set_exited_flag(exited);
+        Some(s)
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_python_stable_channel_becomes_develop_once() {
+        let dir = std::env::temp_dir().join(format!("tabit-chan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"update_channel": "stable", "theme": "x", "telegram_enabled": true}"#).unwrap();
+        let mut s = tabit_core::config::load_settings(&path);
+        migrate_update_channel(&path, &mut s);
+        assert_eq!(s["update_channel"], "develop");
+        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(disk["update_channel"], "develop");
+        assert_eq!(disk["telegram_enabled"], true); // the user's other keys stay
+        // the user picks Stable again later: kept
+        let mut p = Map::new();
+        p.insert("update_channel".into(), json!("stable"));
+        save_settings(&path, &p).unwrap();
+        let mut s = tabit_core::config::load_settings(&path);
+        migrate_update_channel(&path, &mut s);
+        assert_eq!(s["update_channel"], "stable");
+        // a fresh install writes no file just for this
+        let fresh = dir.join("none.json");
+        let mut s = tabit_core::config::load_settings(&fresh);
+        migrate_update_channel(&fresh, &mut s);
+        assert!(!fresh.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_icons_and_path_lookup() {
+        let plain = SavedTab::from_json_value(&json!({ "icon": crate::ai_launch::ICON_AI, "argv": ["claude"] })).unwrap();
+        assert!(plain.is_ai());
+        let d = std::env::temp_dir().join(format!("tabit-path-{}-{}", std::process::id(), generate_tab_id()));
+        fs::create_dir_all(&d).unwrap();
+        let exe = d.join("fakecli");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o644)).unwrap();
+        let path = std::ffi::OsString::from(format!("/nonexistent:{}", d.display()));
+        assert!(!on_path_in("fakecli", &path), "not executable");
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(on_path_in("fakecli", &path));
+        assert!(!on_path_in("othercli", &path));
+        assert!(on_path_in(&exe.to_string_lossy(), std::ffi::OsStr::new("")));
+        assert!(!on_path_in("", &path));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn saved_ai_commands_read_back_and_restore() {
+        use crate::ai_launch::{ai_argv, ai_tmux_unwrap, ai_tmux_wrap_with, AiOpts, AiTokens};
+        const SID: &str = "0f0e0d0c-1111-2222-3333-444455556666";
+        let t = AiTokens { hooks_file: "/h/claude-hooks.json".into(), notify_file: "/h/n.sh".into() };
+        let o = AiOpts { bypass: true, model: "opus".into(), effort: "high".into() };
+        let cli = "/s/claude-accounts/work/bin/claude";
+        let tries = vec![format!("--resume {SID}")];
+        let inner = ai_argv(cli, "/w", &tries, &o, &t);
+        let wrapped = ai_tmux_wrap_with(&inner, "ai-claude-work-w-abc123", false, None);
+        // what it writes reads back the same, wrapped or not
+        for argv in [&inner, &wrapped] {
+            let info = parse_ai_cmd(argv).unwrap();
+            assert_eq!((info.cli.as_str(), info.model.as_str(), info.effort.as_str(), info.bypass), (cli, "opus", "high", true));
+        }
+        // a restore builds the wrapper again around the same command
+        let (back, sess) = ai_tmux_unwrap(&restore_ai_argv(&wrapped, "/w", false));
+        assert_eq!((back, sess.as_deref()), (inner.clone(), Some("ai-claude-work-w-abc123")));
+        // the one-time move from the global switch strips the tries
+        let (fresh, _) = ai_tmux_unwrap(&restore_ai_argv(&wrapped, "/w", true));
+        assert!(!fresh[2].contains(SID), "{}", fresh[2]);
+        assert!(fresh[2].starts_with("cd /w || exit 1; exec /s/claude-accounts/work/bin/claude"));
+        // a plain command is run as saved
+        assert_eq!(restore_ai_argv(&inner, "/w", false), inner);
+        // an older Rust tab saved as a bare command gets Python's form
+        let bare: Vec<String> = vec!["claude".into(), "--resume".into(), SID.into()];
+        let py = restore_ai_argv(&bare, "/my w", false);
+        assert_eq!(py[2], format!("cd '/my w' || exit 1; exec claude --resume {SID}"));
+        assert_eq!(crate::ai_launch::ai_cli_path_of(&py), Some(("claude".into(), "/my w".into())));
+    }
+
+    #[test]
+    fn new_tab_request_is_checked_like_python() {
+        let used: HashSet<String> = ["teal".to_string()].into();
+        let known = |c: &str| matches!(c, "teal" | "red");
+        let chk = |b: Value| check_new_body(&b, &used, &known);
+        let ok = chk(json!({"kind": "ai", "cli": "claude", "account": "work", "resume": "0f0e0d0c-1111-2222-3333-444455556666", "model": "opus", "effort": "high"})).unwrap();
+        assert_eq!(ok.account, "work");
+        assert_eq!(ok.model, "opus");
+        assert_eq!(chk(json!({"kind": "ai", "cli": "agy", "account": "x"})).unwrap().account, "");
+        let err = |b: Value| chk(b).unwrap_err();
+        assert_eq!(err(json!({"kind": "ai", "cli": "vim"})).1["error"], "pick an AI from tabit's list");
+        assert_eq!(err(json!({"kind": "ai", "cli": "claude", "resume": "nope"})).1["error"], "resume is a session id");
+        assert_eq!(err(json!({"kind": "ai", "cli": "claude", "model": "a b"})).1["error"], "model and effort are names");
+        assert_eq!(err(json!({"kind": "ai", "cli": "grok", "model": "m"})).1["error"], "a grok tab's model is set in the tab");
+        assert_eq!(err(json!({"kind": "shell", "group": "teal", "group_name": "Ops"})).0, 409);
+        assert_eq!(err(json!({"kind": "shell", "group": "blue", "group_name": "Ops"})).1["error"], "unknown group colour");
+        assert_eq!(err(json!({"kind": "shell", "group": 3})).1["error"], "unknown group colour");
+        assert_eq!(err(json!({"kind": "shell", "group_name": "x".repeat(41)})).0, 400);
+        assert_eq!(err(json!({"kind": "shell", "name": "n".repeat(81)})).0, 400);
+        assert!(chk(json!({"kind": "shell", "group": "red", "group_name": "Ops"})).is_ok());
+        assert!(chk(json!({"kind": "shell", "group": "teal"})).is_ok());
+    }
+
+    #[test]
+    fn sleep_rule_never_takes_shown_busy_or_stopped_tabs() {
+        let ok = SleepFacts { is_ai: true, running: true, status: "idle", shown: false };
+        assert!(may_sleep(&ok));
+        assert!(may_sleep(&SleepFacts { status: "ready", ..ok }));
+        for st in ["working", "blocked", "background", "unknown", "asleep", "exited", ""] {
+            assert!(!may_sleep(&SleepFacts { status: st, ..ok }), "{st}");
+        }
+        assert!(!may_sleep(&SleepFacts { shown: true, ..ok }));
+        assert!(!may_sleep(&SleepFacts { running: false, ..ok }));
+        assert!(!may_sleep(&SleepFacts { is_ai: false, ..ok }));
+    }
+
+    #[test]
+    fn chat_sees_asleep_and_waking_tabs_as_unknown() {
+        assert_eq!(hook_status(true, false, false, "idle"), "exited");
+        assert_eq!(hook_status(false, true, false, "asleep"), "unknown");
+        assert_eq!(hook_status(false, false, true, "idle"), "unknown");
+        assert_eq!(hook_status(false, false, true, "working"), "working");
+        assert_eq!(hook_status(false, false, false, "background"), "background");
+        assert_eq!(hook_status(false, false, false, ""), "unknown");
+        assert!(held_lines_may_go(true, "idle"));
+        assert!(held_lines_may_go(true, "unknown"));
+        assert!(!held_lines_may_go(true, "working"));
+        assert!(!held_lines_may_go(true, "blocked"));
+        assert!(!held_lines_may_go(false, "idle"));
+    }
+
+    #[test]
+    fn bg_menu_labels_follow_python() {
+        let srv = json!({"id": "b1", "type": "shell", "description": "npm run dev", "stoppable": true, "server": true, "ports": [3000, 8080], "label": "shell: npm run dev (b1)"});
+        assert_eq!(bg_menu_label(&srv), "Stop · server :3000,:8080 · npm run dev");
+        let sh = json!({"id": "b2", "type": "shell", "command": "x".repeat(60), "stoppable": true});
+        assert_eq!(bg_menu_label(&sh), format!("Stop · shell · {}…", "x".repeat(54)));
+        let agent = json!({"id": "a1", "type": "agent", "description": "explore", "stoppable": false, "label": "agent: explore (a1)"});
+        assert_eq!(bg_menu_label(&agent), "agent: explore (a1)");
+    }
+
+    #[test]
+    fn uploads_clean_reads_days_and_answers_like_python() {
+        assert_eq!(clean_days_of(&json!({ "days": 7 })), Some(7));
+        assert_eq!(clean_days_of(&json!({ "keep_days": 7 })), None);
+        assert_eq!(clean_days_of(&json!({ "days": 0 })), None);
+        assert_eq!(clean_days_of(&json!({ "days": 3651 })), None);
+        assert_eq!(clean_days_of(&json!({ "days": 2.5 })), None);
+        assert_eq!(clean_days_of(&json!({ "days": "7" })), None);
+        assert_eq!(clean_days_of(&json!({ "days": true })), None);
+
+        let dir = std::env::temp_dir().join(format!("tabit-up-{}-{}", std::process::id(), generate_tab_id()));
+        fs::create_dir_all(dir.join("2026-12-13")).unwrap();
+        fs::write(dir.join("2026-12-13/a.txt"), "hello").unwrap();
+        let r = uploads_clean_reply(&dir, 30);
+        assert_eq!(r["deleted"], json!({ "files": 0, "bytes": 0, "days": 0 }));
+        assert_eq!(r["uploads"], json!({ "bytes": 5, "files": 1, "days": 1 }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_text_drops_c0_and_c1_controls() {
+        assert_eq!(sanitize_remote_text("a\u{9b}31mb\x1bc\r\nd\re\tf").as_deref(), Some("a31mbc\nd\ne\tf"));
+        assert_eq!(sanitize_remote_text("\u{85}\u{9f}"), None);
+    }
+
+    #[test]
+    fn update_check_reply_has_the_python_shape() {
+        let rel = |tag: &str, name: &str| tabit_core::version::ReleaseInfo {
+            tag_name: tag.into(),
+            name: name.into(),
+            draft: false,
+            prerelease: false,
+            tarball_url: String::new(),
+            body: String::new(),
+            assets: vec![],
+        };
+        let (code, v) = update_check_reply("2.5.0", "develop", Ok(Some((rel("v3.0.0-dev.1", "v3.0.0-dev.1 · Tofu"), None))));
+        assert_eq!(code, 200);
+        assert_eq!(v["current"], "v2.5.0 · Develop Preview");
+        assert_eq!(v["latest"], "v3.0.0-dev.1 · Tofu");
+        assert_eq!(v["tag"], "v3.0.0-dev.1");
+        assert_eq!(v["channel"], "develop");
+        assert_eq!((v["newer"].as_bool(), v["downgrade"].as_bool(), v["can_switch"].as_bool()), (Some(true), Some(false), Some(true)));
+        // the same version: nothing to switch to
+        let (_, v) = update_check_reply("2.5.0", "stable", Ok(Some((rel("v2.5.0", ""), None))));
+        assert_eq!(v["latest"], "v2.5.0");
+        assert_eq!((v["newer"].as_bool(), v["downgrade"].as_bool(), v["can_switch"].as_bool()), (Some(false), Some(false), Some(false)));
+        // an older release on the other channel is a switch (downgrade)
+        let (_, v) = update_check_reply("3.0.0-dev.1", "Stable", Ok(Some((rel("v2.5.0", ""), None))));
+        assert_eq!(v["channel"], "stable");
+        assert_eq!((v["newer"].as_bool(), v["downgrade"].as_bool(), v["can_switch"].as_bool()), (Some(false), Some(true), Some(true)));
+        // no release at all
+        let (code, v) = update_check_reply("2.5.0", "develop", Ok(None));
+        assert_eq!(code, 200);
+        assert_eq!((v["tag"].as_str(), v["can_switch"].as_bool()), (Some(""), Some(false)));
+        // GitHub not reachable
+        let (code, v) = update_check_reply("2.5.0", "develop", Err("timeout".into()));
+        assert_eq!(code, 502);
+        assert_eq!(v["error"], "could not ask GitHub: timeout");
+    }
+
+    #[test]
+    fn tabs_to_save_skips_exited_non_ai_tabs() {
+        let mk = |label: &str, icon: &str, argv: &[&str], asleep: bool| {
+            SavedTab::from_json_value(&json!({
+                "label": label,
+                "sub": "~",
+                "icon": icon,
+                "argv": argv,
+                "cwd": "~",
+                "asleep": asleep,
+            }))
+            .unwrap()
+        };
+        let sh_live = mk("sh1", "utilities-terminal-symbolic", &["/bin/bash"], false);
+        let sh_dead = mk("sh2", "utilities-terminal-symbolic", &["/bin/bash"], false);
+        let ai_dead = mk("claude", "tabit-ai", &["claude"], false);
+        let ai_asleep = mk("claude", "tabit-ai", &["claude"], true);
+        let mut sh_live = sh_live;
+        sh_live.tg = Some("t1".into());
+        let saved = tabs_to_save(
+            [(&sh_live, false), (&sh_dead, true), (&ai_dead, true), (&ai_asleep, true)].into_iter(),
+        );
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0].label, "sh1");
+        assert!(saved[1].saved_exited());
+        assert!(!saved[2].saved_exited());
     }
 }

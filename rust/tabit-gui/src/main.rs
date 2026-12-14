@@ -1,9 +1,25 @@
 //! Native `tabit` ELF desktop binary entry point replacing `tabit.py`.
 
+mod accounts;
+mod ai_dialog;
+mod ai_launch;
 mod ai_monitor;
+mod ai_sessions;
 mod app;
 mod bridge_impl;
+mod groups_ui;
+mod remote_panel;
+mod remote_setup;
+mod chrome;
+mod serial;
+mod settings_extra;
+mod tmux_ui;
+mod toasts;
+mod ui_util;
+mod hooks;
 mod note;
+mod note_tools;
+mod term_menu;
 mod session;
 mod settings_dialog;
 mod shortcuts;
@@ -13,12 +29,13 @@ use app::TabitApp;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tabit_server::bridge::mock::MockBridge;
 use tabit_server::{AppRouter, ChatService, ServerConfig, TabitServer};
-use tabit_vte::events::idle_add;
+use tabit_vte::events::{idle_add, timeout_add};
 use tabit_vte::gtk::{
     gtk_box_pack_start, gtk_container_add, gtk_main, gtk_paned_new, gtk_paned_pack1,
     gtk_paned_pack2, gtk_paned_set_position, gtk_widget_destroy, gtk_window_new,
@@ -237,29 +254,162 @@ fn run_layout_smoke_test() -> Result<(), String> {
     Ok(())
 }
 
-fn acquire_single_instance_lock() -> Result<std::fs::File, String> {
-    let lock_path = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
+/// Set by a running claude for the commands it starts. A tabit started from
+/// a claude terminal passed them on to every tab, and a claude in a tab then
+/// took itself for a child session and saved no transcript. Settings such
+/// as CLAUDE_CONFIG_DIR stay. Same list as Python `CLAUDE_SESSION_ENV`.
+const CLAUDE_SESSION_ENV: [&str; 13] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PLUGIN_DATA",
+    "AI_AGENT",
+    "CODEX_COMPANION_SESSION_ID",
+];
+
+/// Remove the claude session variables from this process, so no tab,
+/// tmux server or helper started later inherits them.
+fn drop_claude_session_env() {
+    for name in CLAUDE_SESSION_ENV {
+        std::env::remove_var(name);
+    }
+}
+
+/// Where the lock and the raise request live: the runtime dir, or the
+/// config dir when there is none.
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
         .unwrap_or_else(tabit_core::config::config_dir)
-        .join("tabit.lock");
+}
+
+enum LockError {
+    /// another tabit (Python or Rust) holds the lock
+    Busy,
+    Io(String),
+}
+
+fn acquire_single_instance_lock() -> Result<std::fs::File, LockError> {
+    let lock_path = runtime_dir().join("tabit.lock");
     if let Some(parent) = lock_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)
-        .map_err(|e| format!("cannot open lock file {}: {e}", lock_path.display()))?;
+        .map_err(|e| LockError::Io(format!("cannot open lock file {}: {e}", lock_path.display())))?;
     use std::os::unix::io::AsRawFd;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    // A POSIX record lock, like Python's fcntl.lockf: flock() locks do not
+    // see those on Linux, so the two versions could otherwise run at once
+    let rc = unsafe { libc::lockf(file.as_raw_fd(), libc::F_TLOCK, 0) };
     if rc != 0 {
-        return Err("another tabit instance is already running".to_string());
+        return Err(LockError::Busy);
     }
     Ok(file)
 }
 
+/// A second launch writes this file; the running tabit (Python or Rust)
+/// sees it within 400 ms and brings its window to the front. Same file
+/// as Python's `_raise_request_path`.
+const RAISE_FILE: &str = "tabit.raise";
+
+/// Python `_request_existing_tabit_raise`: ask the running tabit to show
+/// its window. False when the request cannot be written.
+fn request_existing_raise(dir: &Path) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    if fs::write(dir.join(RAISE_FILE), now.to_string()).is_err() {
+        return false;
+    }
+    // give the running tabit a moment to notice (it polls every 400 ms)
+    std::thread::sleep(Duration::from_millis(600));
+    true
+}
+
+/// True (once) when a second launch asked this tabit to show itself.
+fn take_raise_request(dir: &Path) -> bool {
+    let path = dir.join(RAISE_FILE);
+    if !path.is_file() {
+        return false;
+    }
+    let _ = fs::remove_file(&path);
+    true
+}
+
+/// Python `_poll_raise_request`: present the main window (`app::main_window`)
+/// and keep it above the others for 300 ms, so the window manager does
+/// not leave it behind the window that was clicked.
+fn present_main_window() {
+    use tabit_vte::gtk::{g_object_ref, g_object_unref, gtk_window_present, gtk_window_set_keep_above};
+    let Some(w) = app::main_window() else {
+        return;
+    };
+    unsafe {
+        gtk_window_present(w);
+        gtk_window_set_keep_above(w, 1);
+        // held until the timer drops keep-above again
+        let held = g_object_ref(w) as usize;
+        timeout_add(300, move || {
+            let w = held as *mut libc::c_void;
+            gtk_window_set_keep_above(w, 0);
+            g_object_unref(w);
+            false
+        });
+    }
+}
+
+/// Python's dialog when the running tabit could not be asked to show.
+fn show_already_running_dialog() {
+    use tabit_vte::gtk::{
+        cstr, gtk_dialog_run, gtk_message_dialog_format_secondary_text, gtk_message_dialog_new,
+        GTK_BUTTONS_OK, GTK_MESSAGE_WARNING,
+    };
+    if !init_gtk() {
+        return;
+    }
+    let fmt = cstr("%s");
+    let text = cstr("tabit is already running");
+    let detail = cstr(concat!(
+        "Could not signal the existing process.\n",
+        "If you do not see the window, end the old process and remove ",
+        "the lock, then start again:\n",
+        "  killall -9 tabit 2>/dev/null; ",
+        "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
+    ));
+    unsafe {
+        let d = gtk_message_dialog_new(
+            std::ptr::null_mut(),
+            0,
+            GTK_MESSAGE_WARNING,
+            GTK_BUTTONS_OK,
+            fmt.as_ptr(),
+            text.as_ptr(),
+        );
+        if d.is_null() {
+            return;
+        }
+        gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), detail.as_ptr());
+        gtk_dialog_run(d);
+        gtk_widget_destroy(d);
+    }
+}
+
 fn main() -> ExitCode {
+    // first, before anything can spawn and pass them on
+    drop_claude_session_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("tabit v{} (native Rust GTK3+VTE)", env!("CARGO_PKG_VERSION"));
@@ -277,11 +427,23 @@ fn main() -> ExitCode {
 
     let _instance_lock = match acquire_single_instance_lock() {
         Ok(f) => f,
-        Err(e) => {
+        Err(LockError::Busy) => {
+            // re-clicking the launcher: ask the live instance to show itself
+            if request_existing_raise(&runtime_dir()) {
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("tabit is already running");
+            show_already_running_dialog();
+            return ExitCode::FAILURE;
+        }
+        Err(LockError::Io(e)) => {
             eprintln!("tabit: {e}");
             return ExitCode::FAILURE;
         }
     };
+    // AI tabs need these files (claude --settings, the status line, Grok's
+    // hooks, Codex's notify script); write them before any tab is restored
+    hooks::ensure_all();
 
     if !init_gtk() {
         eprintln!("tabit: cannot open GTK display");
@@ -290,6 +452,45 @@ fn main() -> ExitCode {
     app::touch_hooks_dir();
     let no_remote = args.iter().any(|a| a == "--no-remote");
     TabitApp::launch(no_remote);
+    // a second launch asks this window to come to the front
+    let raise_dir = runtime_dir();
+    timeout_add(400, move || {
+        if take_raise_request(&raise_dir) {
+            present_main_window();
+        }
+        true
+    });
     unsafe { gtk_main() };
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_claude_session_env_removes_session_vars_only() {
+        std::env::set_var("CLAUDE_CODE_SESSION_ID", "x");
+        std::env::set_var("CODEX_COMPANION_SESSION_ID", "y");
+        std::env::set_var("CLAUDE_CONFIG_DIR", "/tmp/keep");
+        drop_claude_session_env();
+        assert!(std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none());
+        assert!(std::env::var_os("CODEX_COMPANION_SESSION_ID").is_none());
+        assert_eq!(std::env::var("CLAUDE_CONFIG_DIR").as_deref(), Ok("/tmp/keep"));
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn second_launch_raise_request_is_seen_once() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("tabit-raise-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!take_raise_request(&dir));
+        assert!(request_existing_raise(&dir));
+        assert!(dir.join(RAISE_FILE).is_file());
+        assert!(take_raise_request(&dir));
+        assert!(!take_raise_request(&dir));
+        assert!(!request_existing_raise(&dir.join("missing")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

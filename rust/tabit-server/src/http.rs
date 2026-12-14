@@ -13,12 +13,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub const REMOTE_MAX_STREAMS: usize = 8;
-const LOCAL_COOKIE: &str = "tabit_local";
+const LOCAL_COOKIE: &str = "tabit_key";  // the name Python uses: the browser keeps its login
 const MAX_JSON_BODY: usize = 65536;
 
 pub const REMOTE_ICONS: &[&str] = &[
@@ -122,6 +122,18 @@ pub fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -211,13 +223,27 @@ impl StreamWriter {
             meta.body
         };
 
+        let has_csp = meta
+            .extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("Content-Security-Policy"));
+        let has_xfo = meta
+            .extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("X-Frame-Options"));
         let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nConnection: close\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
             meta.status,
             reason_phrase(meta.status),
             meta.ctype,
             payload.len()
         );
+        if !has_xfo && !has_csp {
+            head.push_str("X-Frame-Options: DENY\r\n");
+        }
+        if !has_csp {
+            head.push_str("Content-Security-Policy: frame-ancestors 'none'\r\n");
+        }
         if use_gz && payload.len() != 0 {
             head.push_str("Content-Encoding: gzip\r\n");
         }
@@ -278,8 +304,8 @@ impl StreamWriter {
 fn read_chunked<R: BufRead>(reader: &mut R, limit: usize) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).map_err(|_| ())? == 0 {
+        let line = read_limited_line(reader)?;
+        if line.is_empty() {
             break;
         }
         let hex = line.trim().split(';').next().unwrap_or("").trim();
@@ -290,22 +316,40 @@ fn read_chunked<R: BufRead>(reader: &mut R, limit: usize) -> Result<Vec<u8>, ()>
         if len == 0 {
             break;
         }
-        if out.len() + len > limit {
+        if len > limit.saturating_sub(out.len()) {
             return Err(());
         }
         let mut buf = vec![0u8; len];
         reader.read_exact(&mut buf).map_err(|_| ())?;
         out.extend_from_slice(&buf);
-        let mut crlf = [0u8; 2];
-        let _ = reader.read_exact(&mut crlf);
+        let trailer = read_limited_line(reader)?;
+        if !trailer.trim_end_matches(['\r', '\n']).is_empty() {
+            return Err(());
+        }
     }
     Ok(out)
 }
 
-fn read_request<R: Read>(stream: &mut R) -> Result<HttpRequest, ()> {
-    let mut reader = BufReader::new(stream);
-    let mut first = String::new();
-    if reader.read_line(&mut first).map_err(|_| ())? == 0 {
+const MAX_LINE: u64 = 65_536; // one request or header line, as Python's http.server
+const MAX_HEADERS: usize = 100;
+
+/// One line, at most MAX_LINE bytes: a longer one is an error, not a buffer
+/// that grows without end.
+fn read_limited_line<R: BufRead>(reader: &mut R) -> Result<String, ()> {
+    let mut line = String::new();
+    let n = reader.by_ref().take(MAX_LINE).read_line(&mut line).map_err(|_| ())?;
+    if n as u64 == MAX_LINE && !line.ends_with('\n') {
+        return Err(());
+    }
+    Ok(line)
+}
+
+/// The request line and headers. The body is read only after the sender
+/// passed the auth checks (read_body), so a stranger cannot make tabit hold
+/// a big upload in memory.
+fn read_head<R: BufRead>(reader: &mut R) -> Result<HttpRequest, ()> {
+    let first = read_limited_line(reader)?;
+    if first.is_empty() {
         return Err(());
     }
     let mut parts = first.split_whitespace();
@@ -313,51 +357,44 @@ fn read_request<R: Read>(stream: &mut R) -> Result<HttpRequest, ()> {
     let target = parts.next().ok_or(())?.to_string();
 
     let mut headers = HashMap::new();
+    let mut count = 0;
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).map_err(|_| ())?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        let line = read_limited_line(reader)?;
+        if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
+        }
+        count += 1;
+        if count > MAX_HEADERS {
+            return Err(());
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
+    Ok(HttpRequest { method, target, headers, body: Vec::new() })
+}
 
-    let is_upload = split_target(&target).0 == "/api/upload";
-    let max_body = if is_upload {
-        REMOTE_UPLOAD_MAX + 1
-    } else {
-        MAX_JSON_BODY
-    };
-
-    let body = if headers
+/// Err(413) when the body is bigger than this route takes.
+fn read_body<R: BufRead>(reader: &mut R, req: &mut HttpRequest) -> Result<(), u16> {
+    let is_upload = split_target(&req.target).0 == "/api/upload";
+    let max_body = if is_upload { REMOTE_UPLOAD_MAX } else { MAX_JSON_BODY };
+    req.body = if req
+        .headers
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
-        read_chunked(&mut reader, max_body)?
-    } else if let Some(len) = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
+        read_chunked(reader, max_body).map_err(|_| 413u16)?
+    } else if let Some(len) = req.headers.get("content-length").and_then(|v| v.parse::<usize>().ok()) {
         if len > max_body {
-            // Drain up to limit? Return empty or oversized marker
-            vec![0u8; max_body]
-        } else {
-            let mut buf = vec![0u8; len];
-            reader.read_exact(&mut buf).map_err(|_| ())?;
-            buf
+            return Err(413);
         }
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf).map_err(|_| 400u16)?;
+        buf
     } else {
         Vec::new()
     };
-
-    Ok(HttpRequest {
-        method,
-        target,
-        headers,
-        body,
-    })
+    Ok(())
 }
 
 fn check_csrf(req: &HttpRequest, local_port: Option<u16>) -> bool {
@@ -419,7 +456,8 @@ fn handle_connection(
     router: &AppRouter,
     stop: &AtomicBool,
 ) {
-    let Ok(req) = read_request(&mut stream_in) else {
+    let mut reader = BufReader::new(&mut stream_in);
+    let Ok(mut req) = read_head(&mut reader) else {
         return;
     };
     let gzip = wants_gzip(&req.headers);
@@ -440,6 +478,11 @@ fn handle_connection(
             None
         }
         AuthMode::Local { key, port } => {
+            // no key, no door: an empty key would match a request with none
+            if key.is_empty() {
+                writer.send_bytes(403, "text/plain", b"not your tabit");
+                return;
+            }
             let expected_1 = format!("127.0.0.1:{port}");
             let expected_2 = format!("localhost:{port}");
             let host = req.header("Host").unwrap_or("");
@@ -460,15 +503,23 @@ fn handle_connection(
                     let got_key = q.remove("key").unwrap_or_default();
                     if req.method == "GET" && constant_time_eq(got_key.as_bytes(), key.as_bytes())
                     {
+                        let safe_path = if path.starts_with('/')
+                            && !path.starts_with("//")
+                            && !path.contains(['\r', '\n'])
+                        {
+                            path.as_str()
+                        } else {
+                            "/"
+                        };
                         let mut rest: Vec<String> = q
                             .into_iter()
-                            .map(|(k, v)| format!("{k}={v}"))
+                            .map(|(k, v)| format!("{}={}", pct_encode(&k), pct_encode(&v)))
                             .collect();
                         rest.sort();
                         let loc = if rest.is_empty() {
-                            path.clone()
+                            safe_path.to_string()
                         } else {
-                            format!("{path}?{}", rest.join("&"))
+                            format!("{safe_path}?{}", rest.join("&"))
                         };
                         writer.send_redirect_cookie(&loc, key);
                         return;
@@ -489,6 +540,12 @@ fn handle_connection(
         writer.send_json(403, &json!({ "error": "not from the tabit page" }));
         return;
     }
+    if let Err(code) = read_body(&mut reader, &mut req) {
+        let msg = if code == 413 { "that is too big" } else { "the request was cut off" };
+        writer.send_json(code, &json!({ "error": msg }));
+        return;
+    }
+    drop(reader);
 
     router.handle(&req, writer, stop);
 }
@@ -504,6 +561,8 @@ pub struct ServerConfig {
 pub struct TabitServer {
     pub local_port: Option<u16>,
     pub unix_sock: Option<PathBuf>,
+    /// The one Tailscale login the unix socket lets in ("" = nobody).
+    owner: Arc<RwLock<String>>,
     stop: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -513,6 +572,7 @@ impl TabitServer {
         let stop = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
         let mut local_port = None;
+        let owner = Arc::new(RwLock::new(cfg.owner.clone()));
 
         if let Some(ref sock) = cfg.unix_sock {
             if let Some(parent) = sock.parent() {
@@ -525,7 +585,7 @@ impl TabitServer {
 
             let r = Arc::clone(&router);
             let s = Arc::clone(&stop);
-            let owner = cfg.owner.clone();
+            let owner = Arc::clone(&owner);
             threads.push(thread::spawn(move || {
                 while !s.load(Ordering::Relaxed) {
                     match listener.accept() {
@@ -537,7 +597,8 @@ impl TabitServer {
                             };
                             let r2 = Arc::clone(&r);
                             let s2 = Arc::clone(&s);
-                            let o2 = owner.clone();
+                            // read per connection: Remote may set it later
+                            let o2 = owner.read().unwrap_or_else(|e| e.into_inner()).clone();
                             thread::spawn(move || {
                                 let auth = AuthMode::Unix { owner: o2 };
                                 handle_connection(stream, Box::new(out), &auth, &r2, &s2);
@@ -591,9 +652,17 @@ impl TabitServer {
         Ok(Self {
             local_port,
             unix_sock: cfg.unix_sock,
+            owner,
             stop,
             threads: Mutex::new(threads),
         })
+    }
+
+    /// Let in another Tailscale login from the next request on ("" = nobody):
+    /// Remote knows the owner only once it is published (Python sets
+    /// `handler.owner` then).
+    pub fn set_owner(&self, owner: &str) {
+        *self.owner.write().unwrap_or_else(|e| e.into_inner()) = owner.to_string();
     }
 
     pub fn stop(&self) {
@@ -624,4 +693,51 @@ pub fn ping_tcp_close(port: u16) {
 
 pub fn ping_unix_close(sock: &PathBuf) {
     let _ = UnixStream::connect(sock);
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn head_lines_and_header_count_are_capped() {
+        let ok = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_vec();
+        assert!(read_head(&mut BufReader::new(Cursor::new(ok))).is_ok());
+        let mut long = b"GET /".to_vec();
+        long.extend(std::iter::repeat(b'a').take(MAX_LINE as usize + 10));
+        long.extend(b" HTTP/1.1\r\n\r\n");
+        assert!(read_head(&mut BufReader::new(Cursor::new(long))).is_err());
+        let mut many = b"GET / HTTP/1.1\r\n".to_vec();
+        for i in 0..=MAX_HEADERS {
+            many.extend(format!("X-{i}: 1\r\n").as_bytes());
+        }
+        many.extend(b"\r\n");
+        assert!(read_head(&mut BufReader::new(Cursor::new(many))).is_err());
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_refused_without_reading_it() {
+        let raw = b"POST /api/chats HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n".to_vec();
+        let mut r = BufReader::new(Cursor::new(raw));
+        let mut req = read_head(&mut r).unwrap();
+        assert_eq!(read_body(&mut r, &mut req), Err(413));
+    }
+
+    #[test]
+    fn chunked_body_rejects_integer_overflow_and_long_chunk_lines() {
+        // Two chunks whose sum overflows usize: 1 byte + ffffffffffffffff
+        let raw = b"1\r\na\r\nffffffffffffffff\r\n".to_vec();
+        assert!(read_chunked(&mut BufReader::new(Cursor::new(raw)), MAX_JSON_BODY).is_err());
+
+        let mut long_line = vec![b'a'; MAX_LINE as usize + 16];
+        long_line.extend_from_slice(b"\r\n");
+        assert!(read_chunked(&mut BufReader::new(Cursor::new(long_line)), MAX_JSON_BODY).is_err());
+
+        let valid = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".to_vec();
+        assert_eq!(
+            read_chunked(&mut BufReader::new(Cursor::new(valid)), MAX_JSON_BODY).unwrap(),
+            b"hello world"
+        );
+    }
 }

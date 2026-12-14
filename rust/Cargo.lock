@@ -24,6 +24,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "bitflags"
+version = "2.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -57,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "grok_status_hook"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "serde_json",
 ]
@@ -114,6 +120,24 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "quote"
@@ -213,7 +237,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sudo_askpass"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "libc",
 ]
@@ -231,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-chat"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "base64",
  "regex",
@@ -242,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "tabit-core"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "regex",
  "serde",
@@ -252,9 +276,11 @@ dependencies = [
 
 [[package]]
 name = "tabit-gui"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
+ "base64",
  "libc",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tabit-chat",
@@ -265,10 +291,12 @@ dependencies = [
 
 [[package]]
 name = "tabit-server"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
+ "base64",
  "flate2",
  "libc",
+ "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",
@@ -278,14 +306,14 @@ dependencies = [
 
 [[package]]
 name = "tabit-tabs"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "tabit-vte"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
 dependencies = [
  "libc",
 ]
@@ -333,7 +361,13 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tty_shim"
-version = "3.0.0-dev.8"
+version = "3.0.0-dev.9"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

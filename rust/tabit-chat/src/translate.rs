@@ -1226,7 +1226,7 @@ fn header_targets(line: &str) -> Option<Vec<String>> {
                 }
             }
         }
-        targets.push(name.to_ascii_lowercase());
+        targets.push(name.to_lowercase()); // Unicode, as Python's .lower()
         // Skip optional separators (whitespace, commas) before next @ or colon.
         let mut saw_space_or_comma = false;
         while let Some(c) = rest.chars().next() {
@@ -1305,7 +1305,7 @@ pub fn mention_body(text: &str, name: &str) -> String {
 }
 
 pub fn slug(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_lowercase(); // Unicode, as Python's .lower()
     let mapped: String = lower
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
@@ -1335,4 +1335,77 @@ pub fn quoted(reply: Option<&Value>, text: &str) -> String {
         .take(140)
         .collect();
     format!("[In reply to {who}: \"{snip}\"]\n{text}")
+}
+
+/// The skills the tab's AI was told it has, as `[{"name", "description"}]`
+/// (Python's transcript_skills). Claude: its `skill_listing` attachments
+/// (the last full one, then the ones added after). Codex: the "Available
+/// skills" list in its instructions. Read-only; a missing file gives [].
+pub fn transcript_skills(path: &std::path::Path, cli: &str) -> Vec<Value> {
+    static SKILL_LINE: OnceLock<Regex> = OnceLock::new();
+    static CODEX_HEAD: OnceLock<Regex> = OnceLock::new();
+    static FILE_NOTE: OnceLock<Regex> = OnceLock::new();
+    let line_re = SKILL_LINE.get_or_init(|| Regex::new(r"(?m)^- ([^\s:][^:\n]*?): (.*)$").unwrap());
+    let head = CODEX_HEAD.get_or_init(|| Regex::new(r"(?m)^### Available skills[ \t]*$").unwrap());
+    let note = FILE_NOTE.get_or_init(|| Regex::new(r"\s*\(file: [^)]*\)\s*$").unwrap());
+    let Ok(data) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let want: &[u8] = if cli == "claude" { b"skill_listing" } else { b"### Available skills" };
+    // name -> description, in the order Python's dict keeps them
+    let mut skills: Vec<(String, String)> = Vec::new();
+    let put = |skills: &mut Vec<(String, String)>, name: String, desc: String| {
+        match skills.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = desc,
+            None => skills.push((name, desc)),
+        }
+    };
+    for line in data.split(|&b| b == b'\n') {
+        if !line.windows(want.len()).any(|w| w == want) {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if cli == "claude" {
+            let a = raw.get("attachment").cloned().unwrap_or(Value::Null);
+            if a.get("type").and_then(|v| v.as_str()) != Some("skill_listing") {
+                continue;
+            }
+            if a.get("isInitial").and_then(|v| v.as_bool()) == Some(true) {
+                skills.clear();
+            }
+            let content = a.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let mut said: Vec<(String, String)> = Vec::new();
+            for c in line_re.captures_iter(content) {
+                put(&mut said, c[1].to_string(), c[2].to_string());
+            }
+            let names: Vec<String> = match a.get("names").and_then(|v| v.as_array()).filter(|n| !n.is_empty()) {
+                Some(list) => list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+                None => said.iter().map(|(n, _)| n.clone()).collect(),
+            };
+            for name in names {
+                let desc = said.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone()).unwrap_or_default();
+                put(&mut skills, name, desc);
+            }
+        } else {
+            let blocks = raw.get("payload").and_then(|p| p.get("content")).and_then(|v| v.as_array());
+            for block in blocks.into_iter().flatten() {
+                let body = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(last) = head.find_iter(body).last() else {
+                    continue;
+                };
+                let tail = &body[last.end()..];
+                let part = tail.split_once("\n### ").map(|(a, _)| a).unwrap_or(tail);
+                skills.clear();
+                for c in line_re.captures_iter(part) {
+                    put(&mut skills, c[1].to_string(), note.replace(&c[2], "").into_owned());
+                }
+            }
+        }
+    }
+    skills
+        .into_iter()
+        .map(|(name, desc)| json!({ "name": name, "description": desc.chars().take(300).collect::<String>() }))
+        .collect()
 }

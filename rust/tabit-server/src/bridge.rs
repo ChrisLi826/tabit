@@ -81,7 +81,27 @@ pub mod mock {
         pub planner_json: PathBuf,
         pub tabs: Mutex<HashMap<String, MockTab>>,
         pub sent: Mutex<Vec<(String, String, String)>>,
+        /// Every tab op asked but hook, list_ai and groups: (op, tab id, body).
+        pub ops: Mutex<Vec<(String, String, Value)>>,
+        /// What bg_list gives, in the GUI's shape (Python's _bg_task_items).
+        pub bg_tasks: Mutex<Vec<Value>>,
+        /// What bg_stop answers.
+        pub bg_stop_reply: Mutex<(u16, Value)>,
+        /// What the `accounts` op answers: the extra logins found on disk,
+        /// `{"claude": [{"name", "cli"}], "codex": [...]}`.
+        pub accounts: Mutex<Value>,
+        /// Canned answers of the usage ops (`auth`, `claude_usage`,
+        /// `grok_usage`, `agy_usage`, `agy_models`, `codex_models`), by op;
+        /// an op with none answers 404, as a bridge that cannot tell.
+        pub usage_answers: Mutex<HashMap<String, (u16, Value)>>,
+        /// Every usage op asked, `accounts` included: (op, body).
+        pub usage_asks: Mutex<Vec<(String, Value)>>,
+        /// Tab id -> (cli, account) list_ai reports; claude and "" when unset.
+        pub tab_logins: Mutex<HashMap<String, (String, String)>>,
     }
+
+    /// The tab ops the chat list asks for its usage meters, logins and model lists.
+    const USAGE_OPS: &[&str] = &["accounts", "auth", "claude_usage", "grok_usage", "agy_usage", "agy_models", "codex_models"];
 
     impl MockBridge {
         pub fn new(base: PathBuf) -> Arc<Self> {
@@ -109,6 +129,8 @@ pub mod mock {
                         "┌────────┬────────┐".to_string(),
                         "│項目名稱│記憶體量│".to_string(),
                         "└────────┴────────┘".to_string(),
+                        "──────────────".to_string(),
+                        "❯ ".to_string(),
                     ],
                 },
             );
@@ -122,6 +144,13 @@ pub mod mock {
                 planner_json,
                 tabs: Mutex::new(tabs),
                 sent: Mutex::new(Vec::new()),
+                ops: Mutex::new(Vec::new()),
+                bg_tasks: Mutex::new(Vec::new()),
+                bg_stop_reply: Mutex::new((200, json!({ "ok": true, "stopped": [] }))),
+                accounts: Mutex::new(json!({ "claude": [], "codex": [] })),
+                usage_answers: Mutex::new(HashMap::new()),
+                usage_asks: Mutex::new(Vec::new()),
+                tab_logins: Mutex::new(HashMap::new()),
             })
         }
     }
@@ -266,19 +295,37 @@ pub mod mock {
         }
 
         fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value) {
+            if USAGE_OPS.contains(&op) {
+                self.usage_asks.lock().unwrap().push((op.to_string(), body.clone()));
+                if op == "accounts" {
+                    return (200, self.accounts.lock().unwrap().clone());
+                }
+                return self
+                    .usage_answers
+                    .lock()
+                    .unwrap()
+                    .get(op)
+                    .cloned()
+                    .unwrap_or_else(|| (404, json!({ "error": "not here" })));
+            }
+            if !matches!(op, "hook" | "list_ai" | "groups") {
+                self.ops.lock().unwrap().push((op.to_string(), target.unwrap_or("").to_string(), body.clone()));
+            }
             match op {
                 "groups" => (200, json!({})),
                 "list_ai" => {
                     let tabs = self.tabs.lock().unwrap();
+                    let logins = self.tab_logins.lock().unwrap();
                     let list: Vec<Value> = tabs
                         .values()
                         .filter(|t| t.kind == "ai")
                         .map(|t| {
+                            let (cli, account) = logins.get(&t.id).cloned().unwrap_or(("claude".into(), String::new()));
                             json!({
                                 "id": t.id,
-                                "cli": "claude",
+                                "cli": cli,
                                 "key": t.id,
-                                "account": "",
+                                "account": account,
                                 "effort": "",
                                 "title": t.title,
                                 "group": t.group,
@@ -293,13 +340,15 @@ pub mod mock {
                         return (404, json!({ "error": "no such tab" }));
                     };
                     let tabs = self.tabs.lock().unwrap();
+                    let logins = self.tab_logins.lock().unwrap();
                     if let Some(t) = tabs.get(id) {
+                        let cli = logins.get(id).map(|(c, _)| c.as_str()).unwrap_or("claude");
                         (
                             200,
                             json!({
                                 "id": t.id,
                                 "title": t.title,
-                                "cli": "claude",
+                                "cli": cli,
                                 "status": t.ai_status,
                                 "transcript": t.transcript,
                                 "bg": [],
@@ -317,6 +366,31 @@ pub mod mock {
                     self.tab_act(id, "send", body)
                 }
                 "wake" => (200, json!({ "ok": true })),
+                "new" => {
+                    // a new AI tab, as the GUI opens it
+                    let mut tabs = self.tabs.lock().unwrap();
+                    let id = format!("tab-{}", tabs.len() + 1);
+                    let mut t = tabs["tab-1"].clone();
+                    t.id = id.clone();
+                    t.title = body.get("name").and_then(|v| v.as_str()).unwrap_or("claude").to_string();
+                    t.group = String::new();
+                    t.transcript = String::new();
+                    t.lines = Vec::new();
+                    t.ai_status = "idle".to_string();
+                    tabs.insert(id.clone(), t);
+                    (200, json!({ "id": id }))
+                }
+                "bg_list" | "bg_stop" => {
+                    let id = target.unwrap_or("").to_string();
+                    if !self.tabs.lock().unwrap().contains_key(&id) {
+                        return (404, json!({ "error": "that is not an AI tab" }));
+                    }
+                    if op == "bg_list" {
+                        (200, json!({ "tasks": *self.bg_tasks.lock().unwrap() }))
+                    } else {
+                        self.bg_stop_reply.lock().unwrap().clone()
+                    }
+                }
                 _ => (200, json!({ "ok": true })),
             }
         }

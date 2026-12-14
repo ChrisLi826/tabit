@@ -228,9 +228,84 @@ pub fn pick_release_asset(release: &ReleaseInfo, machine: &str) -> Option<String
     None
 }
 
+/// The checksum file a release must carry before tabit installs one of its
+/// prebuilt (native) assets: `sha256sum` output, one `<hex>  <file name>`
+/// line per asset.
+pub const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS";
+
+/// Source tarballs GitHub makes for a release (the Stable / Python path).
+pub const TRUSTED_TARBALL_PREFIX: &str = "https://api.github.com/repos/ChrisLi826/tabit/tarball/";
+
+/// The download URL of the release's `SHA256SUMS`, when it has one from the
+/// trusted repository.
+pub fn pick_checksum_asset(release: &ReleaseInfo) -> Option<String> {
+    release
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.trim() == CHECKSUM_ASSET_NAME
+                && a.browser_download_url.trim().starts_with(TRUSTED_RELEASE_PREFIX)
+        })
+        .map(|a| a.browser_download_url.trim().to_string())
+}
+
+/// The asset name of a download URL (its last path part).
+pub fn asset_name_of_url(url: &str) -> Option<&str> {
+    url.rsplit('/').next().filter(|s| !s.is_empty())
+}
+
+/// The lower-case SHA-256 for `file_name` in `sha256sum` output, accepting
+/// the text (`<hex>  name`) and binary (`<hex> *name`) forms. None when the
+/// file is not listed or its line is malformed.
+pub fn sha256_for(sums: &str, file_name: &str) -> Option<String> {
+    for line in sums.lines() {
+        let line = line.trim_end_matches('\r');
+        let Some((hex, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let name = rest.trim_start_matches([' ', '\t']);
+        let name = name.strip_prefix('*').unwrap_or(name);
+        if name == file_name
+            && hex.len() == 64
+            && hex.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hex.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksum_asset_and_lines_are_read_strictly() {
+        let rel = ReleaseInfo {
+            tag_name: "v3.0.0-dev.1".into(),
+            name: String::new(),
+            draft: false,
+            prerelease: true,
+            tarball_url: String::new(),
+            body: String::new(),
+            assets: vec![
+                ReleaseAsset { name: "SHA256SUMS".into(), browser_download_url: "https://evil.example/SHA256SUMS".into() },
+                ReleaseAsset { name: "SHA256SUMS".into(), browser_download_url: format!("{TRUSTED_RELEASE_PREFIX}releases/download/v3/SHA256SUMS") },
+            ],
+        };
+        assert_eq!(
+            pick_checksum_asset(&rel).as_deref(),
+            Some("https://github.com/ChrisLi826/tabit/releases/download/v3/SHA256SUMS")
+        );
+        let h = "a".repeat(64);
+        let sums = format!("{}  other.tar.gz\n{}  tabit-linux-x86_64.tar.gz\n", "b".repeat(64), h.to_uppercase());
+        assert_eq!(sha256_for(&sums, "tabit-linux-x86_64.tar.gz"), Some(h.clone()));
+        assert_eq!(sha256_for(&format!("{h} *t.tgz"), "t.tgz"), Some(h.clone()));
+        assert_eq!(sha256_for(&sums, "missing.tar.gz"), None);
+        assert_eq!(sha256_for("abc  t.tgz", "t.tgz"), None);
+        assert_eq!(asset_name_of_url("https://x/y/tabit-linux-x86_64.tar.gz"), Some("tabit-linux-x86_64.tar.gz"));
+        assert_eq!(asset_name_of_url("https://x/y/"), None);
+    }
 
     #[test]
     fn prerelease_ordering_matches_python() {

@@ -102,6 +102,14 @@ impl AppRouter {
 
         // 1. Tab screen capture
         if parts.len() == 4 && parts[0] == "api" && parts[1] == "tabs" && parts[3] == "screen" {
+            // what a tab shows is as private as typing into it (Python: 403)
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
             let tab_id = pct_decode(parts[2]);
             let color = q.get("color").is_some_and(|v| v == "1");
             let back: usize = q
@@ -109,21 +117,14 @@ impl AppRouter {
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(0)
                 .min(3000);
-            let can_send = self.bridge.send_enabled();
-            let cols = if can_send {
-                q.get("cols")
-                    .and_then(|v| v.parse::<u16>().ok())
-                    .filter(|&c| (20..=300).contains(&c))
-            } else {
-                None
-            };
-            let rows = if can_send {
-                q.get("rows")
-                    .and_then(|v| v.parse::<u16>().ok())
-                    .filter(|&r| (5..=120).contains(&r))
-            } else {
-                None
-            };
+            let cols = q
+                .get("cols")
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&c| (20..=300).contains(&c));
+            let rows = q
+                .get("rows")
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&r| (5..=120).contains(&r));
             let (code, body) = self.bridge.tab_screen(&tab_id, color, back, cols, rows);
             writer.send_json(code, &body);
             return;
@@ -337,7 +338,7 @@ impl AppRouter {
                 return;
             }
             if matches!(op, "send" | "key" | "type" | "ack") {
-                if op != "ack" && !self.bridge.send_enabled() {
+                if !self.bridge.send_enabled() {
                     writer.send_json(
                         403,
                         &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
@@ -421,9 +422,9 @@ impl AppRouter {
             .stream_events(is_group, &id, since, tail, stop, &kicked, |bytes| {
                 writer.write_sse_chunk(bytes)
             });
-        if kicked.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = writer.write_sse_chunk(b"retry: 30000\n\n");
-        }
+        // a chat stream pushed out by a newer one just ends, as in Python:
+        // the browser comes back in a few seconds (only the status stream
+        // asks it to wait 30 s)
         self.chat_streams.unregister(&kicked);
     }
 
@@ -716,11 +717,19 @@ impl AppRouter {
                 return;
             }
         }
+        let text = String::from_utf8_lossy(&data);
+        if render && matches!(ext.as_str(), ".md" | ".markdown") {
+            let page = format!(
+                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style>{}",
+                markdown_body(&text)
+            );
+            Self::send_file_ok(writer, "text/html; charset=utf-8", page.as_bytes());
+            return;
+        }
         if render && matches!(ext.as_str(), ".html" | ".htm") {
             Self::send_file_ok(writer, "text/html; charset=utf-8", &data);
             return;
         }
-        let text = String::from_utf8_lossy(&data);
         if render {
             let body = format!("<pre>{}</pre>", html_escape(&text));
             let page = format!(
@@ -739,6 +748,7 @@ impl AppRouter {
             extra_headers: vec![
                 ("Cache-Control".into(), "no-store".into()),
                 ("X-Content-Type-Options".into(), "nosniff".into()),
+                ("X-Frame-Options".into(), "SAMEORIGIN".into()),
                 (
                     "Content-Security-Policy".into(),
                     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'".into(),
@@ -889,6 +899,31 @@ fn expand_tilde(raw: &str) -> PathBuf {
     }
 }
 
+/// A Markdown file as the body of /api/file?render=1 (Python renders with
+/// python-markdown and fenced_code, tables, nl2br, sane_lists). YAML front
+/// matter shows as the block it is. Raw HTML in the file is shown as text,
+/// never passed on: the page's sandbox CSP stays the second guard, not the only one.
+pub fn markdown_body(text: &str) -> String {
+    use pulldown_cmark::{html, Event, Options, Parser};
+    let mut front = String::new();
+    let mut rest = text;
+    // Python: re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if let Some(after) = text.strip_prefix("---\n") {
+        if let Some(end) = after.find("\n---\n") {
+            front = format!("<pre>{}</pre>", html_escape(&after[..end]));
+            rest = &after[end + "\n---\n".len()..];
+        }
+    }
+    let events = Parser::new_ext(rest, Options::ENABLE_TABLES).map(|ev| match ev {
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        Event::SoftBreak => Event::HardBreak, // nl2br: a line break in the file is one on the page
+        other => other,
+    });
+    let mut out = front;
+    html::push_html(&mut out, events);
+    out
+}
+
 fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -919,4 +954,38 @@ fn today_ymd() -> String {
         tm.tm_mon + 1,
         tm.tm_mday
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_body;
+
+    #[test]
+    fn markdown_renders_tables_fences_and_line_breaks() {
+        let html = markdown_body("# Title\n\none\ntwo\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1 < 2;\n```\n");
+        assert!(html.contains("<h1>Title</h1>"), "{html}");
+        assert!(html.contains("one<br />\ntwo"), "{html}");
+        assert!(html.contains("<table>") && html.contains("<td>1</td>"), "{html}");
+        assert!(html.contains("<pre><code class=\"language-rust\">let x = 1 &lt; 2;"), "{html}");
+    }
+
+    #[test]
+    fn raw_html_is_shown_as_text_never_run() {
+        let html = markdown_body("<script>alert(1)</script>\n\nhi <img src=x onerror=alert(2)> there\n\n<div onclick=\"x()\">box</div>\n");
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("<div"), "{html}");
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{html}");
+        assert!(html.contains("&lt;img src=x onerror=alert(2)&gt;"), "{html}");
+    }
+
+    #[test]
+    fn front_matter_is_a_block_of_its_own() {
+        let html = markdown_body("---\ntitle: <b>x</b>\n---\n# Body\n");
+        assert!(html.starts_with("<pre>title: &lt;b&gt;x&lt;/b&gt;</pre>"), "{html}");
+        assert!(html.contains("<h1>Body</h1>"), "{html}");
+        // only at the very top
+        let mid = markdown_body("text\n\n---\na: 1\n---\n");
+        assert!(!mid.starts_with("<pre>"), "{mid}");
+    }
 }

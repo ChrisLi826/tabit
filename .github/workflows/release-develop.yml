@@ -21,22 +21,45 @@ jobs:
   build-linux-x86_64:
     runs-on: ubuntu-22.04
     steps:
+      # The tag comes in through env, never pasted into the script, and must
+      # look like a pre-release version (v3.0.0-dev.8, v2.4.3.1-rc.1) before
+      # it is used anywhere else.
       - name: Resolve tag
         id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?-(dev|alpha|beta|rc)\.[0-9]+$'
+          if [[ ! "$TAG" =~ $re ]]; then
+            echo "::error::the tag is not a pre-release version like v3.0.0-dev.8"
+            exit 1
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.meta.outputs.tag }}
+          persist-credentials: false
+
+      - name: Check the tag matches the crate version
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          # an installed build compares its own version with the release tag:
+          # a mismatch would offer the same update again and again
+          ver="$(sed -n 's/^version = "\(.*\)"$/\1/p' rust/Cargo.toml | head -n 1)"
+          if [ "v$ver" != "$TAG" ]; then
+            echo "rust/Cargo.toml says $ver, the tag is $TAG: bump the version first" >&2
+            exit 1
+          fi
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
 
       - name: Install GTK3 and VTE dev libraries
         run: |
@@ -68,20 +91,23 @@ jobs:
                     "dist/${PKG}/sudo_askpass" "dist/${PKG}/sudo_askpass.py"
           cp -a agent-detection vendor "dist/${PKG}/"
           tar -C dist -czf "dist/tabit-linux-x86_64.tar.gz" "${PKG}"
+          # the updater checks the download against this (sha256sum -c format)
+          (cd dist && sha256sum tabit-linux-x86_64.tar.gz > SHA256SUMS)
 
-      - name: Upload asset to GitHub Pre-release
+      - name: Upload assets to GitHub Pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
           ASSET="dist/tabit-linux-x86_64.tar.gz"
+          SUMS="dist/SHA256SUMS"
           NOTES=".release/${TAG}-notes.md"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             if [ -f "$NOTES" ]; then
-              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" -F "$NOTES" "$ASSET"
+              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" -F "$NOTES" "$ASSET" "$SUMS"
             else
-              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" --generate-notes "$ASSET"
+              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" --generate-notes "$ASSET" "$SUMS"
             fi
           else
-            gh release upload "$TAG" "$ASSET" --clobber
+            gh release upload "$TAG" "$ASSET" "$SUMS" --clobber
           fi

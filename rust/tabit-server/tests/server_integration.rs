@@ -181,12 +181,12 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     assert!(redir
         .headers
         .get("set-cookie")
-        .is_some_and(|c| c.contains("tabit_local=secret-local-key")));
+        .is_some_and(|c| c.contains("tabit_key=secret-local-key")));
 
     let authed = tcp_req(
         port,
         format!(
-            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_local=secret-local-key\r\n\r\n"
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key=secret-local-key\r\n\r\n"
         )
         .as_bytes(),
     );
@@ -208,7 +208,7 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     let bad_origin = tcp_req(
         port,
         format!(
-            "POST /api/tabs/tab-1/send HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_local=secret-local-key\r\nX-Tabit: 1\r\nOrigin: https://evil.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b_hi}",
+            "POST /api/tabs/tab-1/send HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key=secret-local-key\r\nX-Tabit: 1\r\nOrigin: https://evil.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b_hi}",
             b_hi.len()
         )
         .as_bytes(),
@@ -219,7 +219,7 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     let good_send = tcp_req(
         port,
         format!(
-            "POST /api/tabs/tab-1/send HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_local=secret-local-key\r\nX-Tabit: 1\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b_hello}",
+            "POST /api/tabs/tab-1/send HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key=secret-local-key\r\nX-Tabit: 1\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b_hello}",
             b_hello.len()
         )
         .as_bytes(),
@@ -239,10 +239,18 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
         .as_bytes(),
     );
     assert_eq!(f_ok.status, 200);
+    // a Markdown file renders to HTML (Python's markdown_lib), in the doc page
+    assert!(String::from_utf8_lossy(&f_ok.body).contains("<h1>Hello Rust Server</h1>"));
     assert!(f_ok
         .headers
         .get("content-security-policy")
-        .is_some_and(|v| v.contains("sandbox; default-src 'none'")));
+        .is_some_and(|v| v.contains("sandbox; default-src 'none'")
+            && v.contains("frame-ancestors 'self'")
+            && !v.contains("frame-ancestors 'none'")));
+    assert_eq!(
+        f_ok.headers.get("x-frame-options").map(String::as_str),
+        Some("SAMEORIGIN")
+    );
     assert_eq!(
         f_ok.headers.get("x-content-type-options").map(String::as_str),
         Some("nosniff")
@@ -437,9 +445,22 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     let hist_v: Value = serde_json::from_slice(&hist_r.body).unwrap();
     assert!(!hist_v["events"].as_array().unwrap().is_empty());
 
+    bridge.tabs.lock().unwrap().insert(
+        "tab-2".to_string(),
+        tabit_server::bridge::mock::MockTab {
+            id: "tab-2".into(),
+            title: "Worker2".into(),
+            sub: "~/work".into(),
+            kind: "ai".into(),
+            ai_status: "idle".into(),
+            group: "blue".into(),
+            transcript: String::new(),
+            lines: vec!["──────────────".into(), "❯ ".into()],
+        },
+    );
     let mk_chat2 = serde_json::to_string(&json!({
         "title": "Worker2",
-        "tab": { "id": "tab-1", "title": "claude" }
+        "tab": { "id": "tab-2", "title": "Worker2" }
     }))
     .unwrap();
     let c2_resp = unix_req(
@@ -654,6 +675,35 @@ fn mirror_poller_incremental_and_roster_test() {
     assert_eq!(evs3.len(), count_after_t1 + 2);
     assert!(evs3.iter().any(|e| e["text"] == "follow up" && e.get("replay").is_none()));
     assert!(evs3.iter().any(|e| e["text"] == "follow reply" && e.get("replay").is_none()));
+
+    // tab-1 answers with an @name: line: tabit types it into tab-2, marked
+    // [from @me], and tab-1's chat shows the relay
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"@codex-helper: please check the build"}}]}}}}"#
+        )
+        .unwrap();
+    }
+    bridge.sent.lock().unwrap().clear();
+    MirrorPoller::tick_once(&b_dyn, &chat, Some(&roster_dir), &mut missed, &mut written_rosters, &mut init_chats);
+    let sent = bridge.sent.lock().unwrap().clone();
+    assert!(
+        sent.iter().any(|(id, op, text)| id == "tab-2" && op == "send"
+            && text.contains("[from @") && text.contains("please check the build")),
+        "{sent:?}"
+    );
+    let (_, hist_relay) = chat.chat_history(false, &cid1, 100);
+    assert!(hist_relay["events"].as_array().unwrap().iter().any(|e| e["t"] == "relay" && e["to"] == "codex-helper"));
+    let count_after_t1 = count_after_t1 + 2; // the @name: text line and its relay event
+
+    // a poller left over from before (Remote off and on) commits from an old
+    // cursor: its batch is dropped, so nothing shows twice
+    let stale = json!({ "t": "text", "text": "follow reply" });
+    chat.commit_mirror_batch(&cid1, ("", 0), &tx_file.to_string_lossy(), 1, HashMap::new(), None, vec![stale]);
+    let (_, hist_stale) = chat.chat_history(false, &cid1, 100);
+    assert_eq!(hist_stale["events"].as_array().unwrap().len(), count_after_t1 + 2);
 
     // Removing tab-2 deletes tab-1.roster & tab-1.roster.sent because no peers remain
     fs::write(roster_dir.join("tab-1.roster.sent"), "x").unwrap();
@@ -885,5 +935,58 @@ fn phase2_3c_regression_usage_commands_retire_groups_and_large_line() {
     assert!(reloaded.groups.contains_key(&gid));
 
     drop(srv);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn an_empty_local_key_keeps_the_local_door_shut() {
+    let base = temp_dir("nokey");
+    let b_dyn: Arc<dyn TabitBridge> = MockBridge::new(base.clone());
+    let chat = ChatService::new(Arc::clone(&b_dyn), base.join("s.sock"), "me@example.com".into());
+    let router = Arc::new(AppRouter::new(Arc::clone(&b_dyn), Arc::clone(&chat)));
+    let srv = TabitServer::start(
+        router,
+        ServerConfig { unix_sock: None, owner: "me@example.com".into(), local_bind: Some("127.0.0.1:0".into()), local_key: String::new() },
+    )
+    .unwrap();
+    let port = srv.local_port.unwrap();
+    for raw in [
+        format!("GET /api/chats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /?key= HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /api/chats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key=\r\n\r\n"),
+    ] {
+        assert_eq!(tcp_req(port, raw.as_bytes()).status, 403, "{raw}");
+    }
+    srv.stop();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unix_owner_can_be_set_once_remote_publishes() {
+    let base = temp_dir("owner");
+    let bridge = MockBridge::new(base.clone());
+    let sock = base.join("remote.sock");
+    let chat = ChatService::new(bridge.clone(), sock.clone(), String::new());
+    let router = Arc::new(AppRouter::new(bridge.clone(), chat.clone()));
+    let server = TabitServer::start(
+        router,
+        ServerConfig { unix_sock: Some(sock.clone()), owner: String::new(), local_bind: None, local_key: String::new() },
+    )
+    .unwrap();
+    let get = |who: &str| {
+        unix_req(&sock, format!("GET /api/status HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {who}\r\n\r\n").as_bytes()).status
+    };
+    // no owner yet: nobody, not even an empty login
+    assert_eq!(get("a@x"), 403);
+    assert_eq!(get(""), 403);
+    server.set_owner("a@x");
+    chat.set_owner("a@x");
+    assert_eq!(get("a@x"), 200);
+    assert_eq!(chat.owner(), "a@x");
+    // another account: the old login is out
+    server.set_owner("b@y");
+    assert_eq!(get("a@x"), 403);
+    assert_eq!(get("b@y"), 200);
+    server.stop();
     let _ = fs::remove_dir_all(&base);
 }

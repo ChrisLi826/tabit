@@ -101,6 +101,7 @@ extern "C" {
     fn g_object_ref_sink(object: *mut c_void) -> *mut c_void;
     fn g_object_unref(object: *mut c_void);
     fn g_free(mem: *mut c_void);
+    fn g_signal_emit_by_name(instance: *mut c_void, detailed_signal: *const c_char, ...);
 
     fn gdk_rgba_parse(rgba: *mut GdkRgba, spec: *const c_char) -> c_int;
 
@@ -187,6 +188,11 @@ extern "C" {
     fn vte_terminal_search_find_previous(terminal: *mut c_void) -> c_int;
     fn vte_terminal_search_find_next(terminal: *mut c_void) -> c_int;
     fn vte_terminal_match_add_regex(terminal: *mut c_void, regex: *mut c_void, flags: c_uint) -> c_int;
+    fn vte_terminal_match_set_cursor_name(terminal: *mut c_void, tag: c_int, cursor_name: *const c_char);
+    fn vte_terminal_match_check_event(terminal: *mut c_void, event: *mut c_void, tag: *mut c_int) -> *mut c_char;
+    fn vte_terminal_hyperlink_check_event(terminal: *mut c_void, event: *mut c_void) -> *mut c_char;
+    fn vte_terminal_select_all(terminal: *mut c_void);
+    fn gtk_adjustment_get_value(adjustment: *mut c_void) -> c_double;
     fn gtk_scrollable_get_vadjustment(scrollable: *mut c_void) -> *mut c_void;
 }
 
@@ -199,6 +205,60 @@ struct GErrorRaw {
 
 const PCRE2_CASELESS: c_uint = 0x0000_0008;
 const PCRE2_MULTILINE: c_uint = 0x0000_0400;
+const PCRE2_UTF: c_uint = 0x0008_0000;
+
+/// Clickable URLs (Python `TERM_URL_PATTERN`). Deliberately narrow: brackets
+/// and quotes end a URL, and the last character is never sentence
+/// punctuation, so the hover underline ends where the URL does.
+pub const TERM_URL_PATTERN: &str = concat!(
+    r"(?:https?|ftp)://",
+    r"(?:\[[^\]\s]+\])?",
+    r#"[^\s'"<>()\[\]{}|\\^`]*"#,
+    r#"[^\s'"<>()\[\]{}|\\^`.,;:!?]"#,
+);
+
+/// Absolute or `~` file paths with an optional `:line` (Python
+/// `TERM_PATH_PATTERN`). Not inside a word or a URL; a colon only counts as
+/// "inside" after an ASCII word character, so `文件:/home/x` still matches.
+pub const TERM_PATH_PATTERN: &str = concat!(
+    r"(?<![\w/~.-])(?<![A-Za-z0-9_.~-]:)",
+    r"~?/",
+    r"(?:[A-Za-z0-9._+@~-]+/)*",
+    r"[A-Za-z0-9._+@~-]+",
+    r"(?::\d+)?",
+);
+
+/// Compile a VTE match regex; None (error freed) when PCRE2 rejects it.
+fn new_match_regex(pattern: &str) -> Option<*mut c_void> {
+    let cs = gtk::cstr(pattern);
+    let mut err: *mut GErrorRaw = ptr::null_mut();
+    let rx = unsafe { vte_regex_new_for_match(cs.as_ptr(), -1, PCRE2_MULTILINE, &mut err) };
+    if !err.is_null() {
+        unsafe { gtk::g_error_free(err as *mut c_void) };
+    }
+    (!rx.is_null()).then_some(rx)
+}
+
+/// Whether VTE's PCRE2 accepts `pattern` as a match regex.
+pub fn match_regex_compiles(pattern: &str) -> bool {
+    match new_match_regex(pattern) {
+        Some(rx) => {
+            unsafe { vte_regex_unref(rx) };
+            true
+        }
+        None => false,
+    }
+}
+
+/// Copy a g_malloc'd C string into a `String` and free it.
+fn take_gstring(raw: *mut c_char) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    let s = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    unsafe { g_free(raw as *mut c_void) };
+    Some(s)
+}
 
 extern "C" fn spawn_async_trampoline<F: FnOnce(Result<i32, String>)>(
     _term: *mut c_void,
@@ -210,17 +270,23 @@ extern "C" fn spawn_async_trampoline<F: FnOnce(Result<i32, String>)>(
         return;
     }
     let cb = unsafe { Box::from_raw(data as *mut F) };
-    if !err.is_null() {
-        let msg = unsafe { gtk::ptr_to_string((*err).message) };
-        cb(Err(msg));
-    } else if pid < 0 {
-        cb(Err("spawn failed (pid < 0)".to_string()));
-    } else {
-        cb(Ok(pid));
-    }
+    crate::events::guarded("spawn-async", (), move || {
+        if !err.is_null() {
+            let msg = unsafe { gtk::ptr_to_string((*err).message) };
+            cb(Err(msg));
+        } else if pid < 0 {
+            cb(Err("spawn failed (pid < 0)".to_string()));
+        } else {
+            cb(Ok(pid));
+        }
+    });
 }
 
 static GTK_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn is_gtk_ready() -> bool {
+    GTK_READY.load(Ordering::Acquire)
+}
 
 /// Safe GTK initialization check (must run on main/UI thread when DISPLAY exists).
 pub fn init_gtk() -> bool {
@@ -315,6 +381,8 @@ impl Drop for OptionalLib {
 /// Owned `VteTerminal` widget wrapper with tabit's default layout & formatting settings.
 pub struct VteTerminal {
     ptr: *mut c_void,
+    /// Match tag of the file path regex, -1 until it is added.
+    path_tag: Cell<c_int>,
 }
 
 impl VteTerminal {
@@ -326,8 +394,21 @@ impl VteTerminal {
             gtk_widget_set_hexpand(raw, 1);
             gtk_widget_set_vexpand(raw, 1);
             gtk_widget_set_size_request(raw, 1, 1);
+            // VTE 0.68 only links to GtkSettings on "screen-changed", which
+            // GTK sends when the widget first lands in a window. Its
+            // finalize then disconnects from those settings without a NULL
+            // check, so a terminal freed before it was ever shown logs
+            // "g_signal_handlers_disconnect_matched: assertion failed".
+            // Send the signal once now (old screen NULL): VTE links to the
+            // default screen's settings, and the later real emission is a
+            // no-op because the settings object is the same.
+            let sig = CString::new("screen-changed").unwrap();
+            g_signal_emit_by_name(raw, sig.as_ptr(), ptr::null_mut::<c_void>());
         }
-        Self { ptr: raw }
+        Self {
+            ptr: raw,
+            path_tag: Cell::new(-1),
+        }
     }
 
     pub fn as_ptr(&self) -> *mut c_void {
@@ -575,6 +656,46 @@ impl VteTerminal {
         }
     }
 
+    /// Search for plain text (Python `_build_term_search_bar.apply_regex`):
+    /// the text is escaped, `whole_word` wraps it in `\b`, and the match
+    /// ignores case unless `match_case`.
+    pub fn search_set_text(&self, text: &str, match_case: bool, whole_word: bool) -> bool {
+        let mut pat = String::with_capacity(text.len() * 2 + 4);
+        for c in text.chars() {
+            if "\\.^$|?*+()[]{}".contains(c) {
+                pat.push('\\');
+            }
+            pat.push(c);
+        }
+        if whole_word {
+            pat = format!("\\b{pat}\\b");
+        }
+        let mut flags = PCRE2_MULTILINE | PCRE2_UTF;
+        if !match_case {
+            flags |= PCRE2_CASELESS;
+        }
+        unsafe {
+            vte_terminal_search_set_wrap_around(self.ptr, 1);
+            let cs = gtk::cstr(&pat);
+            let mut err: *mut GErrorRaw = ptr::null_mut();
+            let rx = vte_regex_new_for_search(cs.as_ptr(), -1, flags, &mut err);
+            if !err.is_null() {
+                gtk::g_error_free(err as *mut c_void);
+            }
+            if rx.is_null() {
+                return false;
+            }
+            vte_terminal_search_set_regex(self.ptr, rx, 0);
+            vte_regex_unref(rx);
+            true
+        }
+    }
+
+    /// Stop painting search hits; the current selection stays.
+    pub fn search_clear(&self) {
+        unsafe { vte_terminal_search_set_regex(self.ptr, ptr::null_mut(), 0) };
+    }
+
     pub fn search_find_previous(&self) -> bool {
         unsafe { vte_terminal_search_find_previous(self.ptr) != 0 }
     }
@@ -583,20 +704,88 @@ impl VteTerminal {
         unsafe { vte_terminal_search_find_next(self.ptr) != 0 }
     }
 
-    pub fn match_add_url_regex(&self) {
-        let pat = r"https?://[^\s<>()\[\]{}]+";
-        let cs = gtk::cstr(pat);
-        let mut err: *mut GErrorRaw = ptr::null_mut();
-        unsafe {
-            let rx = vte_regex_new_for_match(cs.as_ptr(), -1, PCRE2_MULTILINE, &mut err);
-            if !err.is_null() {
-                gtk::g_error_free(err as *mut c_void);
-            }
-            if !rx.is_null() {
-                vte_terminal_match_add_regex(self.ptr, rx, 0);
-                vte_regex_unref(rx);
-            }
+    /// Add the clickable URL and file path matchers (Python's
+    /// `TERM_URL_PATTERN` / `TERM_PATH_PATTERN`), with a pointer cursor
+    /// over a match. The path tag is kept for `match_check_event`.
+    pub fn match_add_link_regexes(&self) {
+        if let Some(tag) = self.add_match_regex(TERM_URL_PATTERN) {
+            self.set_match_cursor(tag, "pointer");
         }
+        if let Some(tag) = self.add_match_regex(TERM_PATH_PATTERN) {
+            self.set_match_cursor(tag, "pointer");
+            self.path_tag.set(tag);
+        }
+    }
+
+    /// Compile `pattern` for VTE matching (PCRE2, multiline) and add it.
+    /// The match tag, or None when VTE rejects the pattern.
+    pub fn add_match_regex(&self, pattern: &str) -> Option<c_int> {
+        let rx = new_match_regex(pattern)?;
+        let tag = unsafe { vte_terminal_match_add_regex(self.ptr, rx, 0) };
+        unsafe { vte_regex_unref(rx) };
+        (tag >= 0).then_some(tag)
+    }
+
+    pub fn set_match_cursor(&self, tag: c_int, cursor_name: &str) {
+        let cs = gtk::cstr(cursor_name);
+        unsafe { vte_terminal_match_set_cursor_name(self.ptr, tag, cs.as_ptr()) }
+    }
+
+    /// Match tag of the file path regex, or -1.
+    pub fn path_tag(&self) -> c_int {
+        self.path_tag.get()
+    }
+
+    /// Text and tag of the regex match under a button event.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or the GdkEvent GTK passed to a handler
+    pub fn match_check_event(&self, event: *mut c_void) -> Option<(String, c_int)> {
+        if event.is_null() {
+            return None;
+        }
+        let mut tag: c_int = -1;
+        let raw = unsafe { vte_terminal_match_check_event(self.ptr, event, &mut tag) };
+        take_gstring(raw).filter(|s| !s.is_empty()).map(|s| (s, tag))
+    }
+
+    /// Target of the OSC 8 hyperlink under a button event.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or the GdkEvent GTK passed to a handler
+    pub fn hyperlink_check_event(&self, event: *mut c_void) -> Option<String> {
+        if event.is_null() {
+            return None;
+        }
+        let raw = unsafe { vte_terminal_hyperlink_check_event(self.ptr, event) };
+        take_gstring(raw).filter(|s| !s.is_empty())
+    }
+
+    pub fn select_all(&self) {
+        unsafe { vte_terminal_select_all(self.ptr) }
+    }
+
+    /// Everything on screen as one string (Python `_term_screen_text`).
+    /// Two windows: the scrolled view, and the rows around the cursor,
+    /// because the scrollbar reads 0 the whole time a tmux tab shows the
+    /// alternate screen. The seam is a blank line, so no path rejoins
+    /// across it.
+    pub fn screen_text(&self) -> String {
+        let rows = self.row_count();
+        let cols = self.column_count();
+        if rows <= 0 || cols <= 0 {
+            return String::new();
+        }
+        let adj = self.vadjustment();
+        let first = if adj.is_null() {
+            0
+        } else {
+            unsafe { gtk_adjustment_get_value(adj) as c_long }
+        };
+        let cursor = self.cursor_position().1;
+        let window = |lo: c_long, hi: c_long| self.text_range(lo.max(0), 0, hi, cols).unwrap_or_default();
+        let mut text = window(first, first + rows - 1);
+        if !(first..=first + rows - 1).contains(&cursor) {
+            text.push_str("\n\n");
+            text.push_str(&window(cursor - rows + 1, cursor + rows - 1));
+        }
+        text
     }
 
     /// Spawn a child command asynchronously in a real PTY (`G_SPAWN_SEARCH_PATH`).
@@ -630,7 +819,11 @@ impl VteTerminal {
                 } else {
                     p_envv.as_ptr()
                 },
-                4, // G_SPAWN_SEARCH_PATH
+                if envv.is_empty() {
+                    4 // G_SPAWN_SEARCH_PATH
+                } else {
+                    4 | (1 << 25) // G_SPAWN_SEARCH_PATH | VTE_SPAWN_NO_PARENT_ENVV
+                },
                 ptr::null(),
                 ptr::null_mut(),
                 ptr::null(),
@@ -650,6 +843,8 @@ pub struct TerminalPane {
     pub container: *mut c_void,
     pub term: Rc<VteTerminal>,
     pub last_grid: Rc<Cell<(c_long, c_long)>>,
+    /// PID of the program started in it, 0 until the spawn is done.
+    pub child_pid: Rc<Cell<i32>>,
 }
 
 impl TerminalPane {
@@ -664,7 +859,7 @@ impl TerminalPane {
         term.set_scroll_on_output(false);
         term.set_scroll_on_keystroke(true);
         term.set_mouse_autohide(true);
-        term.match_add_url_regex();
+        term.match_add_link_regexes();
 
         let container = unsafe { gtk::gtk_box_new(gtk::GTK_ORIENTATION_HORIZONTAL, 0) };
         unsafe {
@@ -674,6 +869,8 @@ impl TerminalPane {
             gtk::gtk_widget_set_size_request(container, 1, 1);
             gtk::gtk_box_pack_start(container, term.as_ptr(), 1, 1, 0);
             let sb = gtk::gtk_scrollbar_new(gtk::GTK_ORIENTATION_VERTICAL, term.vadjustment());
+            // Python styles this one scrollbar (`scrollbar.term-scroll`)
+            gtk::add_class(sb, "term-scroll");
             gtk::gtk_box_pack_start(container, sb, 0, 0, 0);
         }
 
@@ -699,6 +896,7 @@ impl TerminalPane {
             container,
             term,
             last_grid,
+            child_pid: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -712,6 +910,12 @@ impl Drop for TerminalPane {
             }
             self.container = ptr::null_mut();
         }
+    }
+}
+
+impl Default for VteTerminal {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -779,6 +983,49 @@ mod tests {
         );
     }
 
+    static GOBJECT_WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    extern "C" fn count_gobject_log(_d: *const c_char, _l: c_int, _m: *const c_char, _u: *mut c_void) {
+        GOBJECT_WARNINGS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" {
+        fn g_log_set_handler(
+            domain: *const c_char,
+            levels: c_int,
+            func: extern "C" fn(*const c_char, c_int, *const c_char, *mut c_void),
+            data: *mut c_void,
+        ) -> c_uint;
+        fn g_log_remove_handler(domain: *const c_char, id: c_uint);
+    }
+
+    #[test]
+    fn freeing_a_never_shown_terminal_logs_no_gobject_critical() {
+        let _guard = GTK_TEST_LOCK.lock().unwrap();
+        if !init_gtk() {
+            return;
+        }
+        // G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING
+        let domain = CString::new("GLib-GObject").unwrap();
+        let id = unsafe { g_log_set_handler(domain.as_ptr(), (1 << 3) | (1 << 4), count_gobject_log, ptr::null_mut()) };
+        GOBJECT_WARNINGS.store(0, Ordering::SeqCst);
+        // a bare terminal, a pane, and one that really sat in a window
+        drop(VteTerminal::new());
+        drop(TerminalPane::new(100, 1.0, "Monospace", 11));
+        let win = unsafe { gtk_window_new(0) };
+        let term = VteTerminal::new();
+        unsafe {
+            gtk_container_add(win, term.as_ptr());
+            gtk_widget_realize(win);
+        }
+        drop(term);
+        unsafe { gtk_widget_destroy(win) };
+        pump_events();
+        let seen = GOBJECT_WARNINGS.load(Ordering::SeqCst);
+        unsafe { g_log_remove_handler(domain.as_ptr(), id) };
+        assert_eq!(seen, 0, "VTE logged a GObject warning while freeing a terminal");
+    }
+
     #[test]
     fn console_output_cjk_box_ansi_rewrap_and_no_rwx_leak() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
@@ -835,7 +1082,7 @@ mod tests {
         settle_vte();
         let captured = term.text_range(0, 0, 5, 79).unwrap();
         let rows: Vec<&str> = captured.lines().collect();
-        assert_eq!(rows.get(0).copied(), Some("┌────────┬────────┐"));
+        assert_eq!(rows.first().copied(), Some("┌────────┬────────┐"));
         assert_eq!(rows.get(1).copied(), Some("│項目名稱│記憶體量│"));
         assert_eq!(rows.get(2).copied(), Some("├────────┼────────┤"));
         assert_eq!(rows.get(3).copied(), Some("│主程式  │185.5 MB│"));
@@ -897,6 +1144,38 @@ mod tests {
             after - before <= 8,
             "unexpected anon_rwxp growth: {before} KB -> {after} KB"
         );
+    }
+
+    #[test]
+    fn a_panicking_callback_on_the_main_loop_does_not_abort() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::{Duration, Instant};
+        extern "C" {
+            fn g_main_context_iteration(ctx: *mut c_void, may_block: c_int) -> c_int;
+        }
+        static IDLE_RAN: AtomicBool = AtomicBool::new(false);
+        static TICKS: AtomicUsize = AtomicUsize::new(0);
+        let _guard = GTK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        events::idle_add(|| {
+            IDLE_RAN.store(true, Ordering::SeqCst);
+            panic!("idle broke");
+        });
+        events::timeout_add(5, || {
+            TICKS.fetch_add(1, Ordering::SeqCst);
+            panic!("timer broke");
+        });
+        let spin = |until: Instant, stop: &dyn Fn() -> bool| {
+            while Instant::now() < until && !stop() {
+                unsafe { g_main_context_iteration(ptr::null_mut(), 0) };
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let done = || IDLE_RAN.load(Ordering::SeqCst) && TICKS.load(Ordering::SeqCst) > 0;
+        spin(Instant::now() + Duration::from_secs(5), &done);
+        assert!(done(), "both callbacks ran");
+        // the panicked timer was removed: no second tick
+        spin(Instant::now() + Duration::from_millis(60), &|| false);
+        assert_eq!(TICKS.load(Ordering::SeqCst), 1);
     }
 
     #[test]

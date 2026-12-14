@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use crate::usage::{codex_limits, raw_event_time, raw_time};
 use tabit_chat::translate::transcript_events;
 
 const MIRROR_EVERY: Duration = Duration::from_secs(2);
@@ -25,7 +26,16 @@ const MIRROR_TAIL: u64 = 262_144;
 const MIRROR_STEP: usize = 4 * 1024 * 1024;
 const MIRROR_FIRST: usize = 40;
 
-const ROSTER_TEMPLATE: &str = "You are @{me} in Tabit. Other active AI tabs you can message with `tabit-tabs send <tab> <msg>` or via @mentions in replies: {others}";
+// Python's ROSTER, word for word: it is what each Claude tab is told once
+const ROSTER_TEMPLATE: &str = "You are the AI tab @{me} in tabit, on this computer. Other AI tabs you can \
+talk to: {others}. To send one a message, start a line of your reply with \
+@name and a colon (\"@name: ...\"): tabit types your reply into that \
+tab, marked [from @{me}]. To only mention a tab, write its name without @. \
+A message that starts with [from @name] came from that tab (another AI, not \
+the user); answer it the same way, with a line that starts with @name and a \
+colon. Only do this when you need another tab to act; do not reply with \
+@name: just to acknowledge or say thanks. A reply with no such line stays \
+in this tab.";
 
 pub struct MirrorPoller {
     stop: Arc<AtomicBool>,
@@ -42,6 +52,7 @@ impl MirrorPoller {
         roster_dir: Option<PathBuf>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        chat.set_hook_dir(roster_dir.clone());
         let mut worker = Self {
             stop: Arc::clone(&stop),
             handle: None,
@@ -93,6 +104,7 @@ impl MirrorPoller {
         written_rosters: &mut HashMap<String, String>,
         initialized_chats: &mut HashSet<String>,
     ) {
+        chat.set_hook_dir(roster_dir.map(Path::to_path_buf));
         Self::sync_once(bridge, chat, roster_dir, missed, written_rosters);
         Self::poll_all_once(bridge, chat, initialized_chats);
     }
@@ -224,6 +236,11 @@ impl MirrorPoller {
             if !tx_path.is_empty() {
                 Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats);
             }
+            // after the transcript, as Python's mirror_poll: the question's
+            // card comes after the lines that ask it
+            chat.sync_question(&cid, &tid, &cli, status, tx_path);
+            chat.send_handoff_when_up(&cid, &tid, &cli, status);
+            chat.send_held(&cid, &tid, &cli, status);
         }
     }
 
@@ -247,6 +264,8 @@ impl MirrorPoller {
         let Some((prev_path, mut prev_off, mut seen)) = chat.mirror_cursor(cid) else {
             return;
         };
+        let read_from = (prev_path.clone(), prev_off);
+        let read_from = (read_from.0.as_str(), read_from.1);
         let prev_real = if prev_path.is_empty() {
             String::new()
         } else {
@@ -272,6 +291,7 @@ impl MirrorPoller {
 
         let is_first_attach = prev_real.is_empty() || !initialized_chats.contains(cid);
         let fresh = prev_real.is_empty() || (prev_real != real_path && switched_conv) || size < prev_off;
+        let switch_at = if fresh { chat.mirror_switch_at(cid) } else { None };
         let mut start = if fresh {
             size.saturating_sub(MIRROR_TAIL)
         } else {
@@ -309,7 +329,15 @@ impl MirrorPoller {
                     }
                     if let Some(nl) = scan[..m].iter().position(|&b| b == b'\n') {
                         let next = skip_off + (nl as u64) + 1;
-                        chat.commit_mirror_batch(cid, &real_path, next, seen, None, Vec::new());
+                        chat.commit_mirror_batch(
+                            cid,
+                            read_from,
+                            &real_path,
+                            next,
+                            seen,
+                            Some("A line of the transcript was too long to show (over 4 MB): skipped."),
+                            Vec::new(),
+                        );
                         break;
                     }
                     skip_off += m as u64;
@@ -327,6 +355,7 @@ impl MirrorPoller {
         start = new_offset;
 
         let mut events = Vec::new();
+        let mut limits = None;
         for line_bytes in chunk.split(|&b| b == b'\n') {
             if line_bytes.is_empty() {
                 continue;
@@ -334,10 +363,36 @@ impl MirrorPoller {
             let Ok(raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
                 continue;
             };
-            events.extend(transcript_events(&raw_val, cli));
+            let line_ts = raw_event_time(&raw_val, cli);
+            let mut line_evs = transcript_events(&raw_val, cli);
+            if let Some(ts) = line_ts {
+                for ev in &mut line_evs {
+                    if let Some(m) = ev.as_object_mut() {
+                        m.insert("ts".into(), json!(ts));
+                    }
+                }
+            }
+            events.extend(line_evs);
+            if cli == "codex" {
+                // Codex writes its usage after each turn (Python mirror_poll)
+                let got = codex_limits(&raw_val);
+                if !got.is_empty() {
+                    limits = Some((got, raw_time(&raw_val)));
+                }
+            }
+        }
+        if let Some((windows, ts)) = limits {
+            chat.note_tab_usage(cid, windows, ts);
         }
 
-        let notice = if fresh && !is_first_attach && switched_conv {
+        let switched = switch_at.is_some_and(|t| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            now - t < (crate::chat_service::WAKE_WAIT.as_secs_f64() * 2.0)
+        });
+        let notice = if fresh && !is_first_attach && switched_conv && !switched {
             Some("The tab started a new conversation.")
         } else {
             None
@@ -348,6 +403,10 @@ impl MirrorPoller {
         }
         if fresh {
             for ev in &mut events {
+                let ev_ts = ev.get("ts").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if switched && switch_at.is_some_and(|t| ev_ts >= t) {
+                    continue;
+                }
                 if let Some(m) = ev.as_object_mut() {
                     m.insert("replay".into(), json!(true));
                 }
@@ -356,10 +415,10 @@ impl MirrorPoller {
         initialized_chats.insert(cid.to_string());
         if events.is_empty() && notice.is_none() && prev_real == real_path {
             // Persist offset advance so partial/non-message lines are not re-scanned.
-            chat.commit_mirror_batch(cid, &real_path, start, seen, None, Vec::new());
+            chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, None, Vec::new());
             return;
         }
-        chat.commit_mirror_batch(cid, &real_path, start, seen, notice, events);
+        chat.commit_mirror_batch(cid, read_from, &real_path, start, seen, notice, events);
     }
 }
 

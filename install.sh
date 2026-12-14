@@ -23,16 +23,29 @@ fi
 # Non-interactive apt (no more config prompts during GUI update).
 export DEBIAN_FRONTEND=noninteractive
 
+is_elf() {
+    [ -x "$1" ] || return 1
+    if command -v file >/dev/null 2>&1; then
+        file "$1" 2>/dev/null | grep -q "ELF"
+    else
+        [ "$(dd if="$1" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
+    fi
+}
+
 HAS_NATIVE_GUI=0
-if [ -x "./tabit" ] && file "./tabit" 2>/dev/null | grep -q "ELF"; then
+if is_elf "./tabit"; then
     HAS_NATIVE_GUI=1
 elif [ -x "./rust/target/release/tabit" ]; then
     HAS_NATIVE_GUI=1
 fi
 
 if [ "$HAS_NATIVE_GUI" = "1" ]; then
-    if ! dpkg -s libgtk-3-0 libvte-2.91-0 picocom screen >/dev/null 2>&1; then
-        $SUDO apt-get install -y libgtk-3-0 libvte-2.91-0 picocom screen
+    GTK_PKG=libgtk-3-0
+    if ! dpkg -s libgtk-3-0 >/dev/null 2>&1 && dpkg -s libgtk-3-0t64 >/dev/null 2>&1; then
+        GTK_PKG=libgtk-3-0t64
+    fi
+    if ! dpkg -s "$GTK_PKG" libvte-2.91-0 picocom screen >/dev/null 2>&1; then
+        $SUDO apt-get install -y "$GTK_PKG" libvte-2.91-0 picocom screen
         $SUDO apt-get install -y libgtksourceview-4-0 libnotify4 >/dev/null 2>&1 || true
         $SUDO apt-get install -y libwebkit2gtk-4.1-0 \
             || $SUDO apt-get install -y libwebkit2gtk-4.0-37 \
@@ -54,7 +67,13 @@ fi
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
          "$HOME/.local/share/tabit"
-if [ -x "./tabit" ] && file "./tabit" 2>/dev/null | grep -q "ELF"; then
+# The native tabit replaces a Python one: keep that script for a rollback
+if [ "$HAS_NATIVE_GUI" = "1" ] && [ -f "$HOME/.local/bin/tabit" ] \
+    && head -n 1 "$HOME/.local/bin/tabit" 2>/dev/null | grep -q "^#!.*python"; then
+    cp -p "$HOME/.local/bin/tabit" "$HOME/.local/bin/tabit.python-bak"
+    echo "Old Python tabit kept. Roll back: quit tabit, then run: cp -p ~/.local/bin/tabit.python-bak ~/.local/bin/tabit"
+fi
+if is_elf "./tabit"; then
     install -m 755 "./tabit" "$HOME/.local/bin/tabit"
 elif [ -x "./rust/target/release/tabit" ]; then
     install -m 755 "./rust/target/release/tabit" "$HOME/.local/bin/tabit"
@@ -86,7 +105,7 @@ install -m 644 remote.html "$HOME/.local/share/tabit/remote.html"
 install -m 644 chat.html "$HOME/.local/share/tabit/chat.html"
 install -m 644 settings.js "$HOME/.local/share/tabit/settings.js"
 install -m 644 tabit_chat.py "$HOME/.local/share/tabit/tabit_chat.py"
-if [ -x "./tabit-tabs" ] && file "./tabit-tabs" 2>/dev/null | grep -q "ELF"; then
+if is_elf "./tabit-tabs"; then
     install -m 755 "./tabit-tabs" "$HOME/.local/bin/tabit-tabs"
 elif [ -x "./rust/target/release/tabit-tabs" ]; then
     install -m 755 "./rust/target/release/tabit-tabs" "$HOME/.local/bin/tabit-tabs"

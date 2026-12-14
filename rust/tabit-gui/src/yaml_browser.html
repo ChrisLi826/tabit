@@ -1,0 +1,266 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<style>
+  body {
+    background-color: #1a1b26;
+    color: #a9b1d6;
+    font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+    font-size: 13px;
+    margin: 0;
+    padding: 14px 16px;
+    line-height: 1.6;
+  }
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    display: flex;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 8px 12px;
+    background: rgba(26, 27, 38, 0.88);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(65, 72, 104, 0.5);
+    border-radius: 8px;
+    align-items: center;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  }
+  .search-input {
+    background: #24283b;
+    border: 1px solid #414868;
+    color: #c0caf5;
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    flex-grow: 1;
+    outline: none;
+    transition: all 0.2s;
+  }
+  .search-input:focus {
+    border-color: #7aa2f7;
+    box-shadow: 0 0 8px rgba(122, 162, 247, 0.3);
+  }
+  .btn {
+    background: #2ac3de;
+    color: #15161e;
+    border: none;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .btn:hover {
+    opacity: 0.9;
+    transform: translateY(-1px);
+    box-shadow: 0 2px 8px rgba(42, 195, 222, 0.3);
+  }
+  .tree-node {
+    margin-left: 18px;
+    padding-left: 10px;
+    border-left: 1px dashed rgba(65, 72, 104, 0.4);
+    transition: border-color 0.2s;
+  }
+  .tree-node:hover {
+    border-left-color: rgba(125, 207, 255, 0.6);
+  }
+  .tree-line {
+    margin: 2px 0;
+    line-height: 1.6;
+  }
+  .collapsible {
+    cursor: pointer;
+    user-select: none;
+    color: #7dcfff;
+    font-weight: bold;
+    padding: 0 4px;
+    border-radius: 4px;
+    transition: background 0.15s;
+  }
+  .collapsible:hover {
+    background: rgba(125, 207, 255, 0.15);
+  }
+  .collapsible::before {
+    content: "▼ ";
+    font-size: 10px;
+    display: inline-block;
+    color: #7dcfff;
+  }
+  .collapsed::before {
+    content: "▶ ";
+    color: #e0af68;
+  }
+  .collapsed ~ .content {
+    display: none !important;
+  }
+  .bracket {
+    color: #7dcfff;
+    font-weight: bold;
+  }
+  .key {
+    color: #7aa2f7;
+    font-weight: bold;
+    cursor: pointer;
+    padding: 1px 5px;
+    border-radius: 4px;
+    transition: all 0.15s;
+  }
+  .key:hover {
+    text-decoration: underline;
+    background: rgba(122, 162, 247, 0.18);
+    color: #89ddff;
+  }
+  .active-node {
+    background: rgba(122, 162, 247, 0.25) !important;
+    border-radius: 4px;
+    box-shadow: 0 0 8px rgba(122, 162, 247, 0.3);
+    transition: background 0.2s;
+  }
+  .str { color: #9ece6a; }
+  .num { color: #ff9e64; font-weight: 600; }
+  .bool {
+    color: #bb9af7;
+    font-weight: bold;
+    background: rgba(187, 154, 247, 0.12);
+    border: 1px solid rgba(187, 154, 247, 0.25);
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 11px;
+  }
+  .null-val {
+    color: #565f89;
+    font-style: italic;
+    background: rgba(86, 95, 137, 0.12);
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 11px;
+  }
+  .item-count {
+    background: rgba(125, 207, 255, 0.08);
+    color: #7dcfff;
+    border: 1px solid rgba(125, 207, 255, 0.2);
+    border-radius: 10px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: bold;
+    margin-left: 8px;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.2s;
+  }
+  .item-count:hover {
+    background: rgba(125, 207, 255, 0.25);
+    border-color: #7dcfff;
+    box-shadow: 0 0 6px rgba(125, 207, 255, 0.3);
+  }
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: #7aa2f7;
+    color: #15161e;
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-weight: 700;
+    display: none;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    z-index: 200;
+  }
+  .err-box { background: rgba(247, 118, 142, 0.15); border-left: 4px solid #f7768e; color: #f7768e; padding: 12px; border-radius: 4px; white-space: pre-wrap; }
+</style></head><body>
+<div class="toolbar">
+  <input type="text" id="search" class="search-input" placeholder="🔍 Filter key or value...">
+  <button class="btn" onclick="expandAll()">Expand All</button>
+  <button class="btn" onclick="collapseAll()">Collapse All</button>
+</div>
+<div id="tree"></div>
+<div id="toast" class="toast">Copied Path!</div>
+<script id="yaml-data" type="application/json">
+@@YAML_DATA@@
+</script>
+<script id="yaml-lines" type="application/json">
+@@YAML_LINES@@
+</script>
+<script>
+let data = null;
+let lineMap = {};
+try {
+  data = JSON.parse(document.getElementById("yaml-data").textContent);
+  lineMap = JSON.parse(document.getElementById("yaml-lines").textContent);
+} catch (err) {
+  document.getElementById("tree").innerHTML = '<div class="err-box">JSON Parse Error: ' + escapeHtml(err.message) + '</div>';
+}
+
+function renderTree(obj, path = "", keyName = "") {
+  if (obj === null || obj === undefined) return '<span class="null-val">null</span>';
+  const type = typeof obj;
+  if (type === "number") return `<span class="num">${obj}</span>`;
+  if (type === "boolean") return `<span class="bool">${obj}</span>`;
+  if (type === "string") return `<span class="str">"${escapeHtml(obj)}"</span>`;
+
+  if (Array.isArray(obj)) {
+    if (obj.length === 0) return '<span class="bracket">[]</span>';
+    let html = `<span class="collapsible" onclick="toggle(this)">[</span><span class="item-count" onclick="toggle(this)">${obj.length} items</span><div class="content tree-node">`;
+    obj.forEach((item, idx) => {
+      const currentPath = path ? `${path}[${idx}]` : `[${idx}]`;
+      html += `<div class="tree-line"><span class="key" title="Click to copy path: ${escapeHtml(currentPath)}" data-path="${escapeHtml(currentPath)}" onclick="copyPath(this.dataset.path)">[${idx}]</span><span style="margin: 0 4px; color: #565f89;">:</span> ${renderTree(item, currentPath, '')}</div>`;
+    });
+    html += `</div><span class="bracket">]</span>`;
+    return html;
+  }
+
+  if (type === "object") {
+    const keys = Object.keys(obj);
+    if (keys.length === 0) return '<span class="bracket">{}</span>';
+    let html = `<span class="collapsible" onclick="toggle(this)">{</span><span class="item-count" onclick="toggle(this)">${keys.length} keys</span><div class="content tree-node">`;
+    keys.forEach(k => {
+      const currentPath = path ? `${path}.${k}` : k;
+      const kLineAttr = (lineMap[k]) ? `data-line="${lineMap[k]}"` : '';
+      html += `<div class="tree-line" ${kLineAttr}><span class="key" title="Click to copy path: ${escapeHtml(currentPath)}" data-path="${escapeHtml(currentPath)}" onclick="copyPath(this.dataset.path)">${escapeHtml(k)}</span><span style="margin: 0 4px; color: #565f89;">:</span> ${renderTree(obj[k], currentPath, k)}</div>`;
+    });
+    html += `</div><span class="bracket">}</span>`;
+    return html;
+  }
+
+  return escapeHtml(String(obj));
+}
+
+function escapeHtml(str) {
+  if (typeof str !== "string") str = String(str);
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function toggle(el) {
+  if (!el) return;
+  if (!el.classList.contains("collapsible")) {
+    el = el.parentElement.querySelector(".collapsible");
+  }
+  if (el) {
+    el.classList.toggle("collapsed");
+  }
+}
+function expandAll() { document.querySelectorAll(".collapsible").forEach(el => el.classList.remove("collapsed")); }
+function collapseAll() { document.querySelectorAll(".collapsible").forEach(el => el.classList.add("collapsed")); }
+function copyPath(p) {
+  navigator.clipboard.writeText(p);
+  const t = document.getElementById("toast");
+  t.innerText = "Copied: " + p;
+  t.style.display = "block";
+  setTimeout(() => t.style.display = "none", 1500);
+}
+
+document.getElementById("search").addEventListener("input", function(e) {
+  const q = e.target.value.toLowerCase();
+  const nodes = document.querySelectorAll("#tree .tree-node > div");
+  if (!q) { nodes.forEach(n => n.style.display = ""); return; }
+  nodes.forEach(n => {
+    const text = n.innerText.toLowerCase();
+    n.style.display = text.includes(q) ? "" : "none";
+  });
+});
+
+if (data !== null) {
+  document.getElementById("tree").innerHTML = renderTree(data);
+}
+
+</script>
+</body></html>

@@ -153,8 +153,90 @@ pub struct GroupRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteOutcome {
-    Deliver { target_id: String, body: String },
+    /// Say "from -> to" in the group, then deliver `body` to the member.
+    Deliver { target_id: String, to: String, body: String },
     PausedNotice,
+}
+
+/// What a member that has not heard the group yet is told first (Python's
+/// BRIEF, word for word: `from_group` knows a group's line by its start).
+pub const BRIEF: &str = "You are in a group chat called \"{title}\" with these members: {names}. \
+You are \"{me}\". Messages arrive as \"[name]: text\"; \"user\" is the person. \
+Your replies to these messages show in the group. To talk to another \
+member, start a line of your reply with @name and a colon (\"@name: ...\"). \
+To only mention a member, write its name without @. Only talk to them \
+when you need them: do not answer just to say thanks.";
+
+/// The notice a group gives when its members passed MAX_HOPS messages.
+pub fn paused_notice() -> String {
+    format!("Paused: the chats passed {MAX_HOPS} messages among themselves. Say something to go on.")
+}
+
+/// BRIEF filled in.
+pub fn brief(title: &str, names: &[String], me: &str) -> String {
+    BRIEF.replace("{title}", title).replace("{names}", &names.join(", ")).replace("{me}", me)
+}
+
+/// A line a group typed into a tab (Python's `_from_group`): its briefing,
+/// or "[name]: text" with "user" or a member's name. "[WIP]: ..." typed at
+/// the desk is not one.
+pub fn from_group(text: &str, names: &HashSet<String>) -> bool {
+    let head = BRIEF.split('{').next().unwrap_or(BRIEF);
+    if text.starts_with(head) {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix('[') else {
+        return false;
+    };
+    let end = rest
+        .char_indices()
+        .find(|&(_, c)| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .map_or(rest.len(), |(i, _)| i);
+    end > 0 && rest[end..].starts_with("]: ") && names.contains(&rest[..end])
+}
+
+/// Whether what a mirrored tab says now answers a group (Python's
+/// Group._ours for a tab): the line that started its turn, or a group's
+/// line it read during the turn, came from a group. `events` is the chat's
+/// log, oldest first; `names` is "user" and the names of every group the
+/// tab is in. A line the chat sent on to tabs ("to") does not count, and a
+/// line typed at the desk mid-turn ("queued") leaves the turn as it was.
+pub fn answers_group(events: &[Value], names: &HashSet<String>) -> bool {
+    for e in events.iter().rev() {
+        if e.get("t").and_then(Value::as_str) != Some("user") || e.get("to").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let mine = from_group(e.get("text").and_then(Value::as_str).unwrap_or(""), names);
+        if e.get("queued").and_then(Value::as_bool) == Some(true) && !mine {
+            continue;
+        }
+        return mine;
+    }
+    false
+}
+
+/// One `@name` at the start of a user's group message (Python's
+/// `[\s,]*@([\w-]+)NAME_END[\s,:]*`): the name and the bytes it took, or
+/// None. `@tabit.py` or `@docs/x.md` is a file, not a name.
+pub fn leading_name(text: &str) -> Option<(String, usize)> {
+    let skip = text.len() - text.trim_start_matches(|c: char| c.is_whitespace() || c == ',').len();
+    let rest = text[skip..].strip_prefix('@')?;
+    let end = rest
+        .char_indices()
+        .find(|&(_, c)| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .map_or(rest.len(), |(i, _)| i);
+    if end == 0 {
+        return None;
+    }
+    let after = &rest[end..];
+    let mut it = after.chars();
+    if let (Some('.' | '/' | '\\'), Some(c)) = (it.next(), it.next()) {
+        if !c.is_whitespace() {
+            return None;
+        }
+    }
+    let tail = after.len() - after.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':').len();
+    Some((rest[..end].to_string(), skip + 1 + end + tail))
 }
 
 impl GroupRecord {
@@ -180,22 +262,28 @@ impl GroupRecord {
             .to_string()
     }
 
-    /// Route `@name:` mentions from `sender_id` to group members while enforcing `MAX_HOPS = 4`.
+    /// The members a member's reply calls with `@name:` lines, and what each
+    /// gets (Python's Group._pass_on): the whole reply when it calls one,
+    /// only the part for it when it calls several. After MAX_HOPS passes
+    /// the group pauses until the user says something.
     pub fn route_mentions(&mut self, sender_id: &str, text: &str) -> Vec<RouteOutcome> {
         let named: HashSet<String> = mentions(text).into_iter().collect();
         if named.is_empty() {
             return Vec::new();
         }
-        let sender_alias = self.alias_of(sender_id);
+        let targets: Vec<(String, String)> = self
+            .member_ids()
+            .into_iter()
+            .filter(|mid| mid != sender_id)
+            .map(|mid| {
+                let alias = self.alias_of(&mid);
+                (mid, alias)
+            })
+            .filter(|(_, alias)| named.contains(&alias.to_lowercase()))
+            .collect();
+        let several = targets.len() > 1;
         let mut outcomes = Vec::new();
-        for mid in self.member_ids() {
-            if mid == sender_id {
-                continue;
-            }
-            let alias = self.alias_of(&mid);
-            if !named.contains(&alias.to_ascii_lowercase()) {
-                continue;
-            }
+        for (mid, alias) in targets {
             self.hops += 1;
             if self.hops > MAX_HOPS {
                 if !self.paused {
@@ -204,12 +292,8 @@ impl GroupRecord {
                 }
                 break;
             }
-            let slice = mention_body(text, &alias);
-            let body = format!("[{}]: {}", sender_alias, slice.trim());
-            outcomes.push(RouteOutcome::Deliver {
-                target_id: mid,
-                body,
-            });
+            let body = if several { mention_body(text, &alias) } else { text.to_string() };
+            outcomes.push(RouteOutcome::Deliver { target_id: mid, to: alias, body });
         }
         outcomes
     }
@@ -513,5 +597,110 @@ mod tests {
             "2026-12-13 09:32",
         );
         assert!(matches!(conflict, Err(crate::planner::PlannerError::Conflict(_))));
+    }
+
+    // ---- groups: Python's Group traffic ----
+
+    fn group_of(names: &[&str]) -> GroupRecord {
+        let dir = temp_dir("group");
+        let mut meta = Map::new();
+        meta.insert("members".into(), json!(names.iter().map(|n| format!("c-{n}")).collect::<Vec<_>>()));
+        let alias: Map<String, Value> = names.iter().map(|n| (format!("c-{n}"), json!(n))).collect();
+        meta.insert("alias".into(), Value::Object(alias));
+        GroupRecord { id: "g1".into(), meta, log: EventLog::load_from_dir(&dir), hops: 0, paused: false }
+    }
+
+    #[test]
+    fn brief_is_pythons_word_for_word() {
+        let want = "You are in a group chat called \"Team\" with these members: alice, bob. You are \"bob\". \
+Messages arrive as \"[name]: text\"; \"user\" is the person. Your replies to these messages show in the group. \
+To talk to another member, start a line of your reply with @name and a colon (\"@name: ...\"). \
+To only mention a member, write its name without @. Only talk to them when you need them: do not answer just to say thanks.";
+        assert_eq!(brief("Team", &["alice".into(), "bob".into()], "bob"), want);
+    }
+
+    #[test]
+    fn a_reply_naming_one_member_passes_on_whole() {
+        let mut g = group_of(&["alice", "bob", "cy"]);
+        let text = "I looked.\n@bob: can you check it";
+        let out = g.route_mentions("c-alice", text);
+        assert_eq!(out, vec![RouteOutcome::Deliver { target_id: "c-bob".into(), to: "bob".into(), body: text.into() }]);
+    }
+
+    #[test]
+    fn a_reply_naming_several_gives_each_its_part() {
+        let mut g = group_of(&["alice", "bob", "cy"]);
+        let out = g.route_mentions("c-alice", "Plan:\n@bob: tests\n@cy: docs");
+        assert_eq!(
+            out,
+            vec![
+                RouteOutcome::Deliver { target_id: "c-bob".into(), to: "bob".into(), body: "Plan:\n@bob: tests".into() },
+                RouteOutcome::Deliver { target_id: "c-cy".into(), to: "cy".into(), body: "Plan:\n@cy: docs".into() },
+            ]
+        );
+        // the sender itself and an unknown name are not called
+        assert!(g.route_mentions("c-alice", "@alice: me\n@zed: who").is_empty());
+    }
+
+    #[test]
+    fn two_members_cannot_talk_forever() {
+        let mut g = group_of(&["alice", "bob"]);
+        let mut passes = 0;
+        let mut pauses = 0;
+        for i in 0..10 {
+            let (from, text) = if i % 2 == 0 { ("c-alice", "@bob: ping") } else { ("c-bob", "@alice: pong") };
+            for o in g.route_mentions(from, text) {
+                match o {
+                    RouteOutcome::Deliver { .. } => passes += 1,
+                    RouteOutcome::PausedNotice => pauses += 1,
+                }
+            }
+        }
+        assert_eq!((passes, pauses, g.paused), (MAX_HOPS, 1, true));
+        assert_eq!(paused_notice(), "Paused: the chats passed 4 messages among themselves. Say something to go on.");
+    }
+
+    #[test]
+    fn a_group_line_is_known_by_its_start() {
+        let names: HashSet<String> = ["user", "alice", "bob"].iter().map(|s| s.to_string()).collect();
+        assert!(from_group(&brief("T", &["a".into()], "a"), &names));
+        assert!(from_group("[user]: hello", &names));
+        assert!(from_group("[bob]: @alice: look", &names));
+        assert!(!from_group("[WIP]: typed at the desk", &names));
+        assert!(!from_group("just for you", &names));
+        assert!(!from_group("[user] no colon", &names));
+    }
+
+    #[test]
+    fn whose_answer_a_tab_gives_follows_its_last_line() {
+        let names: HashSet<String> = ["user", "bob"].iter().map(|s| s.to_string()).collect();
+        let user = |t: &str| json!({ "t": "user", "text": t });
+        let text = |t: &str| json!({ "t": "text", "text": t });
+        let mut queued = user("also tidy up");
+        queued["queued"] = json!(true);
+        assert!(answers_group(&[user("[user]: look"), text("seen")], &names));
+        assert!(!answers_group(&[user("just for you"), text("ok")], &names));
+        // an aside typed at the desk mid-turn leaves the group its answer
+        assert!(answers_group(&[user("[user]: look"), queued.clone()], &names));
+        // a group's line read mid-turn makes the rest the group's
+        let mut group_aside = user("[user]: and the group?");
+        group_aside["queued"] = json!(true);
+        assert!(answers_group(&[user("mine only"), text("private"), group_aside], &names));
+        // a line sent on to tabs does not count
+        let mut sent_on = user("@beta look");
+        sent_on["to"] = json!(["beta"]);
+        assert!(answers_group(&[user("[user]: look"), sent_on], &names));
+        assert!(!answers_group(&[], &names));
+    }
+
+    #[test]
+    fn leading_names_pick_the_members_a_user_talks_to() {
+        assert_eq!(leading_name("@bob say hi"), Some(("bob".into(), 5)));
+        assert_eq!(leading_name("@alice, @cy, say"), Some(("alice".into(), 8)));
+        assert_eq!(leading_name(&"@alice, @cy, say"[8..]), Some(("cy".into(), 5)));
+        assert_eq!(leading_name("@bob: hi"), Some(("bob".into(), 6)));
+        assert_eq!(leading_name("@tabit.py is broken"), None);
+        assert_eq!(leading_name("hi @bob"), None);
+        assert_eq!(leading_name("@"), None);
     }
 }
