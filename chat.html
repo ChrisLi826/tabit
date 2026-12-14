@@ -1642,9 +1642,10 @@ function drawOne(me, ev) {
       return div("tool", `<details><summary>result</summary>${pre}</details>`);
     }
     case "ask": {
+      me.asks.set(ev.rid, Object.assign(me.asks.get(ev.rid) || {}, ev));
+      if (document.querySelector(`#msgs .ask[data-rid="${CSS.escape(ev.rid)}"]`)) return null;
       const d = document.createElement("div");
       d.className = "ask closed"; d.dataset.rid = ev.rid; d.dataset.chat = ev.chat || me.id;
-      me.asks.set(ev.rid, Object.assign(me.asks.get(ev.rid) || {}, ev));
       return d;
     }
     case "answered": {
@@ -1689,8 +1690,30 @@ function pvOf(q, open, answers) {
   return os.some((x) => x.preview) && o ? pvBox(o) : "";
 }
 
-// permission cards: buttons only while the question is open on the server
+// permission cards: keep open questions visible at the bottom above live items; buttons only while open
 function paintAsks(me) {
+  const spot = liveSpot();
+  const openCards = [];
+  for (const rid of me.pending) {
+    const ev = me.asks.get(rid);
+    if (!ev) continue;
+    let card = document.querySelector(`#msgs .ask[data-rid="${CSS.escape(rid)}"]`);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "ask closed";
+      card.dataset.rid = rid;
+      card.dataset.chat = ev.chat || me.id;
+    }
+    openCards.push(card);
+  }
+  if (openCards.length) {
+    let cur = spot.previousElementSibling, ok = true;
+    for (let i = openCards.length - 1; i >= 0; i--) {
+      if (cur !== openCards[i]) { ok = false; break; }
+      cur = cur.previousElementSibling;
+    }
+    if (!ok) openCards.forEach((c) => spot.before(c));
+  }
   document.querySelectorAll("#msgs .ask").forEach((card) => {
     const rid = card.dataset.rid, ev = me.asks.get(rid);
     if (!ev) return;
