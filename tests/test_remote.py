@@ -792,6 +792,7 @@ class TestInjectEnter(unittest.TestCase):
         # Grok opens its file picker on "@." and the Enter would pick a file
         for cli, text, typed in (("grok", "do not start a line with @.", "do not start a line with @. "),
                                  ("grok", "ask @beta", "ask @beta "),
+                                 ("codex", "ask @beta", "ask @beta "),
                                  ("grok", "ask @beta\n", "ask @beta "),
                                  ("grok", "mail me@x.com", "mail me@x.com"),
                                  ("grok", "P@ssw0rd", "P@ssw0rd"),

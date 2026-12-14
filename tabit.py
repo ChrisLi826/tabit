@@ -442,7 +442,7 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.5.0.1"
+APP_VERSION = "v2.5.0.2"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
 APP_CODENAME = "Stinky Tofu + Pig's Blood Cake"
@@ -9040,8 +9040,8 @@ if (data !== null) {{
         text = self._tg_safe_text(text)
         cli = self._chat_cli_of(row)
         stripped = text.rstrip("\n")
-        if re.search(r"(?:^|\s)@\S*\Z", stripped) and cli in ("grok", "agy"):
-            # an @word last opens Grok's (or agy's) file picker, and the Enter then
+        if re.search(r"(?:^|\s)@\S*\Z", stripped) and cli in ("grok", "agy", "codex"):
+            # an @word last opens Grok's (or agy/codex's) file picker, and the Enter then
             # picks a file instead of sending: a space closes it
             text = stripped + " "
         elif cli == "agy" and re.match(r"^/\S+/\S+\Z", stripped):
