@@ -3895,6 +3895,19 @@ pub fn restart_self() {
     eprintln!("[tabit] restart failed: {err}");
 }
 
+/// Prompt for unsaved notes, flush state, and re-exec the updated binary.
+pub(crate) fn confirm_and_restart() {
+    if let Some(rc) = crate::chrome::app_rc() {
+        if !TabitApp::confirm_all_notes(&rc) {
+            return;
+        }
+        if let Ok(mut app) = rc.try_borrow_mut() {
+            app.on_quit();
+        }
+    }
+    restart_self();
+}
+
 
 /// Enter in any of these boxes presses the dialog's OK, as in Python's dialogs.
 /// After an update: save the tabs and start again, unless a note was

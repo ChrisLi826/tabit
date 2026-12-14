@@ -17,9 +17,9 @@ use tabit_core::version::{
 };
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
-    cstr, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_label, gtk_combo_box_get_active_id,
+    add_class, cstr, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_label, gtk_combo_box_get_active_id,
     gtk_combo_box_set_active_id, gtk_combo_box_text_append, gtk_combo_box_text_new, gtk_dialog_add_button,
-    gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run, gtk_entry_get_text, gtk_entry_new,
+    gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_response, gtk_dialog_run, gtk_entry_get_text, gtk_entry_new,
     gtk_entry_set_text, gtk_label_new, gtk_label_set_text, gtk_notebook_append_page, gtk_notebook_new,
     gtk_toggle_button_get_active, gtk_widget_destroy, gtk_widget_set_sensitive, gtk_widget_set_tooltip_text,
     gtk_widget_show_all, gtk_window_set_modal, gtk_window_set_position, gtk_window_set_title,
@@ -274,12 +274,22 @@ pub fn plan_release_upgrade(
 
 /// Set while an update installs, in the dialog or from the remote page.
 static INSTALL_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Set when an update finishes installing so About shows Restart tabit Now.
+static INSTALL_DONE: AtomicBool = AtomicBool::new(false);
 /// The dialog install's latest progress or result line, so a Settings
 /// dialog opened again during the install can show it.
 static INSTALL_STATUS: Mutex<String> = Mutex::new(String::new());
 
 fn set_install_status(msg: &str) {
     *INSTALL_STATUS.lock().unwrap_or_else(PoisonError::into_inner) = msg.to_string();
+}
+
+pub fn install_done() -> bool {
+    INSTALL_DONE.load(Ordering::Acquire)
+}
+
+fn mark_install_done(done: bool) {
+    INSTALL_DONE.store(done, Ordering::Release);
 }
 
 /// Held while an update installs. Only one can exist in the process, so a
@@ -293,6 +303,7 @@ impl InstallGuard {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
             .map(|_| {
+                mark_install_done(false);
                 set_install_status("");
                 InstallGuard(())
             })
@@ -402,6 +413,7 @@ struct UpdateUi {
     check_btn: usize,
     install_btn: usize,
     notes_btn: usize,
+    restart_btn: usize,
     /// a check found a release: Python shows Release Notes (and its
     /// update dialog) only then
     found: Arc<AtomicBool>,
@@ -423,12 +435,15 @@ impl UpdateUi {
         }
         let installing = install_running();
         let checking = self.checking.load(Ordering::Acquire);
+        let done = install_done();
         unsafe {
             gtk_widget_set_sensitive(self.check_btn as *mut c_void, i32::from(!installing && !checking));
             gtk_widget_set_sensitive(self.install_btn as *mut c_void, i32::from(!installing));
             let found = self.found.load(Ordering::Acquire);
             tabit_vte::gtk::gtk_widget_set_visible(self.install_btn as *mut c_void, i32::from(found || installing));
             tabit_vte::gtk::gtk_widget_set_visible(self.notes_btn as *mut c_void, i32::from(found));
+            gtk_widget_set_sensitive(self.restart_btn as *mut c_void, i32::from(done && !installing));
+            tabit_vte::gtk::gtk_widget_set_visible(self.restart_btn as *mut c_void, i32::from(done && !installing));
         }
     }
 
@@ -679,11 +694,17 @@ where
         uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>v{}</b>", env!("CARGO_PKG_VERSION"))).as_ptr());
     }
     let status_lbl = crate::ui_util::label_left("");
+    const RESP_RESTART: libc::c_int = 100;
     let check_btn = unsafe { gtk_button_new_with_label(cstr("Check for Updates").as_ptr()) };
     unsafe { gtk_widget_set_tooltip_text(check_btn, cstr("Check GitHub releases for the latest version").as_ptr()) };
     let upgrade_btn = unsafe { gtk_button_new_with_label(cstr("Install Selected Channel Release").as_ptr()) };
     let notes_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f4dc} Release Notes").as_ptr()) };
-    for b in [upgrade_btn, notes_btn] {
+    let restart_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f680} Restart tabit Now").as_ptr()) };
+    unsafe {
+        add_class(restart_btn, "suggested-action");
+        gtk_widget_set_tooltip_text(restart_btn, cstr("Restart tabit to switch to the installed release").as_ptr());
+    }
+    for b in [upgrade_btn, notes_btn, restart_btn] {
         unsafe { tabit_vte::gtk::gtk_widget_set_no_show_all(b, 1) };
     }
 
@@ -696,8 +717,13 @@ where
         check_btn: check_btn as usize,
         install_btn: upgrade_btn as usize,
         notes_btn: notes_btn as usize,
+        restart_btn: restart_btn as usize,
         found: Arc::new(AtomicBool::new(false)),
     };
+    let dlg_restart = dlg as usize;
+    connect_void(restart_btn, "clicked", move || {
+        unsafe { gtk_dialog_response(dlg_restart as *mut c_void, RESP_RESTART) };
+    });
     // (channel, release, asset): a check made on one channel never installs on another
     type Found = Option<(String, ReleaseInfo, Option<String>)>;
     let found_rel: Arc<Mutex<Found>> = Arc::new(Mutex::new(None));
@@ -761,7 +787,10 @@ where
                     None => "Could not resolve release".to_string(),
                     Some((rel, asset)) => {
                         match run_release_upgrade(&rel, asset.as_deref(), normalize_update_channel(&sel), &progress) {
-                            Ok(msg) => format!("{msg}. Restart tabit to switch."),
+                            Ok(msg) => {
+                                mark_install_done(true);
+                                format!("{msg}. Restart tabit to switch.")
+                            }
                             Err(e) => format!("Install failed: {e}"),
                         }
                     }
@@ -822,6 +851,7 @@ where
         // the Rust build installs a release itself (Python does it from
         // its update dialog)
         gtk_box_pack_start(ch_box, upgrade_btn, 0, 0, 0);
+        gtk_box_pack_start(ch_box, restart_btn, 0, 0, 0);
     }
 
     // Python's pages, each a box with spacing 8 and margin 10 (its
@@ -889,6 +919,13 @@ where
             }
             running
         });
+    } else if install_done() {
+        let line = INSTALL_STATUS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if !line.is_empty() {
+            ui.set_status(&line);
+        } else {
+            ui.set_status("The update has finished. Restart tabit to switch.");
+        }
     }
     ui.refresh_buttons();
     let resp = unsafe { gtk_dialog_run(dlg) };
@@ -933,7 +970,17 @@ where
         on_save(&merged);
         crate::settings_extra::after_save();
     } else {
-        // Cancel: the previewed theme goes back
+        if resp == RESP_RESTART {
+            let ch = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
+            if !ch.is_empty() {
+                let mut patch = Map::new();
+                patch.insert("update_channel".into(), json!(ch));
+                let _ = save_settings(&cfg_path, &patch);
+                let merged = load_settings(&cfg_path);
+                on_save(&merged);
+            }
+        }
+        // Cancel / Restart: the previewed theme goes back
         crate::settings_extra::preview_theme(&orig_theme, orig_ui as i32);
     }
     uploads.close();
@@ -941,6 +988,9 @@ where
     // late worker results must not draw on destroyed widgets
     ui.alive.store(false, Ordering::Release);
     unsafe { gtk_widget_destroy(dlg) };
+    if resp == RESP_RESTART {
+        crate::app::confirm_and_restart();
+    }
 }
 
 /// The key of the local (127.0.0.1) door, made once and kept 0600.
@@ -1241,7 +1291,10 @@ mod tests {
 
     #[test]
     fn install_guard_allows_one_install_at_a_time() {
+        mark_install_done(true);
+        assert!(install_done());
         let first = InstallGuard::try_start().expect("free at start");
+        assert!(!install_done());
         assert!(install_running());
         assert!(InstallGuard::try_start().is_none());
         drop(first);
@@ -1254,6 +1307,9 @@ mod tests {
         .join();
         assert!(r.is_err());
         assert!(InstallGuard::try_start().is_some());
+        mark_install_done(true);
+        assert!(install_done());
+        mark_install_done(false);
     }
 
     #[test]

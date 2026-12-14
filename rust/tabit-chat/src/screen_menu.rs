@@ -120,7 +120,7 @@ fn stable_hash(s: &str) -> String {
 /// Seconds left on Claude Code's countdown under a question ("will
 /// automatically block this request in 0:07"), or None when it has none.
 pub fn block_left(detail: &str) -> Option<u32> {
-    let c = re!(r"block\s+this\s+request\s+in\s+(\d+):(\d\d)").captures(detail)?;
+    let c = re!(r"(?i)block\s+this\s+request\s+in\s+(\d+):(\d\d)").captures(detail)?;
     // checked: the detail is the tab's text, and a huge number must not panic
     c[1].parse::<u32>()
         .ok()?
@@ -222,7 +222,11 @@ pub fn screen_prompt(lines: &[String], cli: &str) -> Option<Menu> {
             .into_iter()
             .any(|i| !rows[i].contains('─') && strip(&rows[i]).ends_with('?'));
     let numbered = numbers.iter().all(Option::is_some);
-    if picks.len() < 2 || !(numbered || tail.contains("Enter to confirm") || footerless_modal) {
+    if picks.len() < 2
+        || !(numbered
+            || tail.to_ascii_lowercase().contains("enter to confirm")
+            || footerless_modal)
+    {
         return None;
     }
     if picks
@@ -261,7 +265,7 @@ fn menu_card(
         detail = format!("… (the top is cut: open the tab to see all of it)\n{detail}");
     }
     let ask = re!(
-        r"^\s*(Do you want|Would you like|Do you trust|Quick safety check:|\W*Update available)"
+        r"(?i)^\s*(Do you want|Would you like|Do you trust|Quick safety check:|\W*Update available)"
     );
     let mut asks: Vec<&str> = above
         .iter()
@@ -351,11 +355,14 @@ fn agy_menu(rows: &[String]) -> Option<Menu> {
         }
     }
     let at = hint?; // no hint line under it: not a menu
-    let form = rows[at].contains("enter Select");
+    let form = rows[at].to_ascii_lowercase().contains("enter select");
     if form {
         // the ask_question form (agy 1.5): "Question 1/2: ..." above it, picked
         // with the arrows and Enter; Write-in needs typing, so it stays in the tab
-        if picks.last().is_some_and(|p| p == "Write-in...") {
+        if picks
+            .last()
+            .is_some_and(|p| p.eq_ignore_ascii_case("Write-in..."))
+        {
             picks.pop();
             numbers.pop();
         }
@@ -373,7 +380,7 @@ fn agy_menu(rows: &[String]) -> Option<Menu> {
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let asked = cut(&re!(r"^Question \d+/\d+:\s*").replace(&words, ""), 200);
+        let asked = cut(&re!(r"(?i)^Question \d+/\d+:\s*").replace(&words, ""), 200);
         if !asked.is_empty() {
             card.question = asked;
         }
@@ -463,7 +470,10 @@ pub fn screen_keys(
     answers: Option<&Map<String, Value>>,
 ) -> Result<Vec<String>, String> {
     if !allow {
-        let no = menu.options.iter().position(|o| re!(r"^No\b").is_match(o));
+        let no = menu
+            .options
+            .iter()
+            .position(|o| re!(r"(?i)^No\b").is_match(o));
         if let Some(num) = no.and_then(|i| menu.numbers.get(i).copied().flatten()) {
             if num < 10 {
                 return Ok(vec![num.to_string()]);
@@ -1235,6 +1245,73 @@ mod tests {
         assert_eq!(menu2.selected, 1);
 
         assert_eq!(answer(&menu, "Yes, I trust this folder"), ["down", "enter"]);
+    }
+
+    #[test]
+    fn test_claude_lowercase_enter_to_confirm_home_trust_menu() {
+        let rule = "─".repeat(80);
+        let screen = s(&[
+            rule.as_str(),
+            " Accessing workspace:",
+            "",
+            " /home/eason",
+            "",
+            " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not,",
+            " take a moment to review what's in this folder first.",
+            "",
+            " Claude Code'll be able to read, edit, and execute files here. This is your home folder, so Yes lasts for this session only.",
+            "",
+            " Security guide",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " enter to confirm · esc to cancel",
+        ]);
+        let menu = screen_prompt(&screen, "claude").unwrap();
+        assert_eq!(menu.options, vec!["No, exit", "Yes, I trust this folder"]);
+        assert_eq!(menu.numbers, vec![None, None]);
+        assert_eq!(menu.selected, 0);
+        assert!(
+            menu.question.starts_with("Quick safety check:"),
+            "{}",
+            menu.question
+        );
+        assert_eq!(answer(&menu, "Yes, I trust this folder"), ["down", "enter"]);
+    }
+
+    #[test]
+    fn test_screen_menu_matches_are_case_insensitive() {
+        assert_eq!(
+            block_left("Will automatically BLOCK THIS REQUEST IN 0:12"),
+            Some(12)
+        );
+        let lower_ask = s(&[
+            "────────",
+            " quick safety check: trust?",
+            " Detail line",
+            " ❯ 1. Yes",
+            "   2. no, cancel",
+            " enter to confirm · esc to cancel",
+        ]);
+        let menu = screen_prompt(&lower_ask, "claude").unwrap();
+        assert_eq!(menu.question, "quick safety check: trust?");
+        assert_eq!(
+            screen_keys(&menu, &menu.question, false, None).unwrap(),
+            ["2"]
+        );
+
+        let agy_rows = s(&[
+            " question 1/2: Pick one",
+            " > 1. Alpha",
+            "   2. Beta",
+            "   3. write-in...",
+            " ↑/↓ Navigate · ENTER SELECT · esc Skip",
+        ]);
+        let agy = screen_prompt(&agy_rows, "agy").unwrap();
+        assert_eq!(agy.question, "Pick one");
+        assert_eq!(agy.options, vec!["Alpha", "Beta"]);
+        assert!(agy.esc_skips);
     }
 
     #[test]
