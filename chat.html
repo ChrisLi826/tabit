@@ -366,11 +366,12 @@
          box-shadow: 0 4px 14px #0008; cursor: pointer; opacity: .96; }
   #pin .pw { display: block; font-size: calc(11px * var(--fs, 1)); font-weight: 600; opacity: .8; }
   #pin .pt { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-  #jump { position: absolute; right: 18px; bottom: 90px; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: none; box-shadow: 0 4px 14px #0008; }
+  /* in the composer: just above it, its right edge on the send button's */
+  #jump { position: absolute; right: 10px; bottom: calc(100% + 10px); width: 40px; height: 40px; padding: 0; border-radius: 50%; display: none; box-shadow: 0 4px 14px #0008; }
   #conn { font-size: calc(12px * var(--fs, 1)); text-align: center; color: var(--yellow); padding: 2px; display: none; flex: none; }
 
   /* typing */
-  #composer { flex: none; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(to top, var(--bg) 70%, #0f111a00); }
+  #composer { position: relative; flex: none; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(to top, var(--bg) 70%, #0f111a00); }
   /* the keyboard covers the home bar: no room for it. On a phone a focused
      box means the keyboard is up, also where iOS shrinks the page for it */
   body.kbup #composer, body.kbup #searchbar { padding-bottom: 6px; }
@@ -612,9 +613,9 @@
     #composer { padding: 6px max(28px, calc((100% - 1200px) / 2)) 18px; }
     .b { font-size: calc(16px * var(--fs, 1)); } .b.ai { max-width: 100%; padding: 14px 18px; } .b.me { max-width: 75%; }
     .tool { max-width: 100%; }
-    #jump { right: 40px; }
+    #jump { right: max(28px, calc((100% - 1200px) / 2)); }
     body.planchat #msgs { padding: 14px 14px 8px; } body.planchat #composer { padding: 6px 10px 12px; }
-    body.planchat #jump { right: 18px; }
+    body.planchat #jump { right: 10px; }
   }
 
   /* =========================================================
@@ -1133,10 +1134,11 @@
   body.metro #msgs,
   body.metro #composer { background: #000000; }
   body.metro .b { border-radius: 0; }
-  body.metro .b.me { background: #0078d7; }
-  body.metro .b.ai { background: #1b1b1b; border-left: 3px solid #0078d7; }
+  body.metro .b.me { background: var(--tc, #0078d7); }
+  body.metro .b.ai { background: #1b1b1b; border-left: 3px solid var(--tc, #0078d7); }
   body.metro .b.me.queued {
     background: rgba(0, 120, 215, 0.16);
+    background: color-mix(in srgb, var(--tc, #0078d7) 16%, transparent);
     border: 1.5px dashed rgba(255, 255, 255, 0.72);
     opacity: .88;
   }
@@ -1150,11 +1152,12 @@
   body.metro .ask button { border-radius: 0; }
   body.metro #pin {
     border-radius: 0;
-    background: #0078d7;
+    background: var(--tc, #0078d7);
     border-left: 4px solid #ffffff;
     box-shadow: 0 4px 16px #000c;
   }
-  body.metro #jump { border-radius: 0; background: #141414; border: 1px solid #333333; color: #ffffff; }
+  body.metro #jump { border-radius: 0; background: #141414; border: 1px solid #333333; color: #ffffff;
+                     width: calc(22px * var(--fs, 1) + 22px); height: calc(22px * var(--fs, 1) + 22px); box-shadow: none; }
   body.metro #chips button { border-radius: 0; }
   body.metro #replybar,
   body.metro #exitedbar button { border-radius: 0; }
@@ -1193,7 +1196,7 @@
     width: var(--rowh);
     border-radius: 0;
     border: 0;
-    background: #0078d7;
+    background: var(--tc, #0078d7);
     color: #ffffff;
     display: inline-flex;
     align-items: center;
@@ -2110,9 +2113,9 @@
     <div class="plrs" data-d="x" title="drag to resize, double-click to reset"></div><div class="plrs" data-d="y" title="drag to resize, double-click to reset"></div><div class="plrs" data-d="xy" title="drag to resize, double-click to reset"></div>
     <div id="dlgbar"><span id="dlg-av" class="av sm"></span><b id="dlg-t"></b><span id="dlg-st" class="pill"></span><button id="dlg-x" type="button" title="close (back to the Planner)">✕</button></div>
     <div id="msgs"></div>
-    <button id="jump" type="button">↓</button>
     <button id="pin" type="button" title="your message these replies answer: tap to go to it"></button>
     <div id="composer">
+      <button id="jump" type="button">↓</button>
       <div id="scr" hidden><div id="scr-grip" title="drag up or down to resize"></div><div class="sh"><b id="scr-t"></b><span class="hint">the tab's screen</span>
         <span class="keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="left">←</button><button type="button" data-k="right">→</button><button type="button" data-k="tab">Tab</button><button type="button" data-k="enter">Enter</button><button type="button" data-k="esc">Esc</button></span>
         <span class="sz"><button type="button" id="scr-less" title="smaller">−</button><button type="button" id="scr-more" title="bigger">＋</button></span>
@@ -3034,6 +3037,10 @@ function fitKbd() {
   document.body.classList.toggle("kbup", up);
 }
 if (vv) { vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd); }
+// iOS can send its last resize while the keyboard is still sliding up, so the
+// page measured a half-open keyboard and stayed under it: measure again once it settles
+document.addEventListener("focusin", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
+document.addEventListener("focusout", () => setTimeout(fitKbd, 400));
 $("back").onclick = () => { location.hash = ""; };
 $("q").addEventListener("input", loadList);
 $("sb-add").onclick = () => $("add").click();
@@ -3619,6 +3626,7 @@ function header(me) {
   $("exitedbar").hidden = !exited;
   if (!exited) { clearWakeTimer(); $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab"; }
   const metro = document.body.classList.contains("metro");
+  $("talk").style.setProperty("--tc", wp8TileColor(m || {}));     // metro: the chat's bubbles and send button take its tile's colour
   if (document.body.classList.contains("planchat")) {
     const asks = me.state === "waiting" || (me.pending && me.pending.size);
     const stName = asks ? "waiting" : (m.asleep ? "asleep" : (me.state || "idle"));
@@ -4156,6 +4164,7 @@ $("text").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !ime(e) && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); send(); }
 });
 $("send").onclick = send;
+$("send").addEventListener("mousedown", (e) => e.preventDefault());       // one tap sends (the box keeps focus until send() lets it go)
 
 // --- @name: typing @ lists whom you can call; a tap, Enter or Tab puts the name in
 const AT_MAX = 8;
@@ -4326,6 +4335,8 @@ async function send() {
   const t = $("text"), text = t.value.trim();
   if (!text) return;
   sending = true; $("send").disabled = true; status("");
+  const phone = matchMedia("(pointer: coarse)").matches;
+  if (phone) t.blur();                       // on a phone the keyboard goes down as it sends
   const word = text.match(/^\/([\w:-]+)/), opens = word && cur.kind === "chats" && cmdsFor === cur.id && cmds &&
     cmds.builtins.some((c) => c.name === word[1] && c.shows === "tab");
   try {
@@ -4336,7 +4347,7 @@ async function send() {
     t.value = ""; localStorage.removeItem("draft:" + cur.id); grow(); markChips();
     const b = $("msgs"); b.scrollTop = b.scrollHeight;
   } catch (e) { status(e.message, true); }
-  sending = false; $("send").disabled = false; t.focus();
+  sending = false; $("send").disabled = false; if (!phone) t.focus();
 }
 $("stop").onclick = async () => { try { await api(`${base(cur.kind)}/${cur.id}/stop`, {}); } catch (e) { status(e.message, true); } };
 $("wakebtn").onclick = async () => {
