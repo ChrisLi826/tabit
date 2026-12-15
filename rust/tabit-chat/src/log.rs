@@ -78,6 +78,24 @@ pub fn parse_event_line(line: &str) -> Option<Value> {
     Some(val)
 }
 
+fn is_user_question(ev: &Value) -> bool {
+    ev.get("t").and_then(|v| v.as_str()) == Some("user")
+        && ev
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.starts_with("[from @"))
+}
+
+fn is_non_empty_user(ev: &Value) -> bool {
+    ev.get("t").and_then(|v| v.as_str()) == Some("user")
+        && ev
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct EventLog {
     pub dir: PathBuf,
@@ -85,6 +103,7 @@ pub struct EventLog {
     pub seq: u64,
     pub has_older: bool,
     pub last_msg: Option<Value>,
+    pub last_user: Option<Value>,
 }
 
 impl EventLog {
@@ -99,6 +118,7 @@ impl EventLog {
             seq: 0,
             has_older: false,
             last_msg: None,
+            last_user: None,
         };
         let path = log.events_path();
         let (lines, has_more) = read_jsonl_tail(&path, MEM_EVENTS);
@@ -117,18 +137,35 @@ impl EventLog {
                 ) {
                     log.last_msg = Some(ev.clone());
                 }
+                if is_user_question(&ev) || (log.last_user.is_none() && is_non_empty_user(&ev)) {
+                    log.last_user = Some(ev.clone());
+                }
                 log.events.push(ev);
             }
         }
-        if log.last_msg.is_none() && log.has_older {
+        let need_msg = log.last_msg.is_none();
+        let need_user = !log.last_user.as_ref().is_some_and(is_user_question);
+        if log.has_older && (need_msg || need_user) {
             let (wider, _) = read_jsonl_tail(&path, LOAD_EVENTS);
             for ln in wider.iter().rev() {
                 if let Some(ev) = parse_event_line(ln) {
-                    if matches!(
-                        ev.get("t").and_then(|v| v.as_str()),
-                        Some("user" | "text" | "say")
-                    ) {
-                        log.last_msg = Some(ev);
+                    if log.last_msg.is_none()
+                        && matches!(
+                            ev.get("t").and_then(|v| v.as_str()),
+                            Some("user" | "text" | "say")
+                        )
+                    {
+                        log.last_msg = Some(ev.clone());
+                    }
+                    if !log.last_user.as_ref().is_some_and(is_user_question)
+                        && (is_user_question(&ev)
+                            || (log.last_user.is_none() && is_non_empty_user(&ev)))
+                    {
+                        log.last_user = Some(ev);
+                    }
+                    if log.last_msg.is_some()
+                        && log.last_user.as_ref().is_some_and(is_user_question)
+                    {
                         break;
                     }
                 }
@@ -153,6 +190,9 @@ impl EventLog {
             Some("user" | "text" | "say")
         ) {
             self.last_msg = Some(val.clone());
+        }
+        if is_user_question(&val) || (self.last_user.is_none() && is_non_empty_user(&val)) {
+            self.last_user = Some(val.clone());
         }
         self.events.push(val.clone());
         if self.events.len() > MEM_EVENTS {
@@ -356,6 +396,19 @@ impl EventLog {
             let t = ev.get("t").and_then(|v| v.as_str())?;
             allowed.contains(&t).then(|| ev.clone())
         })
+    }
+
+    pub fn summary_last_user(&self) -> Option<Value> {
+        if let Some(ev) = self.events.iter().rev().find(|e| is_user_question(e)) {
+            return Some(ev.clone());
+        }
+        if self.last_user.as_ref().is_some_and(is_user_question) {
+            return self.last_user.clone();
+        }
+        if let Some(ev) = self.events.iter().rev().find(|e| is_non_empty_user(e)) {
+            return Some(ev.clone());
+        }
+        self.last_user.clone()
     }
 
     pub fn all_disk_or_mem_events(&self) -> Vec<Value> {

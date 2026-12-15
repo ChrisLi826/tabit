@@ -826,9 +826,7 @@ impl TabitApp {
         } else {
             expand_tilde("~")
         };
-        let mut envv = std::env::vars()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<String>>();
+        let mut envv = sanitize_child_env(std::env::vars());
         if let Some(ref srv) = self.server {
             if let Some(ref sock) = srv.unix_sock {
                 envv.push(format!("TABIT_SOCK={}", sock.display()));
@@ -841,13 +839,8 @@ impl TabitApp {
             // Python writes the hook files before each new AI tab
             crate::hooks::ensure_all();
             if saved.tmux_session().is_none() {
-                // a plain AI tab: its hooks name their status file after this;
-                // never inherit parent TMUX/TMUX_PANE which hooks prefer over TABIT_AGENT
-                envv.retain(|e| {
-                    !e.starts_with("TABIT_AGENT=")
-                        && !e.starts_with("TMUX=")
-                        && !e.starts_with("TMUX_PANE=")
-                });
+                // a plain AI tab: its hooks name their status file after this
+                envv.retain(|e| !e.starts_with("TABIT_AGENT="));
                 envv.push(format!("TABIT_AGENT={id}"));
             }
         }
@@ -4005,6 +3998,15 @@ pub fn touch_hooks_dir() {
     }
 }
 
+/// Strip parent tmux socket vars from child tabs so launching Tabit from
+/// inside tmux never causes nested-tmux refusal on attach or hook lookups.
+fn sanitize_child_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    vars.into_iter()
+        .filter(|(k, _)| k != "TMUX" && k != "TMUX_PANE")
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
+}
+
 /// Start tabit again in place. After an update the running file is gone
 /// ("/proc/self/exe" ends in " (deleted)"), so the installed
 /// ~/.local/bin/tabit comes first. The instance lock is closed on exec.
@@ -4019,7 +4021,10 @@ pub fn restart_self() {
             Err(_) => return,
         }
     };
-    let err = std::process::Command::new(&exe).exec();
+    let err = std::process::Command::new(&exe)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .exec();
     eprintln!("[tabit] restart failed: {err}");
 }
 
@@ -4351,5 +4356,18 @@ mod tests {
         assert_eq!(prepare_paste_text("codex", "/home/u/a.jpg"), ("/home/u/a.jpg".into(), false));
         assert!(!agy_media_paths_only("/home/u/a.jpg check this"));
         assert!(!agy_media_paths_only("   "));
+    }
+
+    #[test]
+    fn sanitize_child_env_strips_tmux_vars_for_all_tabs() {
+        let envv = sanitize_child_env([
+            ("PATH".into(), "/usr/bin".into()),
+            ("TMUX".into(), "/tmp/tmux-1000/default,123,0".into()),
+            ("TMUX_PANE".into(), "%42".into()),
+            ("DISPLAY".into(), ":1".into()),
+        ]);
+        assert!(envv.contains(&"PATH=/usr/bin".to_string()));
+        assert!(envv.contains(&"DISPLAY=:1".to_string()));
+        assert!(!envv.iter().any(|e| e.starts_with("TMUX=") || e.starts_with("TMUX_PANE=")));
     }
 }

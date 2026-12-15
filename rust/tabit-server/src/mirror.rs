@@ -227,7 +227,11 @@ impl MirrorPoller {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            chat.update_mirror_runtime(&cid, status, bg);
+            let asleep = info
+                .get("asleep")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            chat.update_mirror_runtime(&cid, status, bg, asleep);
 
             let tx_path = info
                 .get("transcript")

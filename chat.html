@@ -8,10 +8,10 @@
 <meta name="apple-mobile-web-app-title" content="chat">
 <meta name="theme-color" content="#0f111a">
 <base href="/">
-<link rel="icon" type="image/svg+xml" href="icon.svg">
-<link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="manifest" href="chat.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=4">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon.png?v=4">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=4">
+<link rel="manifest" href="chat.webmanifest?v=4">
 <title>tabit chat</title>
 <!--
   Tabit Chat, served by tabit itself (Settings > Remote) through Tailscale
@@ -515,7 +515,7 @@
   #q { border-radius: 99px; padding: 12px 18px; background: #1d2030; }
   body:has(#list.on) header h1 { visibility: hidden; }
   #sbhead a button, #remote button { font-size: 24px; line-height: 1; padding: 0 12px; }
-  #setbtn, #sb-set { font-size: 20px; line-height: 1; padding: 0 10px; }
+  #setbtn, #sb-set, #stylebtn, #sb-style { font-size: 20px; line-height: 1; padding: 0 10px; }
   #sbhead, #pick { display: none; }
   /* a wide screen: the list stays on the left, the conversation on the right */
   @media (min-width: 900px) {
@@ -532,7 +532,7 @@
     #pl-msg, #pl-list { padding-left: max(28px, calc((100% - 900px) / 2)); padding-right: max(28px, calc((100% - 900px) / 2)); }
     #grip { display: block; position: fixed; top: 0; bottom: 0; left: calc(var(--listw, 340px) - 4px); width: 9px; cursor: col-resize; z-index: 4; touch-action: none; }
     #grip:hover, #grip.on { background: #7aa2f744; }
-    #back, #add, #nearby, #remote, #setbtn { display: none !important; }
+    #back, #add, #nearby, #remote, #stylebtn, #setbtn { display: none !important; }
     body:has(#list.on) header h1 { visibility: visible; }
     #sbhead { display: flex; align-items: center; gap: 8px; padding: 14px 14px 4px; }
     #sbhead h1 { flex: 1; margin: 0; font-size: calc(22px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; }
@@ -553,6 +553,895 @@
     body.planchat #msgs { padding: 14px 14px 8px; } body.planchat #composer { padding: 6px 10px 12px; }
     body.planchat #jump { right: 18px; }
   }
+
+  /* =========================================================
+     WP8 METRO LIVE TILES THEME (default; toggleable via #stylebtn)
+     ========================================================= */
+  body.metro {
+    --bg: #000000;
+    --panel: #141414;
+    --line: #262626;
+    --fg: #ffffff;
+    --dim: rgba(255, 255, 255, 0.68);
+    --glass: #000000ee;
+  }
+  body.metro button,
+  body.metro input,
+  body.metro select,
+  body.metro textarea { border-radius: 0; }
+  body.metro button.primary { background: #0078d7; color: #ffffff; }
+  body.metro header { background: #000000; border-bottom-color: #202020; }
+  body.metro header button svg,
+  body.metro #sbhead button svg,
+  body.metro #attach svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+    flex: none;
+  }
+  body.metro header button,
+  body.metro #sbhead button {
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.72);
+    background: transparent;
+    color: #ffffff;
+    width: 38px;
+    min-width: 38px;
+    height: 38px;
+    padding: 0;
+    font-size: 17px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.metro header button[hidden],
+  body.metro #sbhead button[hidden] { display: none; }
+  body.metro header #add,
+  body.metro #sbhead #sb-add {
+    background: #0078d7;
+    border-color: #0078d7;
+    color: #ffffff;
+  }
+  body.metro #stylebtn.on,
+  body.metro #sb-style.on,
+  body.metro #notify.on { border-color: #0078d7; color: #7aa2f7; }
+  body.metro #notify:not(.on) { opacity: .72; }
+
+  /* Pivot Tabs */
+  body.metro #tabs {
+    margin: 6px 14px 4px;
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+    gap: 18px;
+    justify-content: flex-start;
+  }
+  body.metro #tabs button {
+    flex: none;
+    padding: 0 2px;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    font-size: calc(30px * var(--fs, 1));
+    font-weight: 200;
+    letter-spacing: -.02em;
+    text-transform: lowercase;
+    color: rgba(255, 255, 255, 0.36);
+    line-height: 1.08;
+  }
+  body.metro #tabs button.on {
+    background: transparent;
+    box-shadow: none;
+    color: #ffffff;
+    font-weight: 300;
+  }
+
+  /* Usage Strip as WP8 Mini Tiles */
+  body.metro #usage {
+    margin: 6px 14px 2px;
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    gap: 6px;
+  }
+  body.metro #usage:empty { display: none; }
+  body.metro #usage .u {
+    min-width: 0;
+    overflow: hidden;
+    background: #141414;
+    border-top: 3px solid var(--ac, #00aba9);
+    border-radius: 0;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    gap: 3px;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  body.metro #usage .u + .u { border-top: 3px solid var(--ac, #00aba9); }
+  body.metro #usage .u.hot { border-top-color: var(--ac, #00aba9); }
+  body.metro #usage .u.on { outline: 2px solid #ffffff; outline-offset: -2px; }
+  .u-swatch { display: none; }
+  body.metro #usage .u-swatch {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--ac, #00aba9);
+    margin-right: 5px;
+    vertical-align: -1px;
+    flex: none;
+  }
+  body.metro #usage .who {
+    flex: none;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    text-align: left;
+    font-size: calc(10.5px * var(--fs, 1));
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: rgba(255, 255, 255, 0.86);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.metro #usage .w {
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    font-size: calc(10.5px * var(--fs, 1));
+    justify-content: space-between;
+  }
+  body.metro #usage .bar { flex: 1 1 18px; min-width: 12px; height: 3px; border-radius: 0; background: rgba(255, 255, 255, 0.16); }
+  body.metro #usage .w:not(.mid):not(.hot) .bar i { background: var(--ac, #00aba9); }
+
+  /* Planner Wide Tile */
+  body.metro #pltoday {
+    margin: 8px 14px 2px;
+    padding: 10px 12px;
+    border-radius: 0;
+    background: #1ba1e2;
+    border: 0;
+    color: #ffffff;
+    gap: 6px;
+  }
+  body.metro #pltoday.late { background: #c43e1c; }
+  body.metro #pltoday.here { outline: 2px solid #ffffff; outline-offset: -2px; }
+  body.metro #pltoday .m-pl-top {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  body.metro #pltoday .m-pl-tag {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    background: rgba(0, 0, 0, 0.26);
+  }
+  body.metro #pltoday .m-pl-num {
+    font-size: 24px;
+    font-weight: 200;
+    line-height: .9;
+    margin-left: auto;
+  }
+  body.metro #pltoday .m-pl-main {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: calc(14px * var(--fs, 1));
+    font-weight: 400;
+  }
+  body.metro #pltoday .n {
+    background: rgba(0, 0, 0, 0.24);
+    color: #ffffff;
+    border-radius: 0;
+    font-size: calc(11.5px * var(--fs, 1));
+  }
+  body.metro #pltoday .n.late { background: #111111aa; color: #ffd7cf; }
+  body.metro #pltoday .next { color: rgba(255, 255, 255, 0.9); font-size: calc(12px * var(--fs, 1)); }
+
+  /* Searchbar */
+  body.metro #searchbar { padding: 6px 14px calc(10px + env(safe-area-inset-bottom)); background: #000000; }
+  body.metro #q {
+    border-radius: 0;
+    padding: 9px 12px;
+    background: #141414;
+    border: 1px solid #333333;
+  }
+
+  /* Live Tile Grid */
+  body.metro #cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: max-content;
+    grid-auto-flow: dense;
+    gap: 8px;
+    padding: 6px 14px calc(20px + env(safe-area-inset-bottom));
+    align-content: start;
+  }
+  body.metro #cards .empty { grid-column: 1 / -1; }
+  body.metro .card.mtile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 4px;
+    min-width: 0;
+    min-height: 118px;
+    margin: 0;
+    padding: 9px 10px;
+    border-radius: 0;
+    background: var(--tc, #0078d7);
+    color: #ffffff;
+    overflow: hidden;
+    user-select: none;
+    transition: transform .12s cubic-bezier(.2,.8,.3,1), filter .12s;
+  }
+  body.metro .card.mtile:active { transform: scale(.97); filter: brightness(1.1); background: var(--tc, #0078d7); }
+  body.metro .card.mtile:hover { filter: brightness(1.06); background: var(--tc, #0078d7); }
+  body.metro .card.mtile.wide { grid-column: span 2; }
+  body.metro .card.mtile.sel { outline: 2px solid #ffffff; outline-offset: -2px; background: var(--tc, #0078d7); }
+  body.metro .card.mtile.st-asleep {
+    background: #1c1c1c;
+    color: #b8b8b8;
+    border: 1px solid #2c2c2c;
+  }
+  body.metro .card.mtile.st-exited {
+    background: #1e1216;
+    color: #ffb3b3;
+    border: 1.5px dashed #e51400;
+  }
+  body.metro .card.mtile.st-asleep:hover,
+  body.metro .card.mtile.st-asleep.sel { background: #1c1c1c; }
+  body.metro .card.mtile.st-exited:hover,
+  body.metro .card.mtile.st-exited.sel { background: #1e1216; }
+
+  body.metro .t-top {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    position: relative;
+    z-index: 2;
+  }
+  body.metro .t-tags { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: nowrap; }
+  body.metro .t-cli {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    padding: 2px 5px;
+    background: rgba(0, 0, 0, 0.30);
+    color: rgba(255, 255, 255, 0.94);
+    white-space: nowrap;
+  }
+  body.metro .t-cli.has-ac {
+    background: var(--ac, rgba(0, 0, 0, 0.30));
+    color: #ffffff;
+    padding: 1px 5px;
+    border: 1px solid rgba(255, 255, 255, 0.50);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  }
+  body.metro .st-asleep .t-cli.has-ac,
+  body.metro .st-exited .t-cli.has-ac {
+    background: rgba(0, 0, 0, 0.36);
+    border: 0;
+    border-left: 3px solid var(--ac, #666666);
+    box-shadow: none;
+  }
+  body.metro .t-bypass {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    padding: 2px 4px;
+    background: #e51400;
+    color: #ffffff;
+  }
+  body.metro .t-badge-num {
+    font-size: 22px;
+    font-weight: 200;
+    line-height: .9;
+    letter-spacing: -.03em;
+    flex: none;
+  }
+  body.metro .t-time {
+    font-size: 10.5px;
+    color: rgba(255, 255, 255, 0.80);
+    white-space: nowrap;
+    flex: none;
+  }
+  body.metro .bg-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #73daca;
+    margin-right: 4px;
+    vertical-align: middle;
+    animation: bgPulse 1.1s ease-in-out infinite;
+  }
+  body.metro .bg-spinner {
+    position: relative;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    display: inline-block;
+  }
+  body.metro .bg-spinner::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.22);
+    border-top-color: #ffffff;
+    border-right-color: #73daca;
+    animation: bubspin 0.95s linear var(--bg-off, 0ms) infinite;
+  }
+  body.metro .bg-spinner::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    margin: -3px 0 0 -3px;
+    border-radius: 50%;
+    background: #ffffff;
+    animation: bgPulse 1.1s ease-in-out infinite;
+  }
+  @keyframes bgPulse {
+    0%, 100% { transform: scale(.75); opacity: .55; }
+    50% { transform: scale(1.15); opacity: 1; }
+  }
+  body.metro .wp-dots {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    overflow: hidden;
+    z-index: 3;
+    pointer-events: none;
+  }
+  body.metro .card.mtile.sel .wp-dots {
+    top: 3px;
+    left: 2px;
+    right: 2px;
+  }
+  body.metro .wp-dots span {
+    position: absolute;
+    top: 0;
+    width: 22px;
+    height: 4px;
+    background: #ffffff;
+    animation: wpSweep 1.8s var(--wp-off, 0ms) infinite cubic-bezier(.4, 0, .2, 1);
+  }
+  body.metro .wp-dots span:nth-child(2) { animation-delay: calc(var(--wp-off, 0ms) - 1620ms); opacity: .78; }
+  body.metro .wp-dots span:nth-child(3) { animation-delay: calc(var(--wp-off, 0ms) - 1440ms); opacity: .52; }
+  @keyframes wpSweep {
+    0% { left: -20%; }
+    55% { left: 45%; }
+    100% { left: 105%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    body.metro .bg-dot,
+    body.metro .bg-spinner::before,
+    body.metro .bg-spinner::after,
+    body.metro .wp-dots span,
+    body.metro .m-hav .m-hav-dots i,
+    body.metro .m-hav .m-hav-spin,
+    body.metro .m-hav .hav-sweep span { animation: none; }
+  }
+
+  body.metro .t-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    overflow: hidden;
+  }
+  body.metro .t-big-stat {
+    font-size: calc(10px * var(--fs, 1));
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: .08em;
+    opacity: .84;
+    margin-bottom: 2px;
+  }
+  body.metro .t-q {
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.26;
+    color: #ffffff;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  body.metro .t-big-stat + .t-q,
+  body.metro .card.mtile.wide .t-q { -webkit-line-clamp: 2; }
+  body.metro .st-asleep .t-q,
+  body.metro .st-exited .t-q { color: inherit; }
+  body.metro .t-q.t-empty { opacity: .76; }
+  body.metro .q-tag {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 1px 4px;
+    margin-right: 4px;
+    background: rgba(0, 0, 0, 0.34);
+    color: rgba(255, 255, 255, 0.96);
+    vertical-align: 1px;
+    letter-spacing: .04em;
+  }
+  body.metro .t-wait {
+    margin-top: 3px;
+    font-size: calc(11px * var(--fs, 1));
+    font-weight: 600;
+    color: #fff7e8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.metro .t-foot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-width: 0;
+    position: relative;
+    z-index: 2;
+  }
+  body.metro .t-foot-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  body.metro .t-title {
+    flex: 1;
+    min-width: 0;
+    font-size: calc(13.5px * var(--fs, 1));
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.metro .t-state-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: rgba(255, 255, 255, 0.86);
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  body.metro .card.mtile .more {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    margin: -2px -4px -2px 0;
+    padding: 0;
+    font-size: 16px;
+    color: rgba(255, 255, 255, 0.85);
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* Metro Chat Room Styling & Unified Sharp Controls */
+  body.metro #list { container-type: inline-size; container-name: list; }
+  body.metro #talk,
+  body.metro #msgs,
+  body.metro #composer { background: #000000; }
+  body.metro .b { border-radius: 0; }
+  body.metro .b.me { background: #0078d7; }
+  body.metro .b.ai { background: #1b1b1b; border-left: 3px solid #0078d7; }
+  body.metro .b.me.queued {
+    background: rgba(0, 120, 215, 0.16);
+    border: 1.5px dashed rgba(255, 255, 255, 0.72);
+    opacity: .88;
+  }
+  body.metro .b.queued { background: transparent; border: 1.5px dashed rgba(255, 255, 255, 0.72); }
+  body.metro .b .rp,
+  body.metro .b.queued .unq { border-radius: 0; background: rgba(255, 255, 255, 0.16); }
+  body.metro .quote { border-radius: 0; border-left-width: 3px; }
+  body.metro .tool,
+  body.metro .code { border-radius: 0; }
+  body.metro .ask { border-radius: 0; background: #1b2234; border-left: 4px solid #d94f1e; }
+  body.metro .ask button { border-radius: 0; }
+  body.metro #pin {
+    border-radius: 0;
+    background: #0078d7;
+    border-left: 4px solid #ffffff;
+    box-shadow: 0 4px 16px #000c;
+  }
+  body.metro #jump { border-radius: 0; background: #141414; border: 1px solid #333333; color: #ffffff; }
+  body.metro #chips button { border-radius: 0; }
+  body.metro #replybar,
+  body.metro #exitedbar button { border-radius: 0; }
+  body.metro #composer { border-top: 1px solid #222222; }
+  body.metro #row { --rowh: calc(22px * var(--fs, 1) + 22px); }
+  body.metro #text {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #333333;
+    line-height: calc(22px * var(--fs, 1));
+    padding: 10px 14px;
+    min-height: var(--rowh);
+    height: var(--rowh);
+  }
+  body.metro #row button { border-radius: 0; height: var(--rowh); }
+  body.metro #attach {
+    width: var(--rowh);
+    background: #141414;
+    border: 1px solid #333333;
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.metro #stop {
+    background: #e51400;
+    color: #ffffff;
+    border: 0;
+    padding: 0 14px;
+    font-size: calc(13px * var(--fs, 1));
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+  }
+  body.metro #send {
+    width: var(--rowh);
+    border-radius: 0;
+    border: 0;
+    background: #0078d7;
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.metro #plfab {
+    border-radius: 0;
+    background: var(--tc, #0078d7);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+  }
+  body.metro #plfab .ic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.metro #plfab .ic svg { width: 32px; height: 32px; display: block; flex: none; }
+  body.metro #plfab.open .ic { display: none; }
+  body.metro #plfab[hidden] { display: none; }
+  body.metro #pladd {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #333333;
+    color: #ffffff;
+  }
+  body.metro.planchat #talk {
+    border-radius: 0;
+    border: 1px solid #2c2c2c;
+    background: #000000;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+  }
+  body.metro.planchat #dlgbar {
+    background: #0e0e0e;
+    border-bottom: 1px solid #242424;
+  }
+  body.metro #dlg-st {
+    border-radius: 0;
+    background: #1a1a1a;
+    color: #d0d0d0;
+    text-transform: uppercase;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .05em;
+  }
+  body.metro #dlg-st.waiting { background: #e51400; color: #ffffff; }
+  body.metro #dlg-x {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #333333;
+    color: #ffffff;
+  }
+  body.metro #plnew {
+    border-radius: 0;
+    background: #0c0c0c;
+    border: 1px solid #2c2c2c;
+  }
+  body.metro #plnew .bar {
+    background: #141414;
+    border-bottom: 1px solid #242424;
+  }
+  body.metro #pick .big { display: none; }
+  body.metro .m-hav {
+    position: relative;
+    width: 36px;
+    height: 36px;
+    border-radius: 0;
+    background: var(--tc, #0078d7);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  body.metro #dlg-av.m-hav { width: 32px; height: 32px; font-size: 12px; }
+  body.metro .m-hav.st-asleep { background: #1c1c1c; border: 1px solid #333333; color: #b8b8b8; }
+  body.metro .m-hav.st-exited { background: #1e1216; border: 1.5px dashed #e51400; color: #ffb3b3; }
+  body.metro .m-hav .m-hav-st {
+    position: absolute;
+    right: -3px;
+    top: -3px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    background: #000000;
+    border: 1px solid #ffffff;
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2;
+  }
+  body.metro .m-hav .m-hav-st.working { background: #6a00ff; padding: 0 2px; }
+  body.metro .m-hav .m-hav-st.waiting { background: #e51400; }
+  body.metro .m-hav .m-hav-st.ready { background: #107c10; }
+  body.metro .m-hav .m-hav-st.background { background: #008a8e; padding: 0; }
+  body.metro .m-hav .m-hav-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  body.metro .m-hav .m-hav-dots i {
+    width: 2.5px;
+    height: 2.5px;
+    background: #ffffff;
+    animation: havDot 1.1s ease-in-out infinite;
+  }
+  body.metro .m-hav .m-hav-dots i:nth-child(2) { animation-delay: .18s; }
+  body.metro .m-hav .m-hav-dots i:nth-child(3) { animation-delay: .36s; }
+  @keyframes havDot {
+    0%, 60%, 100% { transform: translateY(0); opacity: .55; }
+    30% { transform: translateY(-2px); opacity: 1; }
+  }
+  body.metro .m-hav .m-hav-spin {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.28);
+    border-top-color: #ffffff;
+    border-right-color: #73daca;
+    animation: bubspin 0.95s linear var(--bg-off, 0ms) infinite;
+  }
+  body.metro .m-hav .hav-sweep {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  body.metro .m-hav .hav-sweep span {
+    position: absolute;
+    top: 0;
+    width: 8px;
+    height: 3px;
+    background: #ffffff;
+    animation: wpSweep 1.8s var(--wp-off, 0ms) infinite cubic-bezier(.4, 0, .2, 1);
+  }
+  body.metro .m-hav .hav-sweep span:nth-child(2) { animation-delay: calc(var(--wp-off, 0ms) - 1620ms); opacity: .75; }
+  body.metro .m-hav .hav-sweep span:nth-child(3) { animation-delay: calc(var(--wp-off, 0ms) - 1440ms); opacity: .48; }
+  body.metro #pltoday .m-mgr-badge {
+    width: auto;
+    height: auto;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    padding: 2px 6px;
+    border-radius: 0;
+    background: rgba(0, 0, 0, 0.28);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+  }
+  body.metro #pltoday .m-mgr-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #ffffff;
+  }
+  body.metro #pltoday .m-mgr-dot.working { background: #bb9af7; }
+  body.metro #pltoday .m-mgr-dot.waiting { background: #ff9e64; }
+  body.metro .t-logo {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  body.metro .t-logo svg { width: 15px; height: 15px; display: block; }
+  body.metro .m-hav .m-hav-logo {
+    width: 21px;
+    height: 21px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  body.metro .m-hav .m-hav-logo svg { width: 21px; height: 21px; display: block; }
+  body.metro #dlg-av.m-hav .m-hav-logo,
+  body.metro #dlg-av.m-hav .m-hav-logo svg { width: 18px; height: 18px; }
+  body.metro .m-prof-tile {
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 8px;
+    border-radius: 0;
+    background: var(--tc, #0078d7);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: .04em;
+  }
+  body.metro .m-prof-tile svg { width: 40px; height: 40px; display: block; }
+  body.metro .sheet {
+    border-radius: 0;
+    background: #0c0c0c;
+    border: 1px solid #2a2a2a;
+  }
+  body.metro .sheet button { border-radius: 0; }
+  body.metro .pk { --tc: #0078d7; }
+  body.metro #pk-prev.m-pk-prev {
+    width: 76px;
+    height: 76px;
+    margin: 0 auto 12px;
+    border-radius: 0;
+    background: var(--tc, #0078d7);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: .04em;
+  }
+  body.metro #pk-prev.m-pk-prev svg { width: 42px; height: 42px; display: block; }
+  body.metro .pk-mode {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  body.metro .pk-mode button {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #2c2c2c;
+    color: #c4c4c4;
+    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    padding: 6px 12px;
+  }
+  body.metro .pk-mode button.on {
+    background: var(--tc, #0078d7);
+    border-color: var(--tc, #0078d7);
+    color: #ffffff;
+  }
+  body.metro .pk-tabs { gap: 6px; margin-bottom: 10px; }
+  body.metro .pk-tabs[hidden],
+  body.metro .pk-animals[hidden] { display: none; }
+  body.metro .pk-tabs button {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #2c2c2c;
+    color: #c4c4c4;
+    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    padding: 6px 12px;
+  }
+  body.metro .pk-tabs button.on {
+    background: var(--tc, #0078d7);
+    border-color: var(--tc, #0078d7);
+    color: #ffffff;
+  }
+  body.metro .pk-animals { gap: 6px; margin-bottom: 10px; }
+  body.metro .pk-animals button {
+    width: 44px;
+    height: 44px;
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #2c2c2c;
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  body.metro .pk-animals button svg { width: 24px; height: 24px; display: block; }
+  body.metro .pk-animals button:hover { background: #222222; }
+  body.metro .pk-animals button.on {
+    background: var(--tc, #0078d7);
+    border: 2px solid #ffffff;
+  }
+  body.metro .pk-hues { gap: 6px; align-items: center; }
+  body.metro .pk-hues button {
+    width: 30px;
+    height: 30px;
+    border-radius: 0;
+    border: 2px solid transparent;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  body.metro .pk-hues button[data-roll] {
+    background: #141414;
+    border: 1px solid #333333;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .04em;
+  }
+  body.metro .pk-hues button[data-roll] svg { width: 15px; height: 15px; display: block; }
+  body.metro .pk-hues button.on {
+    border: 2px solid #ffffff;
+    box-shadow: inset 0 0 0 2px #000000;
+  }
+  @container list (max-width: 339px) {
+    body.metro #usage { grid-template-columns: minmax(0, 1fr); }
+    body.metro #cards { display: flex; flex-direction: column; }
+    body.metro .card.mtile { flex: none; min-height: 92px; height: auto; gap: 6px; }
+    body.metro .card.mtile .t-body { flex: 1 0 auto; min-height: auto; overflow: visible; }
+    body.metro .card.mtile.wide { grid-column: span 1; }
+  }
+  @media (min-width: 900px) {
+    body.metro { grid-template-columns: var(--listw, 380px) minmax(0, 1fr); }
+    body.metro #grip { left: calc(var(--listw, 380px) - 4px); }
+    body.metro #list { background: #000000; border-right-color: #202020; }
+    body.metro #cards { padding: 8px 12px 20px; }
+  }
 </style>
 </head>
 <body>
@@ -567,12 +1456,13 @@
   <button id="add" type="button" class="primary">＋</button>
   <button id="nearby" type="button" title="Nearby: send to a tabit on this LAN">📡</button>
   <a id="remote" href="terminal" title="the terminal view"><button type="button">⌨</button></a>
+  <button id="stylebtn" type="button" title="Switch Tile / Classic style">⊞</button>
   <button id="setbtn" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button>
 </header>
 <div id="conn">Reconnecting…</div>
 <main>
   <section id="list" class="view on">
-    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
+    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
     <div id="scroller">
     <div id="top">
     <div id="usage"></div>
@@ -662,6 +1552,58 @@ function avOf(r) {
 // the picture and colour chooser; get() says what is shown on top. A new chat starts
 // with one rolled from every shelf, and Start keeps it; the dice rolls from the shelf shown.
 function picker(host, r) {
+  if (document.body.classList.contains("metro")) {
+    const pick = { emoji: r.emoji || "", hue: Number.isInteger(r.hue) ? r.hue : null };
+    const any = (list) => list[Math.floor(Math.random() * list.length)];
+    const roll = (list) => { pick.emoji = any(list); };
+    let useLogo = !!wp8LogoKey(pick.emoji);
+    host.innerHTML = `<div class="pk"><div id="pk-prev" class="m-pk-prev"></div>
+      <div class="pk-mode"><button type="button" data-mode="text">No logo</button><button type="button" data-mode="logo">Flat logo</button></div>
+      <div class="pk-tabs">${WP8_LOGO_CATS.map(([name]) => `<button type="button" data-c="${name}">${name}</button>`).join("")}</div>
+      <div class="pk-animals"></div>
+      <div class="pk-hues"></div></div>`;
+    let cat = (WP8_LOGO_CATS.find(([, list]) => list.includes(wp8LogoKey(pick.emoji))) || WP8_LOGO_CATS[0])[0];
+    const paint = () => {
+      const curKey = wp8LogoKey(pick.emoji);
+      const tc = wp8TileColor(Object.assign({}, r, pick));
+      host.querySelector(".pk").style.setProperty("--tc", tc);
+      host.querySelector('[data-mode="text"]').classList.toggle("on", !useLogo);
+      host.querySelector('[data-mode="logo"]').classList.toggle("on", useLogo);
+      host.querySelector(".pk-tabs").hidden = !useLogo;
+      host.querySelector(".pk-animals").hidden = !useLogo;
+      host.querySelectorAll("[data-c]").forEach((b) => b.classList.toggle("on", b.dataset.c === cat));
+      host.querySelector(".pk-animals").innerHTML = useLogo
+        ? WP8_LOGO_CATS.find(([name]) => name === cat)[1]
+          .map((e) => `<button type="button" data-e="${e}" title="${esc(WP8_LOGO_NAMES[e] || "Icon")}">${WP8_LOGOS[e]}</button>`).join("")
+        : "";
+      const prev = host.querySelector("#pk-prev");
+      const prevSvg = useLogo ? wp8LogoSvg(pick.emoji) : "";
+      prev.innerHTML = prevSvg || esc(tileBadgeText(r.title || "CH"));
+      host.querySelector(".pk-hues").innerHTML =
+        (useLogo ? `<button type="button" data-roll title="Pick a random icon">${WP8_SHUFFLE_SVG}</button>` : "") +
+        WP8_PICK_COLORS.map((c) => `<button type="button" data-h="${c.hue}" style="background:${c.hex}" title="${c.name} (tap again for auto)"></button>`).join("");
+      host.querySelectorAll("[data-e]").forEach((b) => b.classList.toggle("on", b.dataset.e === curKey));
+      host.querySelectorAll("[data-h]").forEach((b) => b.classList.toggle("on", +b.dataset.h === pick.hue));
+    };
+    host.onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.mode === "text") { useLogo = false; pick.emoji = ""; }
+      if (b.dataset.mode === "logo") {
+        useLogo = true;
+        if (!wp8LogoKey(pick.emoji)) pick.emoji = WP8_LOGO_CATS.find(([name]) => name === cat)[1][0];
+      }
+      if (b.dataset.roll !== undefined) { useLogo = true; roll(WP8_LOGO_CATS.find(([name]) => name === cat)[1]); }
+      if (b.dataset.c !== undefined) cat = b.dataset.c;
+      if (b.dataset.e !== undefined) { useLogo = true; pick.emoji = b.dataset.e; }
+      if (b.dataset.h !== undefined) {
+        const h = +b.dataset.h;
+        pick.hue = pick.hue === h ? null : h;
+      }
+      paint();
+    };
+    paint();
+    return { get: () => ({ emoji: pick.emoji, hue: pick.hue }) };
+  }
   const pick = { emoji: r.emoji || "", hue: Number.isInteger(r.hue) ? r.hue : null };
   const any = (list) => list[Math.floor(Math.random() * list.length)];
   const roll = (list) => {
@@ -888,50 +1830,266 @@ const only = new Set();
 const picked = (r, uses) => r.members ? r.members.some((m) => only.has(uses.get(m.id))) : only.has(chatUse(r));
 // how many chats in the list use each login
 const useCount = (chats) => (chats || []).filter((r) => !r.default).reduce((n, r) => n.set(chatUse(r), (n.get(chatUse(r)) || 0) + 1), new Map());
+const TILE_CLI = { codex: "CODEX", grok: "GROK", agy: "AGY" };
+// Distinct high-contrast colors per account (non-blue hues first so they stand out on blue tiles).
+const ACCOUNT_COLORS = ["#d83b01", "#008272", "#744da9", "#c30052", "#0078d7", "#107c10", "#9a6700", "#c50f1f", "#4f6bed", "#4c4a48"];
+const acctColors = new Map();
+const acctLabels = new Map();
+function buildAccountColors(data) {
+  acctColors.clear();
+  acctLabels.clear();
+  const keys = new Set();
+  for (const a of (data && data.accounts) || []) {
+    const k = useKey("claude", a.name);
+    keys.add(k);
+    acctLabels.set(k, `Claude · ${a.label || a.name || "Default"}`);
+  }
+  for (const a of (data && data.codex_accounts) || []) {
+    const k = useKey("codex", a.name);
+    keys.add(k);
+    acctLabels.set(k, `Codex · ${a.label || a.name || "Default"}`);
+  }
+  for (const u of (data && data.usage) || []) {
+    const k = useKey(u.cli, u.account);
+    keys.add(k);
+    acctLabels.set(k, `${AI_NAMES[u.cli] || "Claude"} · ${u.label || u.account || "Default"}`);
+  }
+  for (const r of (data && data.chats) || []) {
+    if (r.default) continue;
+    const k = chatUse(r);
+    keys.add(k);
+    if (!acctLabels.has(k)) {
+      const cli = (r.tab && r.tab.cli) || "claude";
+      acctLabels.set(k, `${AI_NAMES[cli] || "Claude"} · ${r.account || "Default"}`);
+    }
+  }
+  [...keys].sort().forEach((k, i) => acctColors.set(k, ACCOUNT_COLORS[i % ACCOUNT_COLORS.length]));
+}
+function accountColor(k) {
+  if (acctColors.has(k)) return acctColors.get(k);
+  let h = 0;
+  for (const c of String(k || "")) h = (h * 31 + c.charCodeAt(0)) | 0;
+  return ACCOUNT_COLORS[Math.abs(h) % ACCOUNT_COLORS.length];
+}
+const WP8_PALETTE = ["#0078d7", "#008a8e", "#6a00ff", "#107c10", "#d86c00", "#b4009e", "#0063b1"];
+const WP8_GROUP_COLOR = {
+  red: "#d13438", orange: "#d86c00", yellow: "#b8860b", green: "#107c10",
+  teal: "#008a8e", cyan: "#0078a8", blue: "#0078d7", indigo: "#4c35b8",
+  purple: "#6a00ff", pink: "#b4009e", gray: "#4a5168", white: "#3b4259", brown: "#8c5628",
+};
+// Hue values are chosen disjoint from Classic HUES ([0, 40, 90, 150, 200, 250, 300]).
+const WP8_PICK_COLORS = [
+  { hue: 205, hex: "#0078d7", name: "Cobalt" },
+  { hue: 120, hex: "#107c10", name: "Emerald" },
+  { hue: 180, hex: "#008a8e", name: "Teal" },
+  { hue: 265, hex: "#6a00ff", name: "Indigo" },
+  { hue: 30,  hex: "#d86c00", name: "Amber" },
+  { hue: 308, hex: "#b4009e", name: "Magenta" },
+  { hue: 355, hex: "#d13438", name: "Crimson" },
+  { hue: 225, hex: "#4a5168", name: "Steel" },
+];
+const WP8_PICK_HEX = Object.fromEntries(WP8_PICK_COLORS.map((c) => [c.hue, c.hex]));
+const WP8_SVG = (d, rule) => `<svg viewBox="0 0 24 24" aria-hidden="true">${rule ? `<path fill="currentColor" fill-rule="evenodd" d="${d}"/>` : `<path fill="currentColor" d="${d}"/>`}</svg>`;
+const WP8_SHUFFLE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>';
+// Solid WP8 white vector icons keyed by valid backend emoji identifiers.
+const WP8_LOGOS = {
+  "📱": WP8_SVG("M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.58.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.46.57 3.58a1 1 0 0 1-.25 1.02l-2.22 2.2z"),
+  "💬": WP8_SVG("M3 4h18v12H9l-4 4v-4H3V4zm5.5 4.2a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zm7 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zm-7.2 4.1c1 1.3 2.3 1.9 3.7 1.9s2.7-.6 3.7-1.9l-1.3-.9c-.6.8-1.4 1.2-2.4 1.2s-1.8-.4-2.4-1.2l-1.3.9z", true),
+  "📧": WP8_SVG("M2 5h20v14H2V5zm2.2 1.6L12 11.9l7.8-5.3H4.2zM4 8.5V17h16V8.5l-8 5.4-8-5.4z", true),
+  "🎧": WP8_SVG("M12 3a8 8 0 0 0-8 8v5.5a3.5 3.5 0 0 0 3.5 3.5H9v-7H6v-2a6 6 0 0 1 12 0v2h-3v7h1.5a3.5 3.5 0 0 0 3.5-3.5V11a8 8 0 0 0-8-8z"),
+  "🛍️": WP8_SVG("M9 6V5a3 3 0 0 1 6 0v1h4v15H5V6h4zm2 0h2V5a1 1 0 0 0-2 0v1zM8.2 10h3.3v3.3H8.2V10zm4.3 0h3.3v3.3h-3.3V10zm-4.3 4.3h3.3v3.3H8.2v-3.3zm4.3 0h3.3v3.3h-3.3v-3.3z", true),
+  "🌐": WP8_SVG("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 2.1V8H7.1A8 8 0 0 1 11 4.1zm2 0A8 8 0 0 1 16.9 8H13V4.1zM5.3 10H11v4H5.3a8 8 0 0 1 0-4zm7.7 0h5.7a8 8 0 0 1 0 4H13v-4zm-5.9 6H11v3.9A8 8 0 0 1 7.1 16zm5.9 3.9V16h3.9a8 8 0 0 1-3.9 3.9z", true),
+  "📷": WP8_SVG("M9 4L7.2 6H3v13h18V6h-4.2L15 4H9zm3 4.5a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z", true),
+  "📅": WP8_SVG("M6 2h2v2h8V2h2v2h3v17H3V4h3V2zM5 8v11h14V8H5zm2 2.5h4v3.5H7v-3.5zm6 0h4v3.5h-4v-3.5z", true),
+  "🔔": WP8_SVG("M12 2a2 2 0 0 0-2 2v.4A6.5 6.5 0 0 0 5.5 10.6V16L3.5 18v1h17v-1l-2-2v-5.4A6.5 6.5 0 0 0 14 4.4V4a2 2 0 0 0-2-2zm-2.4 18a2.5 2.5 0 0 0 4.8 0H9.6z"),
+  "🏠": WP8_SVG("M12 3L2 12h3v9h5v-6h4v6h5v-9h3L12 3z"),
+  "⭐": WP8_SVG("M12 2.2l2.95 6.18 6.82.93-4.98 4.76 1.23 6.77L12 17.55l-6.02 3.29 1.23-6.77-4.98-4.76 6.82-.93L12 2.2z"),
+  "👥": WP8_SVG("M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm7.5-1a2.75 2.75 0 1 0 0-5.5 2.75 2.75 0 0 0 0 5.5zM2.5 19.5c0-3 2.9-5.5 6.5-5.5s6.5 2.5 6.5 5.5V21h-13v-1.5zm14.5-4.7c2.4.5 4.5 2.2 4.5 4.7V21H17v-1.5c0-1.8-.6-3.4-1.6-4.7z"),
+  "💻": WP8_SVG("M3 4h18v13H3V4zm3 3.4l3 2.6-3 2.6 1.3 1.5L12 10 7.3 5.9 6 7.4zm6 4.6v2h5v-2h-5zM1 18.5h22V20H1v-1.5z", true),
+  "🔧": WP8_SVG("M21.7 6.3a5.5 5.5 0 0 1-7.4 7.4l-7.6 7.6a1.8 1.8 0 0 1-2.5-2.5l7.6-7.6a5.5 5.5 0 0 1 7.4-7.4l-3.1 3.1 2.5 2.5 3.1-3.1z"),
+  "🐛": WP8_SVG("M15.6 5.2l1.6-1.9-1.5-1.3-1.6 1.9A4.9 4.9 0 0 0 12 3.4c-.7 0-1.5.2-2.1.5L8.3 2 6.8 3.3l1.6 1.9A5 5 0 0 0 7 8.5V10H3v2h4v2H3v2h4v.5A5 5 0 0 0 12 21a5 5 0 0 0 5-4.5V16h4v-2h-4v-2h4v-2h-4V8.5c0-1.3-.5-2.4-1.4-3.3zM9.5 8.5a2.5 2.5 0 0 1 5 0V10h-5V8.5z", true),
+  "🚀": WP8_SVG("M14 2c3.8 0 6.8 1 8 2-1 1.2-2 4.2-2 8a14 14 0 0 1-3.5 6.8l-1.5-3.3-3.5 3.5-3-3 3.5-3.5L8.7 11A14 14 0 0 1 14 2zm1 4.5a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM4 16l4 4-5.5 1.5L4 16z", true),
+  "📦": WP8_SVG("M12 2L3 6.8v10.4L12 22l9-4.8V6.8L12 2zm0 2.3L18.4 7.7 12 11.1 5.6 7.7 12 4.3zM5 9.6l6 3.2v6.6l-6-3.2V9.6zm8 9.8v-6.6l6-3.2v6.6l-6 3.2z", true),
+  "🗄️": WP8_SVG("M4 5.5C4 3.6 7.6 2 12 2s8 1.6 8 3.5v2.2C20 9.6 16.4 11 12 11S4 9.6 4 7.7V5.5zm0 5.3C4 12.7 7.6 14 12 14s8-1.3 8-3.2v3.4c0 1.9-3.6 3.3-8 3.3s-8-1.4-8-3.3v-3.4zm0 6C4 18.7 7.6 20 12 20s8-1.3 8-3.2v2.4c0 1.9-3.6 3.3-8 3.3s-8-1.4-8-3.3v-2.4z"),
+  "⚡": WP8_SVG("M13.5 2L4.5 13.5h6L9 22l10.5-12h-6L13.5 2z"),
+  "🧪": WP8_SVG("M8 2h8v2h-1.5v5.3l4.6 7.9A2 2 0 0 1 17.4 20H6.6a2 2 0 0 1-1.7-2.8l4.6-7.9V4H8V2zm3.5 7.9l-3.4 5.8h7.8l-3.4-5.8V4h-1v5.9z", true),
+  "⚙️": WP8_SVG("M10.4 2h3.2l.6 2.5a7.7 7.7 0 0 1 2 .8l2.2-1.4 2.3 2.3-1.4 2.2c.3.6.6 1.3.8 2l2.5.6v3.2l-2.5.6a7.7 7.7 0 0 1-.8 2l1.4 2.2-2.3 2.3-2.2-1.4a7.7 7.7 0 0 1-2 .8l-.6 2.5h-3.2l-.6-2.5a7.7 7.7 0 0 1-2-.8l-2.2 1.4-2.3-2.3 1.4-2.2a7.7 7.7 0 0 1-.8-2L2 13.6v-3.2l2.5-.6c.2-.7.5-1.4.8-2L3.9 5.6l2.3-2.3 2.2 1.4c.6-.3 1.3-.6 2-.8L10.4 2zM12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", true),
+  "🤖": WP8_SVG("M11 2h2v3h5v13H6V5h5V2zm-2 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-6 5v1.8h6V14H9zm-6-4h2v5H3v-5zm16 0h2v5h-2v-5zm-10 9h2v3H9v-3zm4 0h2v3h-2v-3z", true),
+  "🧠": WP8_SVG("M9 3a3.5 3.5 0 0 0-3.4 2.7A3.2 3.2 0 0 0 3 8.8c0 .8.3 1.6.8 2.2A3.4 3.4 0 0 0 3 13.3 3.5 3.5 0 0 0 6.5 16.8v.2A3 3 0 0 0 11 19.6V3.5A2.5 2.5 0 0 0 9 3zm6 0a2.5 2.5 0 0 0-2 .5v16.1A3 3 0 0 0 17.5 17v-.2a3.5 3.5 0 0 0 3.5-3.5c0-.9-.3-1.7-.8-2.3.5-.6.8-1.4.8-2.2a3.2 3.2 0 0 0-2.6-3.1A3.5 3.5 0 0 0 15 3z"),
+  "📝": WP8_SVG("M4 2h10l6 6v14H4V2zm9 1.5V9h5.5L13 3.5zM7 12v2h10v-2H7zm0 4v2h7v-2H7z", true),
+  "☁️": WP8_SVG("M6.5 19a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.7-1.4A4.2 4.2 0 0 1 18 19H6.5z"),
+  "📡": WP8_SVG("M12 10.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8.5 21h7L13 15h-2L8.5 21zm-2.3-4.6l-1.4-1.4a9.5 9.5 0 0 1 0-13l1.4 1.4a7.5 7.5 0 0 0 0 10.2v2.8zm11.6 0v-2.8a7.5 7.5 0 0 0 0-10.2l1.4-1.4a9.5 9.5 0 0 1 0 13l-1.4 1.4zM8.8 13.6a4.8 4.8 0 0 1 0-6.2l1.4 1.4a2.8 2.8 0 0 0 0 3.4l-1.4 1.4zm6.4 0l-1.4-1.4a2.8 2.8 0 0 0 0-3.4l1.4-1.4a4.8 4.8 0 0 1 0 6.2z"),
+  "🔒": WP8_SVG("M7 10V7.5a5 5 0 0 1 10 0V10h2v11H5V10h2zm2 0h6V7.5a3 3 0 0 0-6 0V10zm3 3.5a1.5 1.5 0 0 0-.8 2.8V18h1.6v-1.7a1.5 1.5 0 0 0-.8-2.8z", true),
+  "🔑": WP8_SVG("M7.5 6a5.5 5.5 0 1 0 4.9 8H15v2h2.5v2H20v-4l1.5-1.5V10h-9.1A5.5 5.5 0 0 0 7.5 6zm0 3.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z", true),
+  "📊": WP8_SVG("M3 19h18v2H3v-2zm1-7h4v5.5H4V12zm6-4h4v9.5h-4V8zm6-5h4v14.5h-4V3z"),
+  "🔌": WP8_SVG("M8 2h2v5H8V2zm6 0h2v5h-2V2zM6 8h12v4a5 5 0 0 1-4.5 5v5h-3v-5A5 5 0 0 1 6 12V8z"),
+  "🔍": WP8_SVG("M10.5 3a7.5 7.5 0 1 0 4.6 13.4l4.5 4.5 1.8-1.8-4.5-4.5A7.5 7.5 0 0 0 10.5 3zm0 2.5a5 5 0 1 1 0 10 5 5 0 0 1 0-10z", true),
+  "📁": WP8_SVG("M2 5h7l2 2h11v13H2V5z"),
+  "🔥": WP8_SVG("M13.2 2c.6 3.5-1.8 5.4-1.8 5.4S15 8.8 15 12c0 1.4-.7 2.6-1.7 3.3.3-.8.3-2-.6-3.1-.7-.9-1-1.9-.9-2.8-1.9 1.3-3.1 3.5-3.1 5.6 0 2.7 2 5 4.8 5.2A7 7 0 0 0 19 13.5c0-5-3-9-5.8-11.5zM8.5 7.8C6 10 5 12.6 5 14.8 5 18.8 8 22 12 22c-2.6-.7-4.4-2.8-4.4-5.4 0-2 .7-3.8.9-8.8z"),
+  "🎯": WP8_SVG("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm0 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 2.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6z", true),
+  "🧭": WP8_SVG("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.6 5.4l-2.3 6.8-6.9 2.4 2.3-6.8 6.9-2.4zm-5.4 3.4l-.8 2.8 2.8-.8-2-2z", true),
+  "🛡️": WP8_SVG("M12 2L4 5.5v6c0 5.1 3.4 9.7 8 11 4.6-1.3 8-5.9 8-11v-6L12 2zm-1.2 13.4l-3.3-3.3 1.4-1.4 1.9 1.9 4.5-4.5 1.4 1.4-5.9 5.9z", true),
+};
+const WP8_LOGO_CATS = [
+  ["Apps", ["📱", "💬", "📧", "🎧", "🛍️", "🌐", "📷", "📅", "🔔", "🏠", "⭐", "👥"]],
+  ["Dev",  ["💻", "🔧", "🐛", "🚀", "📦", "🗄️", "⚡", "🧪", "⚙️", "🤖", "🧠", "📝"]],
+  ["Ops",  ["☁️", "📡", "🔒", "🔑", "📊", "🔌", "🔍", "📁", "🔥", "🎯", "🧭", "🛡️"]],
+];
+const WP8_LOGO_NAMES = {
+  "📱": "Phone", "💬": "Chat", "📧": "Mail", "🎧": "Headphones", "🛍️": "Store", "🌐": "Web",
+  "📷": "Camera", "📅": "Calendar", "🔔": "Bell", "🏠": "Home", "⭐": "Star", "👥": "People",
+  "💻": "Terminal", "🔧": "Wrench", "🐛": "Bug", "🚀": "Rocket", "📦": "Package", "🗄️": "Database",
+  "⚡": "Lightning", "🧪": "Lab", "⚙️": "Gear", "🤖": "Bot", "🧠": "Brain", "📝": "Notes",
+  "☁️": "Cloud", "📡": "Signal", "🔒": "Lock", "🔑": "Key", "📊": "Chart", "🔌": "Plug",
+  "🔍": "Search", "📁": "Folder", "🔥": "Flame", "🎯": "Target", "🧭": "Compass", "🛡️": "Shield",
+};
+const WP8_LOGO_ALIAS = {
+  "🛠️": "🔧", "🖥️": "💻", "🛰️": "📡", "📶": "📡", "💾": "🗄️", "🔬": "🧪", "💡": "⚡", "🔐": "🔒",
+};
+function wp8LogoKey(e) {
+  const u = untone(String(e || "").trim());
+  if (!u) return "";
+  if (WP8_LOGOS[u]) return u;
+  return WP8_LOGO_ALIAS[u] || "";
+}
+function wp8LogoSvg(e) {
+  const k = wp8LogoKey(e);
+  return k ? WP8_LOGOS[k] : "";
+}
+function wp8TileColor(r) {
+  if (Number.isInteger(r.hue) && WP8_PICK_HEX[r.hue]) return WP8_PICK_HEX[r.hue];
+  const c = r.tab && r.tab.color;
+  if (c && WP8_GROUP_COLOR[c]) return WP8_GROUP_COLOR[c];
+  const hex = groupColorHex(c);
+  if (hex) return hex;
+  const s = String(r.id || r.title || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return WP8_PALETTE[Math.abs(h) % WP8_PALETTE.length];
+}
+function tileBadgeText(title) {
+  const s = String(title || "").trim();
+  if (!s) return "CH";
+  const parts = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (parts.length >= 2) {
+    return (([...parts[0]][0] || "") + ([...parts[1]][0] || "")).toUpperCase();
+  }
+  const chars = [...(parts[0] || s)];
+  return chars.slice(0, 2).join("").toUpperCase();
+}
+function metroTileHtml(r) {
+  const isGroup = kind === "groups" || Array.isArray(r.members);
+  const st = (r.asks || r.state === "waiting")
+    ? "waiting"
+    : r.state === "exited"
+      ? "exited"
+      : r.asleep
+        ? "asleep"
+        : (r.state || "idle");
+  const cli = isGroup
+    ? `GROUP · ${(r.members || []).length}`
+    : st === "asleep"
+      ? "SLEEP"
+      : st === "exited"
+        ? "EXITED"
+        : st === "background"
+          ? `<span class="bg-dot"></span>BG · ${Math.max(1, r.bg_count || 1)}`
+          : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
+  const bypass = !isGroup && r.mode === "bypass" ? '<span class="t-bypass">BYPASS</span>' : "";
+  const right = st === "waiting"
+    ? '<span class="t-badge-num">!</span>'
+    : st === "ready"
+      ? '<span class="t-badge-num">&#10003;</span>'
+      : st === "exited"
+        ? '<span class="t-badge-num">&times;</span>'
+        : st === "background"
+          ? '<span class="bg-spinner" aria-label="Background running"></span>'
+          : st === "asleep"
+            ? '<span class="t-time">0 MB</span>'
+            : `<span class="t-time">${timeAgo(r.updated)}</span>`;
+  const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
+  const stat = st === "working" ? '<div class="t-big-stat">WORKING</div>' : "";
+  const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
+  const qHtml = qRaw
+    ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
+    : r.last
+      ? `<div class="t-q">${esc(r.last)}</div>`
+      : `<div class="t-q t-empty">${st === "asleep" ? "Tap to wake · saved RAM" : st === "exited" ? "Session ended · Tap to restore" : "No messages yet"}</div>`;
+  const waitHtml = st === "waiting" ? `<div class="t-wait">Needs OK: ${esc(r.ask_text || "needs your OK")}</div>` : "";
+  const footTag = { waiting: "ASK", working: "RUN", background: "BG", ready: "DONE", asleep: "WAKE", exited: "RESTORE" }[st]
+    || (isGroup ? "GROUP" : (r.tab && r.tab.group) || "IDLE");
+  const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
+    .filter(Boolean).join(" ");
+  const style = (st === "asleep" || st === "exited") ? "" : `--tc:${wp8TileColor(r)}`;
+  const logoSvg = isGroup ? "" : wp8LogoSvg(r.emoji);
+  const logoHtml = logoSvg ? `<span class="t-logo" aria-hidden="true">${logoSvg}</span>` : "";
+  const ak = isGroup ? "" : chatUse(r);
+  const ac = ak ? accountColor(ak) : "";
+  const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
+  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac}" title="${esc(acTitle)}"`}>${cli}</span>`;
+  return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
+    `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
+    `<div class="t-body">${stat}${qHtml}${waitHtml}</div>` +
+    `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings">⋯</button></div></div>` +
+    `</div>`;
+}
 function usageHtml(list, counts) {
   return (list || []).map((u) => {
     const n = (counts && counts.get(useKey(u.cli, u.account))) || 0;
+    const k = useKey(u.cli, u.account);
+    const ac = accountColor(k);
     // label: what the row is for when an AI has no logins of its own (Antigravity: one quota group)
-    const who = `${AI_NAMES[u.cli] || "Claude"} · ${esc(u.label || u.account || "Default")} <span class="n" title="${n} chat${n === 1 ? "" : "s"}">(${n})</span>`;
+    const who = `<i class="u-swatch" aria-hidden="true"></i>${AI_NAMES[u.cli] || "Claude"} · ${esc(u.label || u.account || "Default")} <span class="n" title="${n} chat${n === 1 ? "" : "s"}">(${n})</span>`;
     const now = Date.now() / 1000;
+    let hasHot = false;
     const ws = (u.windows || []).map((w) => {
       const fresh = w.resets && w.resets < now;      // the window started again since this reading
       const pct = fresh ? 0 : Math.max(0, Math.min(100, w.pct));
+      if (!fresh && pct >= 80) hasHot = true;
       if (fresh) return `<span class="w" title="${esc(w.name)} limit: started again">${esc(w.name)} <span class="bar"><i style="width:0"></i></span> 0%</span>`;
       return `<span class="w${pct >= 80 ? " hot" : pct >= 50 ? " mid" : ""}" title="${esc(w.name)} limit: ${pct}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}">${esc(w.name)} <span class="bar"><i style="width:${pct}%"></i></span> ${pct}%${w.resets ? " ↺" + untilT(w.resets) : ""}</span>`;
     }).join("");
-    const k = useKey(u.cli, u.account);
     // the limits the row leaves out, in its tooltip
     const more = (u.more || []).map((w) => `\n${w.name}: ${Math.max(0, Math.min(100, w.pct))}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`).join("");
-    return `<div class="u${only.has(k) ? " on" : ""}" data-use="${esc(k)}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") : ""}${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
+    return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") : ""}${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
   }).join("");
 }
+let lastCardsKey = "", lastUsageHtml = "";
 async function loadList() {
   let data;
   const keep = listScroll().scrollTop;
   try { data = await api("api/chats"); }
   catch (e) {
     if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs
+    lastCardsKey = "";
     $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
   }
   cfg = data;
+  buildAccountColors(data);
   planToday();
   nearbyWatch(data.nearby);          // another page may have turned receiving on
   const shown = new Set((data.usage || []).map((u) => useKey(u.cli, u.account)));
   only.forEach((k) => { if (!shown.has(k)) only.delete(k); });
-  $("usage").innerHTML = usageHtml(data.usage, useCount(data.chats));
+  const uHtml = usageHtml(data.usage, useCount(data.chats));
+  if (uHtml !== lastUsageHtml) {
+    lastUsageHtml = uHtml;
+    $("usage").innerHTML = uHtml;
+  }
   $("usage").classList.toggle("only", only.size > 0);
   const q = $("q").value.trim().toLowerCase();
   const uses = new Map((data.chats || []).map((c) => [c.id, chatUse(c)]));
   const all = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
     .filter((r) => !r.default && !(kind === "chats" && r.id === data.planner) && (!only.size || picked(r, uses)));
-  const rows = q ? all.filter((r) => `${r.title} ${r.last}`.toLowerCase().includes(q)) : all;
-  if ((q || only.size) && !rows.length) { $("cards").innerHTML = '<div class="empty">Nothing found.</div>'; return; }
+  const rows = q ? all.filter((r) => `${r.title} ${r.last_user || ""} ${r.last || ""}`.toLowerCase().includes(q)) : all;
+  if ((q || only.size) && !rows.length) { lastCardsKey = ""; $("cards").innerHTML = '<div class="empty">Nothing found.</div>'; return; }
   if (!rows.length) {
+    lastCardsKey = "";
     $("cards").innerHTML = `<div class="empty"><div class="big">${kind === "chats" ? "💬" : "👥"}</div>${kind === "chats" ? "No chats yet.<br>Tap ＋ to start one." : "No groups yet. A group puts several chats in one room.<br>Tap ＋ (you need two chats first)."}</div>`;
     return;
   }
-  $("cards").innerHTML = rows.map((r) => {
+  const metro = document.body.classList.contains("metro");
+  const cardsHtml = rows.map((r) => {
+    if (metro) return metroTileHtml(r);
     const badges = (kind === "chats" && r.mode === "bypass" ? '<span class="badge m-bypass">bypass</span>' : "") +
       (kind === "chats" ? groupBadge(r.tab) + usingBadge(r) : "");
     return `<div class="card${cur && cur.id === r.id ? " sel" : ""}" data-id="${esc(r.id)}">
@@ -942,7 +2100,15 @@ async function loadList() {
         ${badges ? `<div class="meta">${badges}</div>` : ""}
       </div></div>`;
   }).join("");
-  listScroll().scrollTop = keep;
+  const cardsKey = (metro ? "m:" : "c:") + kind + ":" + cardsHtml;
+  if (cardsKey !== lastCardsKey) {
+    lastCardsKey = cardsKey;
+    const nowMs = Date.now();
+    $("cards").style.setProperty("--wp-off", `-${nowMs % 1800}ms`);
+    $("cards").style.setProperty("--bg-off", `-${nowMs % 950}ms`);
+    $("cards").innerHTML = cardsHtml;
+    listScroll().scrollTop = keep;
+  }
 }
 // what scrolls the list: the cards alone on a wide screen, all of it on a phone
 const listScroll = () => (getComputedStyle($("scroller")).display === "contents" ? $("cards") : $("scroller"));
@@ -980,11 +2146,75 @@ function route() {
   if (!m) { showList(); return; }
   openTalk(m[1] === "c" ? "chats" : "groups", m[2]);
 }
+const METRO_SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const METRO_ICONS = {
+  add: METRO_SVG('<path d="M12 5v14M5 12h14"/>'),
+  term: METRO_SVG('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 9l3 3-3 3M13 15h4"/>'),
+  grid: METRO_SVG('<rect x="4" y="4" width="6.5" height="6.5"/><rect x="13.5" y="4" width="6.5" height="6.5"/><rect x="4" y="13.5" width="6.5" height="6.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5"/>'),
+  gear: METRO_SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+  more: METRO_SVG('<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>'),
+  bellOn: METRO_SVG('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'),
+  bellOff: METRO_SVG('<path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="2" y1="2" x2="22" y2="22"/>'),
+  attach: METRO_SVG('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'),
+  chat: METRO_SVG('<path d="M4 5h16v11H8l-4 4V5z"/>'),
+};
+const bellOn = () => localStorage.getItem("notify") === "1" && Notification.permission === "granted";
+function bell() {
+  if (!("Notification" in window)) return;
+  const on = bellOn();
+  if (document.body.classList.contains("metro")) {
+    $("notify").innerHTML = on ? METRO_ICONS.bellOn : METRO_ICONS.bellOff;
+    $("notify").classList.toggle("on", on);
+  } else {
+    $("notify").textContent = on ? "🔔" : "🔕";
+    $("notify").classList.remove("on");
+  }
+  $("notify").title = on ? "notifications on: tap to turn off" : "tell me when the AI is done";
+}
+function metroApplyIcons(metro) {
+  const rb = $("remote").querySelector("button"), srb = document.querySelector("#sbhead a button");
+  if (metro) {
+    $("add").innerHTML = $("sb-add").innerHTML = METRO_ICONS.add;
+    if (rb) rb.innerHTML = METRO_ICONS.term;
+    if (srb) srb.innerHTML = METRO_ICONS.term;
+    $("stylebtn").innerHTML = $("sb-style").innerHTML = METRO_ICONS.grid;
+    $("setbtn").innerHTML = $("sb-set").innerHTML = METRO_ICONS.gear;
+    $("more").innerHTML = METRO_ICONS.more;
+    $("attach").innerHTML = METRO_ICONS.attach;
+  } else {
+    $("add").textContent = $("sb-add").textContent = "＋";
+    if (rb) rb.textContent = "⌨";
+    if (srb) srb.textContent = "⌨";
+    $("stylebtn").textContent = $("sb-style").textContent = "⊞";
+    $("setbtn").textContent = $("sb-set").textContent = "⚙";
+    $("more").textContent = "⋯";
+    $("attach").textContent = "📎";
+  }
+  bell();
+}
+function applyChatStyle(mode) {
+  const metro = mode !== "classic";
+  document.body.classList.toggle("metro", metro);
+  $("stylebtn").classList.toggle("on", metro);
+  $("sb-style").classList.toggle("on", metro);
+  const tc = document.querySelector('meta[name="theme-color"]');
+  if (tc) tc.content = metro ? "#000000" : "#0f111a";
+  metroApplyIcons(metro);
+}
+applyChatStyle(localStorage.getItem("tabit-chat-style") || "metro");
+$("stylebtn").onclick = $("sb-style").onclick = () => {
+  const next = document.body.classList.contains("metro") ? "classic" : "metro";
+  localStorage.setItem("tabit-chat-style", next);
+  applyChatStyle(next);
+  loadList();
+  if (cur && cur.meta) header(cur);
+  if (plan) planFab(plan.manager);
+};
 function showList() {
   cur = null;
   $("list").classList.add("on"); $("talk").classList.remove("on");
   $("title").textContent = "Chat"; $("back").hidden = true; $("pill").hidden = true; $("hav").hidden = true;
-  $("more").hidden = true; $("add").hidden = false; $("nearby").hidden = !NEARBY_SHOWN; $("remote").hidden = false; $("setbtn").hidden = false; $("notify").hidden = true;
+  $("more").hidden = true; $("add").hidden = false; $("nearby").hidden = !NEARBY_SHOWN; $("remote").hidden = false; $("stylebtn").hidden = false; $("setbtn").hidden = false; $("notify").hidden = true;
   loadList();
   clearInterval(listTimer);
   listTimer = setInterval(() => { if (!document.hidden && (!cur || wide.matches)) loadList(); }, 5000);
@@ -1041,11 +2271,24 @@ async function planToday() {
   const next = open.filter((x) => x.date >= today).sort((a, b) => (a.date + " " + hhmm(a.time)).localeCompare(b.date + " " + hhmm(b.time)))[0];
   const when = next && (next.date === today ? next.time || "today" : planWhen(next));
   const m = p.manager && !p.manager.gone ? p.manager : null, hv = m && avOf(m);
-  $("pltoday").innerHTML = `<b>📅 Planner</b>` + (due || late
-    ? `${due ? `<span class="n">${due} today</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
-    : `<span class="n">nothing today</span>`) +
-    (m ? `<span class="av pt-av ${hv.cls}" title="${esc(m.title)}: ${esc(m.asks ? "waiting for you" : m.state)}; tap to talk">${hv.html}${bub(m)}</span>` : "") +
-    (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
+  if (document.body.classList.contains("metro")) {
+    const total = due + late;
+    const mgrState = m ? (m.asks ? "waiting" : m.state || "idle") : "";
+    $("pltoday").innerHTML = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
+      `<div class="m-pl-main"><b>Today</b>` +
+      (due || late
+        ? `${due ? `<span class="n">${due} due</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
+        : `<span class="n">nothing today</span>`) +
+      (m ? `<span class="pt-av m-mgr-badge" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><i class="m-mgr-dot ${esc(mgrState)}"></i>MGR</span>` : "") +
+      `</div>` +
+      (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
+  } else {
+    $("pltoday").innerHTML = `<b>📅 Planner</b>` + (due || late
+      ? `${due ? `<span class="n">${due} today</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
+      : `<span class="n">nothing today</span>`) +
+      (m ? `<span class="av pt-av ${hv.cls}" title="${esc(m.title)}: ${esc(m.asks ? "waiting for you" : m.state)}; tap to talk">${hv.html}${bub(m)}</span>` : "") +
+      (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
+  }
   $("pltoday").classList.toggle("late", late > 0);
   $("pltoday").hidden = false;
 }
@@ -1060,7 +2303,12 @@ async function planChat() {
   if (location.hash !== "#p/c") return;           // gone somewhere else meanwhile
   document.body.classList.add("planchat");
   $("dlg-t").textContent = m.title || "Manager"; $("dlg-st").textContent = "";
-  const hv = avOf(m); $("dlg-av").className = "av sm " + hv.cls; $("dlg-av").innerHTML = hv.html + bub(m);
+  if (document.body.classList.contains("metro")) {
+    renderMetroAvatar($("dlg-av"), m, m.asks ? "waiting" : (m.state || "idle"), false);
+  } else {
+    delete $("dlg-av").dataset.key;
+    const hv = avOf(m); $("dlg-av").className = "av sm " + hv.cls; $("dlg-av").style.cssText = hv.style; $("dlg-av").innerHTML = hv.html + bub(m);
+  }
   openTalk("chats", m.id);
   $("plan").classList.add("on");                  // openTalk hid it: it stays behind the box
   planHead();
@@ -1102,10 +2350,19 @@ $("plfab").onclick = async () => {
   location.hash = "#p/c";
 };
 // the round button: the manager's picture and state bubble, or 💬 with no manager yet
-function planFab(r) { $("plfab").innerHTML = r ? `<span class="ic">${avOf(r).html}</span>${bub(r)}` : `<span class="ic">💬</span>`; }
+function planFab(r) {
+  const fab = $("plfab");
+  if (document.body.classList.contains("metro")) {
+    fab.style.setProperty("--tc", r ? wp8TileColor(r) : "#0078d7");
+    fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? bub(r) : ""}`;
+  } else {
+    fab.style.removeProperty("--tc");
+    fab.innerHTML = r ? `<span class="ic">${avOf(r).html}</span>${bub(r)}` : `<span class="ic">💬</span>`;
+  }
+}
 function planHead() {
   $("title").textContent = "Planner"; $("back").hidden = false; $("pill").hidden = true; $("hav").hidden = true;
-  $("more").hidden = true; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("setbtn").hidden = true; $("notify").hidden = true;
+  $("more").hidden = true; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("setbtn").hidden = true; $("notify").hidden = true;
 }
 function planSay(text, bad) { $("pl-msg").textContent = text || ""; $("pl-msg").classList.toggle("err", !!bad); }
 function planTook(out) {
@@ -1347,7 +2604,7 @@ function openTalk(k, id) {
   } else { clearInterval(listTimer); listTimer = null; }
   cur = { kind: k, id, es: null, lastSeq: 0, pending: new Set(), tools: new Map(), asks: new Map(), members: {}, codex: new Set(), firstSeq: 0, state: "idle", live: {} };
   $("list").classList.remove("on"); $("talk").classList.add("on");
-  $("back").hidden = false; $("more").hidden = false; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("setbtn").hidden = true;
+  $("back").hidden = false; $("more").hidden = false; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("setbtn").hidden = true;
   $("notify").hidden = !("Notification" in window); bell();
   $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("title").textContent = "…"; status("");
   $("chips").style.display = "none"; $("atlist").hidden = true; setReply(null);
@@ -1434,24 +2691,59 @@ function take(me, d) {
   else $("jump").style.display = "block";
 }
 
+function renderMetroAvatar(el, m, st, isGroup) {
+  const logoKey = isGroup ? "" : wp8LogoKey(m && m.emoji);
+  const logoSvg = logoKey ? WP8_LOGOS[logoKey] : "";
+  const code = tileBadgeText((m && m.title) || "CH");
+  const tc = (st === "asleep" || st === "exited") ? "" : wp8TileColor(m || {});
+  const havKey = `metro|${st}|${logoKey || code}|${tc}`;
+  el.hidden = false;
+  if (el.dataset.key !== havKey) {
+    const nowMs = Date.now();
+    const markHtml = st === "background"
+      ? '<span class="m-hav-spin"></span>'
+      : esc({ waiting: "!", ready: "✓", exited: "×" }[st] || "");
+    const sweepHtml = st === "working" ? '<span class="hav-sweep"><span></span><span></span><span></span></span>' : "";
+    const bodyHtml = logoSvg ? `<span class="m-hav-logo" aria-hidden="true">${logoSvg}</span>` : esc(code);
+    el.dataset.key = havKey;
+    el.className = "m-hav" + (st === "asleep" ? " st-asleep" : st === "exited" ? " st-exited" : "");
+    el.style.cssText = `${tc ? `--tc:${tc};` : ""}--wp-off:-${nowMs % 1800}ms;--bg-off:-${nowMs % 950}ms`;
+    el.innerHTML = `${bodyHtml}${markHtml ? `<span class="m-hav-st ${esc(st)}">${markHtml}</span>` : ""}${sweepHtml}`;
+  }
+}
+
 function header(me) {
   const m = me.meta;
   $("stop").hidden = me.state !== "working" && me.state !== "waiting";
   const exited = me.kind === "chats" && !!(m && m.tab) && me.state === "exited";
   $("exitedbar").hidden = !exited;
   if (!exited) { clearWakeTimer(); $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab"; }
+  const metro = document.body.classList.contains("metro");
   if (document.body.classList.contains("planchat")) {
     const asks = me.state === "waiting" || (me.pending && me.pending.size);
+    const stName = asks ? "waiting" : (m.asleep ? "asleep" : (me.state || "idle"));
     $("dlg-t").textContent = m.title;
-    const st = { state: me.state, asks: me.pending ? me.pending.size : 0 }, hv = avOf(m);
-    $("dlg-av").className = "av sm " + hv.cls; $("dlg-av").innerHTML = hv.html + bub(st);
-    planFab(st);
+    if (metro) {
+      renderMetroAvatar($("dlg-av"), m, stName, false);
+    } else {
+      delete $("dlg-av").dataset.key;
+      const st = { state: me.state, asks: me.pending ? me.pending.size : 0 }, hv = avOf(m);
+      $("dlg-av").className = "av sm " + hv.cls; $("dlg-av").style.cssText = hv.style; $("dlg-av").innerHTML = hv.html + bub(st);
+    }
+    planFab(Object.assign({}, m, { state: me.state, asks: me.pending ? me.pending.size : 0 }));
     $("dlg-st").className = "pill" + (asks ? " waiting" : "");
     $("dlg-st").textContent = asks ? "waiting for you" : me.state === "working" ? "working…" : "Planner chat";
     return;
   }
   $("title").textContent = m.title;
-  const hav = $("hav"); const hv = avOf(m); hav.hidden = false; hav.className = "av sm " + hv.cls; hav.style.cssText = hv.style; hav.innerHTML = hv.html + bub({ state: me.state, asks: me.pending ? me.pending.size : 0 });
+  const hav = $("hav");
+  if (metro) {
+    const st = (me.pending && me.pending.size) || me.state === "waiting" ? "waiting" : (m.asleep ? "asleep" : (me.state || "idle"));
+    renderMetroAvatar(hav, m, st, me.kind === "groups");
+  } else {
+    delete hav.dataset.key;
+    const hv = avOf(m); hav.hidden = false; hav.className = "av sm " + hv.cls; hav.style.cssText = hv.style; hav.innerHTML = hv.html + bub({ state: me.state, asks: me.pending ? me.pending.size : 0 });
+  }
   const p = $("pill");
   // the bubble on the picture says the state; only "waiting for you" is said here too
   const asks = me.state === "waiting" || (me.pending && me.pending.size);
@@ -1546,6 +2838,8 @@ function paintLive(me) {
     } else if ((q.text || "").startsWith(HANDOFF_HEAD)) {
       html += `<div class="b me queued">The recent messages, for the new AI<div class="qn">Sent when it is up` +
         `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+    } else if (q.sent) {
+      html += `<div class="b me queued">${esc(q.text)}<div class="qn">Queued: ${esc(aiName(me.meta))} reads it after its current step</div></div>`;
     } else {
       html += `<div class="b me queued">${esc(q.text)}<div class="qn">${q.held ? "Queued: the tab shows a screen (below); sent when it closes" : "Queued: Claude reads it after its current step"}` +
         `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
@@ -1916,7 +3210,14 @@ async function findOlderMine(me) {
 $("jump").onclick = () => { const b = $("msgs"); b.scrollTop = b.scrollHeight; };
 
 // --- typing -----------------------------------------------------------------
-function grow() { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + "px"; paintGhost(); }
+function grow() {
+  const t = $("text");
+  if (!t.value) { t.style.height = ""; paintGhost(); return; }
+  t.style.height = "auto";
+  const border = t.offsetHeight - t.clientHeight;
+  t.style.height = Math.min(t.scrollHeight + border, window.innerHeight * 0.4) + "px";
+  paintGhost();
+}
 // Claude's guess at the next message, as its tab shows it (faint, in the
 // box): shown faint in the empty box here too. Tab, or a tap on it, puts it in.
 function boxPlaceholder() {
@@ -2271,13 +3572,7 @@ document.addEventListener("drop", async (e) => {
   if (cur) for (const f of files) await upload(f);
 });
 
-// 🔔 on, 🔕 off: the button says which
-const bellOn = () => localStorage.getItem("notify") === "1" && Notification.permission === "granted";
-function bell() {
-  if (!("Notification" in window)) return;
-  $("notify").textContent = bellOn() ? "🔔" : "🔕";
-  $("notify").title = bellOn() ? "notifications on: tap to turn off" : "tell me when the AI is done";
-}
+// 🔔 on, 🔕 off: the button says which (bellOn/bell defined above metroApplyIcons)
 $("notify").onclick = async () => {
   if (bellOn()) { localStorage.removeItem("notify"); bell(); status("Notifications off."); return; }
   const p = await Notification.requestPermission();
@@ -2476,7 +3771,16 @@ const ago = (t) => { const d = Math.floor((Date.now() / 1000 - t) / 86400); retu
 async function profile() {
   if (!cur || !cur.meta) return;
   const m = cur.meta;
-  const hv = avOf(m), av = `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
+  const metro = document.body.classList.contains("metro");
+  const av = metro
+    ? (() => {
+        const logo = cur.kind === "groups" ? WP8_LOGOS["👥"] : wp8LogoSvg(m.emoji);
+        return `<div class="m-prof-tile" style="--tc:${wp8TileColor(m)}">${logo || esc(tileBadgeText(m.title))}</div>`;
+      })()
+    : (() => {
+        const hv = avOf(m);
+        return `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
+      })();
   if (cur.kind === "groups") {
     sheet(`<div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div>
       <div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div>
@@ -2533,7 +3837,7 @@ const settings = async (t = cur) => {
   }
   const m = t.meta;
   if (!cfg) { try { cfg = await api("api/chats"); } catch (e) { return; } }   // a chat opened straight from a link
-  const done = () => { closeSheet(); if (!cur || cur.id !== t.id) loadList(); };
+  const done = () => { closeSheet(); loadList(); };
   const gone = () => { closeSheet(); if (cur && cur.id === t.id) location.hash = ""; else loadList(); };
   if (t.kind === "groups") {
     sheet(`<h2>Group</h2><label>Name</label><input id="e-title" value="${esc(m.title)}" maxlength="80">

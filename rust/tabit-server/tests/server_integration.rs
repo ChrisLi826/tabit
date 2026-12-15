@@ -1052,3 +1052,67 @@ fn mirror_queue_tracks_claude_enqueue_dequeue_and_calm_clear() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn working_mirrored_send_surfaces_in_sent_queue_until_confirmed_or_calm() {
+    let base = temp_dir("sentq");
+    let bridge = MockBridge::new(base.clone());
+    let tx_file = base.join("tx-q2.jsonl");
+    fs::write(
+        &tx_file,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"init\"}}\n",
+    )
+    .unwrap();
+    {
+        let mut tabs = bridge.tabs.lock().unwrap();
+        let t1 = tabs.get_mut("tab-1").unwrap();
+        t1.transcript = tx_file.to_string_lossy().into_owned();
+        t1.ai_status = "working".to_string();
+    }
+    let chat = ChatService::new(bridge.clone(), base.join("sq.sock"), "chris".into());
+    let b_dyn: Arc<dyn TabitBridge> = bridge.clone();
+    let mut missed = HashMap::new();
+    let mut written_rosters = HashMap::new();
+    let mut init_chats = HashSet::new();
+
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let cid = chat.mirrored_targets()[0].0.clone();
+
+    let (code, _) = chat.handle_chats_api("POST", &[&cid, "send"], &json!({ "text": "mid-turn ping" }));
+    assert_eq!(code, 200);
+    let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    let q = view["queued"].as_array().unwrap();
+    assert_eq!(q.len(), 1, "{view}");
+    assert_eq!(q[0]["text"], "mid-turn ping");
+    assert_eq!(q[0]["sent"], true);
+
+    // If Claude also logs queue-operation enqueue, queued stays deduplicated (1 item).
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(f, r#"{{"type":"queue-operation","operation":"enqueue","content":"mid-turn ping"}}"#).unwrap();
+    }
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    assert_eq!(view["queued"].as_array().unwrap().len(), 1, "{view}");
+
+    // When dequeued / confirmed, queued clears cleanly.
+    {
+        let mut f = OpenOptions::new().append(true).open(&tx_file).unwrap();
+        writeln!(f, r#"{{"type":"queue-operation","operation":"dequeue"}}"#).unwrap();
+    }
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    let (_, view) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    assert!(view["queued"].as_array().unwrap().is_empty(), "{view}");
+
+    // Second send clears after two calm polls even if transcript has not recorded it yet.
+    let (code, _) = chat.handle_chats_api("POST", &[&cid, "send"], &json!({ "text": "another mid-turn" }));
+    assert_eq!(code, 200);
+    assert_eq!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().len(), 1);
+    bridge.tabs.lock().unwrap().get_mut("tab-1").unwrap().ai_status = "idle".to_string();
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    assert_eq!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().len(), 1);
+    MirrorPoller::tick_once(&b_dyn, &chat, None, &mut missed, &mut written_rosters, &mut init_chats);
+    assert!(chat.handle_chats_api("GET", &[&cid], &json!({})).1["queued"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::usage::{InUse, UsageBook};
 use tabit_chat::log::{EventLog, MEM_EVENTS};
 use tabit_chat::manager::{
-    answers_group, brief, from_group, leading_name, paused_notice, ChatRecord, ChatStore, GroupRecord, RouteOutcome,
+    answers_group, brief, clean_snip, from_group, leading_name, paused_notice, ChatRecord,
+    ChatStore, GroupRecord, RouteOutcome,
 };
 use tabit_chat::planner::{planner_apply, planner_parse, PlannerError};
 use tabit_chat::screen_menu::{
@@ -30,6 +31,15 @@ use tabit_chat::translate::{
 
 const MODES: &[&str] = &["ask", "edits", "plan", "bypass"];
 const MODELS: &[&str] = &["", "opus", "sonnet", "haiku", "fable"];
+
+fn norm_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn norm_typed(raw: &str) -> String {
+    let ev = typed_event(raw);
+    norm_ws(ev.get("text").and_then(|v| v.as_str()).unwrap_or(raw))
+}
 const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
 const MIRROR_CLIS: &[&str] = &["claude", "codex", "grok", "agy"];
 const MAX_SEND: usize = 20_000;
@@ -206,7 +216,9 @@ struct ChatRuntime {
     suggest: String,             // Claude's guess at the next line ("" = none): the page shows it faint
     pending: HashMap<String, PendingAsk>,
     queued: VecDeque<(String, String)>,
+    sent_queue: Vec<(String, String)>,
     tab_bg: Vec<Value>,
+    asleep: bool,
     pending_handoff: Option<String>,
     proc_stdin: Option<ChildStdin>,
     proc_pid: Option<u32>,
@@ -555,7 +567,7 @@ impl ChatService {
     }
 
     /// Update runtime status/background tasks for a mirrored chat; notifies SSE on change.
-    pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>) {
+    pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>, asleep: bool) {
         let mut st = self.inner.lock().unwrap();
         let state_mut = &mut *st;
         // the states the page knows, as Python's mirror_poll maps them: every
@@ -577,9 +589,10 @@ impl ChatService {
             } else {
                 0
             };
-            if rt.state != mapped || rt.tab_bg != bg {
+            if rt.state != mapped || rt.tab_bg != bg || rt.asleep != asleep {
                 rt.state = mapped.to_string();
                 rt.tab_bg = bg;
+                rt.asleep = asleep;
                 changed = true;
             }
             if rt.calm >= 2 {
@@ -597,6 +610,10 @@ impl ChatService {
                         let _ = Self::save_meta(&chat.log.dir, &chat.meta);
                         changed = true;
                     }
+                }
+                if !rt.sent_queue.is_empty() {
+                    rt.sent_queue.clear();
+                    changed = true;
                 }
             }
             if changed {
@@ -1085,6 +1102,7 @@ impl ChatService {
                 .get(cid)
                 .and_then(|r| r.group_turn)
                 .unwrap_or_else(|| answers_group(&chat.log.events, &group_names));
+            let mut user_norms: Vec<String> = Vec::new();
             for ev in events {
                 if let Some(mut m) = ev.as_object().cloned() {
                     let is_user = m.get("t").and_then(|v| v.as_str()) == Some("user");
@@ -1093,6 +1111,10 @@ impl ChatService {
                         let txt = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
                         if !txt.trim_start().starts_with("[from @") {
                             clear_handoff = true;
+                        }
+                        let norm = norm_ws(txt);
+                        if !norm.is_empty() {
+                            user_norms.push(norm);
                         }
                     }
                     if !is_replay {
@@ -1120,9 +1142,24 @@ impl ChatService {
                     }
                 }
             }
+            let mirror_q_norms: HashSet<String> = new_queue.iter().map(|s| norm_typed(s)).collect();
+            let mirror_q_keys: HashSet<String> = new_queue.iter().map(|s| queue_key(s)).collect();
             let rt = state.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
             rt.group_turn = Some(group_turn);
-            if queue_changed {
+            let mut sent_changed = false;
+            if !rt.sent_queue.is_empty() && (!mirror_q_norms.is_empty() || !user_norms.is_empty()) {
+                let before = rt.sent_queue.len();
+                rt.sent_queue.retain(|(k, t)| {
+                    !mirror_q_keys.contains(k) && !mirror_q_norms.contains(&norm_typed(t))
+                });
+                for un in &user_norms {
+                    if let Some(pos) = rt.sent_queue.iter().position(|(_, t)| norm_typed(t) == *un) {
+                        rt.sent_queue.remove(pos);
+                    }
+                }
+                sent_changed = rt.sent_queue.len() != before;
+            }
+            if queue_changed || sent_changed {
                 rt.live_ver += 1;
             }
         }
@@ -2255,7 +2292,16 @@ when you have read it.",
             .values()
             .map(|c| {
                 let rt = st.rt.get(&c.id);
-                c.summary(Self::shown_state(rt), rt.map(|r| r.pending.len()).unwrap_or(0))
+                let mut sum = c.summary(
+                    Self::shown_state(rt),
+                    rt.map(|r| r.pending.len()).unwrap_or(0),
+                );
+                if let Some(obj) = sum.as_object_mut() {
+                    obj.insert("asleep".into(), json!(rt.is_some_and(|r| r.asleep)));
+                    obj.insert("bg_count".into(), json!(rt.map(|r| r.tab_bg.len()).unwrap_or(0)));
+                    obj.insert("ask_text".into(), json!(Self::ask_preview(rt)));
+                }
+                sum
             })
             .collect();
         let at_names: HashMap<String, String> = Self::tab_names_locked(&st)
@@ -2354,6 +2400,34 @@ when you have read it.",
         out
     }
 
+    fn ask_preview(rt: Option<&ChatRuntime>) -> String {
+        let Some(ev) = rt.and_then(|r| r.pending.values().next()).map(|p| &p.ev) else {
+            return String::new();
+        };
+        let raw = ev
+            .get("questions")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|q| q.get("question"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                ev.get("summary")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| {
+                ev.get("tool")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|t| format!("Use {t}"))
+            })
+            .unwrap_or_default();
+        clean_snip(&raw, 100)
+    }
+
     /// The state a page shows: a chat with a question open waits for you.
     fn shown_state(rt: Option<&ChatRuntime>) -> &str {
         match rt {
@@ -2378,6 +2452,8 @@ when you have read it.",
             .and_then(|v| v.as_str())
             .unwrap_or("claude");
         let mut queued: Vec<Value> = Vec::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        let mut seen_norms: HashSet<String> = HashSet::new();
         if chat.mirrored() && cli == "claude" {
             if let Some(arr) = chat
                 .meta
@@ -2397,14 +2473,33 @@ when you have read it.",
                         continue;
                     }
                     let mut ev = typed_event(text);
+                    let k = queue_key(text);
+                    let norm = norm_ws(ev.get("text").and_then(|v| v.as_str()).unwrap_or(text));
+                    seen_keys.insert(k.clone());
+                    seen_norms.insert(norm);
                     if let Some(m) = ev.as_object_mut() {
-                        m.insert("key".into(), json!(queue_key(text)));
+                        m.insert("key".into(), json!(k));
                     }
                     queued.push(ev);
                 }
             }
         }
         if let Some(r) = rt {
+            for (k, t) in &r.sent_queue {
+                if seen_keys.contains(k) {
+                    continue;
+                }
+                let mut ev = typed_event(t);
+                let norm = norm_ws(ev.get("text").and_then(|v| v.as_str()).unwrap_or(t));
+                if seen_norms.contains(&norm) {
+                    continue;
+                }
+                if let Some(m) = ev.as_object_mut() {
+                    m.insert("key".into(), json!(format!("sent-{k}")));
+                    m.insert("sent".into(), json!(true));
+                }
+                queued.push(ev);
+            }
             for (k, t) in &r.queued {
                 let mut ev = typed_event(t);
                 if let Some(m) = ev.as_object_mut() {
@@ -2449,6 +2544,14 @@ when you have read it.",
             .chars()
             .take(120)
             .collect();
+        let last_user_snip = g
+            .log
+            .summary_last_user()
+            .as_ref()
+            .and_then(|e| e.get("text"))
+            .and_then(|v| v.as_str())
+            .map(|s| clean_snip(s, 120))
+            .unwrap_or_default();
         let mut members = Vec::new();
         let mut asks = 0usize;
         let mut state = "idle";
@@ -2492,6 +2595,7 @@ when you have read it.",
             "members": members,
             "updated": updated,
             "last": last_snip,
+            "last_user": last_user_snip,
             "asks": asks,
             "state": state,
             "paused": g.paused,
@@ -3001,10 +3105,19 @@ when you have read it.",
             if code != 200 {
                 return (code, out);
             }
-            if used_ho {
+            let track_sent = hstatus == "working"
+                && !payload.trim().is_empty()
+                && !payload.trim_start().starts_with("[from @")
+                && !starts_not_typed(payload.trim_start());
+            if used_ho || track_sent {
                 let mut st = self.inner.lock().unwrap();
-                if let Some(r) = st.rt.get_mut(cid) {
+                let r = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+                if used_ho {
                     r.pending_handoff = None;
+                }
+                if track_sent {
+                    r.sent_queue.push((queue_key(&payload), payload));
+                    r.live_ver += 1;
                 }
             }
             self.cond.notify_all();

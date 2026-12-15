@@ -1,13 +1,34 @@
 //! ChatStore / GroupRecord persistence matching `~/.local/share/tabit/chats/`.
 
 use crate::log::EventLog;
-use crate::translate::{ai_label, mention_body, mentions, FILE_TOOLS, MAX_HOPS};
+use crate::translate::{ai_label, mention_body, mentions, FILE_TOOLS, HANDOFF_SEP, MAX_HOPS};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Collapse whitespace, strip any prepended handoff block, and bound to `max_chars`.
+pub fn clean_snip(raw: &str, max_chars: usize) -> String {
+    let body = match raw.rfind(HANDOFF_SEP) {
+        Some(idx) => {
+            let after = raw[idx + HANDOFF_SEP.len()..].trim();
+            if after.is_empty() {
+                raw
+            } else {
+                after
+            }
+        }
+        None => raw,
+    };
+    body.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
 
 fn now_epoch() -> f64 {
     SystemTime::now()
@@ -47,6 +68,14 @@ impl ChatRecord {
             .chars()
             .take(120)
             .collect();
+        let last_user_snip = self
+            .log
+            .summary_last_user()
+            .as_ref()
+            .and_then(|e| e.get("text"))
+            .and_then(|v| v.as_str())
+            .map(|s| clean_snip(s, 120))
+            .unwrap_or_default();
         let account = if self.mirrored() {
             self.meta
                 .get("tab")
@@ -72,6 +101,7 @@ impl ChatRecord {
             "state": state,
             "updated": updated,
             "last": last_snip,
+            "last_user": last_user_snip,
             "asks": asks,
             "default": self.meta.get("default").and_then(|v| v.as_bool()).unwrap_or(false),
             "emoji": self.meta.get("emoji").cloned().unwrap_or_else(|| json!("")),
@@ -702,5 +732,38 @@ To only mention a member, write its name without @. Only talk to them when you n
         assert_eq!(leading_name("@tabit.py is broken"), None);
         assert_eq!(leading_name("hi @bob"), None);
         assert_eq!(leading_name("@"), None);
+    }
+
+    #[test]
+    fn summary_last_user_tracks_direct_questions_and_strips_handoff() {
+        let dir = temp_dir("last-user");
+        let mut log = EventLog::load_from_dir(&dir);
+        let mut u1 = Map::new();
+        u1.insert("t".into(), json!("user"));
+        u1.insert("text".into(), json!(format!("[tabit handoff] old context{HANDOFF_SEP}Fix\n  codex enter")));
+        log.emit(u1);
+        let mut a1 = Map::new();
+        a1.insert("t".into(), json!("text"));
+        a1.insert("text".into(), json!("Done patching paste."));
+        log.emit(a1);
+        let mut relay = Map::new();
+        relay.insert("t".into(), json!("user"));
+        relay.insert("text".into(), json!("[from @peer]: ping"));
+        log.emit(relay);
+
+        let rec = ChatRecord { id: "c1".into(), meta: Map::new(), log };
+        let sum = rec.summary("idle", 0);
+        assert_eq!(sum["last_user"], "Fix codex enter");
+        assert_eq!(sum["last"], "[from @peer]: ping");
+
+        // Falls back to peer relay if no direct user question exists.
+        let dir2 = temp_dir("last-user-fallback");
+        let mut log2 = EventLog::load_from_dir(&dir2);
+        let mut relay2 = Map::new();
+        relay2.insert("t".into(), json!("user"));
+        relay2.insert("text".into(), json!("[from @alice]: please inspect"));
+        log2.emit(relay2);
+        let rec2 = ChatRecord { id: "c2".into(), meta: Map::new(), log: log2 };
+        assert_eq!(rec2.summary("idle", 0)["last_user"], "[from @alice]: please inspect");
     }
 }
