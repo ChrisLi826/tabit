@@ -74,7 +74,7 @@
   #scroller #cards { flex: none; overflow: visible; }
   #top { display: flex; flex-direction: column; flex: none; transform-origin: 50% 100%;
          opacity: calc(1 - var(--fold, 0)); transform: scale(calc(1 - .45 * var(--fold, 0))); }
-  .card { display: flex; gap: 14px; align-items: center; border-radius: 16px; padding: 11px 8px; cursor: pointer; transition: background .12s; }
+  .card { display: flex; gap: 14px; align-items: center; border-radius: 16px; padding: 11px 8px; cursor: pointer; user-select: none; transition: background .12s; }
   .card:active { background: #ffffff0f; }
   .av { position: relative; flex: none; width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
         font-size: 40px; line-height: 1; }
@@ -120,7 +120,7 @@
   .pl-item { display: flex; align-items: flex-start; gap: 4px; margin: 0 0 8px; padding: 6px 12px 8px 2px; border-radius: 14px;
              background: var(--panel); border: 1px solid #ffffff0a; cursor: pointer; }
   .pl-item:active { background: #262b45; }
-  .pl-tick { flex: none; width: 40px; height: 32px; padding: 0; border: 0; background: none; font-size: 22px; color: var(--blue); }
+  .pl-tick { flex: none; width: 40px; height: 40px; margin: -4px 0; padding: 0; border: 0; background: none; font-size: 22px; color: var(--blue); }
   .pl-body { flex: 1; min-width: 0; padding-top: 4px; }
   .pl-t { overflow-wrap: anywhere; font-size: calc(16px * var(--fs, 1)); line-height: 1.35; }
   .pl-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -141,14 +141,34 @@
   .pl-item.done .pl-t { color: var(--dim); text-decoration: line-through; }
   .pl-item.hold .pl-t, .pl-item.hold .pl-tick { color: var(--dim); }
   #sheet .pl-row > div, #plnew .pl-row > div, .pl-edit .pl-row > div { flex: 1; min-width: 0; }
-  #plnew .plx, .pl-edit .plx { width: 34px; height: 34px; padding: 0; border-radius: 50%; }
+  #plnew .plx, .pl-edit .plx { width: 40px; height: 40px; padding: 0; border-radius: 50%; }
   #plnew .pl-notes, .pl-edit .pl-notes { margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow-y: auto; }
   #plnew .pl-note, .pl-edit .pl-note { background: var(--panel); border-radius: 12px; padding: 6px 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
   #plnew .pl-note .hint, .pl-edit .pl-note .hint { margin: 0 0 2px; }
   .pl-note a.path code { color: var(--cyan); }    /* a file in a comment opens over the page */
   .pl-edit textarea#pe-desc { min-height: 5.5em; resize: vertical; }
+  /* sub-items: a checklist in an open card; the card shows done/total */
+  .pl-edit .pl-subs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+  .pl-sub { display: flex; align-items: flex-start; gap: 2px; padding: 0 8px 0 0; border-radius: 10px; background: var(--panel); }
+  .pl-subtick { flex: none; width: 40px; height: 40px; padding: 0; border: 0; background: none; font-size: 20px; color: var(--blue); }
+  .pl-subbody { flex: 1; min-width: 0; padding: 9px 0; cursor: pointer; }
+  .pl-subt { overflow-wrap: anywhere; line-height: 1.35; }
+  .pl-sub.done .pl-subt { color: var(--dim); text-decoration: line-through; }
+  .pl-sub.paused .pl-subt, .pl-sub.paused .pl-subtick { color: var(--dim); }
+  .pl-sub .pl-meta { margin-top: 4px; }
+  .pl-item.editing .pl-sub .pl-meta:not(:empty) { display: flex; }      /* the open card hides its own chips, not its sub-items' */
+  .pl-sub.open-sub { outline: 1.5px solid var(--plbox); }
+  .pl-subedit { cursor: default; padding: 2px 0 8px; }
+  .pl-subedit textarea { min-height: 3em; resize: vertical; }
+  .pl-when.pl-prog { color: var(--blue); background: #7aa2f71f; }
+  .pl-when.pl-prog.all { color: var(--green, #9ece6a); background: #9ece6a1f; }
   .pl-who { border: 0; cursor: pointer; color: var(--blue); background: #7aa2f71f; font: inherit; font-size: calc(12px * var(--fs, 1)); }
-  .pl-who.gone { color: var(--dim); background: #ffffff0d; text-decoration: line-through; cursor: default; }
+  /* @tab with no chat bound to it (the tab is not open): dimmed, dashed, a hollow dot, its title says so */
+  .pl-who.gone { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px #ffffff33; cursor: default; }
+  .pl-who.gone::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; vertical-align: 1px;
+                         border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+  .pl-who { position: relative; }
+  @media (pointer: coarse) { .pl-who::after { content: ""; position: absolute; inset: -10px -3px; } }   /* a 40px tap target */
   #sheet .pl-tabs, #plnew .pl-tabs, .pl-edit .pl-tabs { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; }
   #sheet .pl-tabs button, #plnew .pl-tabs button, .pl-edit .pl-tabs button { padding: 5px 10px; border-radius: 99px; font-size: calc(13px * var(--fs, 1)); }
   #sheet .pl-tabs button.on, #plnew .pl-tabs button.on, .pl-edit .pl-tabs button.on { background: var(--blue); color: #111; border: 0; }
@@ -158,7 +178,28 @@
   .pl-row { display: flex; gap: 8px; }
   .pl-row input { flex: 1; min-width: 0; }
   #pl-msg { flex: none; padding: 8px 14px 0; font-size: calc(13px * var(--fs, 1)); color: var(--dim); } #pl-msg:empty { display: none; } #pl-msg.err { color: var(--red); }
-  #pl-list { padding-bottom: calc(96px + env(safe-area-inset-bottom)) !important; }   /* the last card clears the round button */
+  #pl-list { padding-bottom: calc(var(--plfab-clear) + env(safe-area-inset-bottom)) !important;   /* the last card clears the round buttons */
+             scroll-padding-bottom: calc(var(--plfab-clear) + env(safe-area-inset-bottom)); }
+  :root { --plfab-clear: 112px; }         /* 24px + the 56px button + 32px of air */
+  /* priority and state as a colour on the card's left edge (classic: an inset line; metro: a solid bar) */
+  :root { --pl-urgent: var(--red); --pl-important: var(--orange); --pl-medium: #7aa2f7; --pl-low: #565f89; --pl-hold: #565f89; --pl-late: var(--red); --pl-done: var(--green); }
+  .pl-item { --pl-acc: transparent; box-shadow: inset 3px 0 0 var(--pl-acc); }
+  #pl-list .pl-item:has(.pri-urgent), #pl-list h4.h-urgent ~ .pl-item { --pl-acc: var(--pl-urgent); }
+  #pl-list .pl-item:has(.pri-important), #pl-list h4.h-important ~ .pl-item { --pl-acc: var(--pl-important); }
+  #pl-list h4.h-medium ~ .pl-item { --pl-acc: var(--pl-medium); }
+  #pl-list .pl-item:has(.pri-low), #pl-list h4.h-low ~ .pl-item { --pl-acc: var(--pl-low); }
+  #pl-list h4:not([class]) ~ .pl-item, #pl-list .pl-item.hold { --pl-acc: var(--pl-hold); }
+  #pl-list .pl-item:has(.pl-when.late) { --pl-acc: var(--pl-late); }
+  #pl-list .pl-item.done { --pl-acc: var(--pl-done); }
+  /* an open card uses the card's whole width for its fields, not only the part right of the tick */
+  .pl-item.editing .pl-edit { margin-left: -34px; }
+  .pl-subedit { margin-left: -32px; }                  /* and so does an open sub-item */
+  .pl-item.editing .pl-sub { background: #ffffff0a; }
+  .pl-sub.paused { box-shadow: inset 3px 0 0 var(--pl-hold); }
+  .pl-edit .acts button, .pl-edit .pl-row button, #plnew .acts button, #plnew .pl-row button { min-height: 44px; }
+  .pl-edit label.check, #plnew label.check { min-height: 40px; margin: 4px 0; }
+  #sheet .pl-tabs button, #plnew .pl-tabs button, .pl-edit .pl-tabs button { min-height: 40px; }
+  #plan button:focus-visible, #plnew button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
   /* #p/c: the manager's conversation floats over the Planner, a box at the
      lower right on a wide screen and a sheet from the bottom on a phone */
@@ -385,13 +426,13 @@
      from the bottom on a phone, a box in the middle on a wide screen */
   #sheet .in, #sheet2 .in { background: var(--bg); border: 1.5px solid var(--plbox); border-bottom: 0; border-radius: 20px 20px 0 0;
                box-shadow: var(--plshadow); width: 100%; max-width: 560px;
-               max-height: 92vh; overflow-y: auto; padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); }
+               max-height: 92vh; max-height: 92dvh; overflow-y: auto; padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); }
   #sheet .in > :is(h2, h3):first-child, #sheet2 .in > :is(h2, h3):first-child {
                position: sticky; top: -14px; z-index: 2; margin: -14px -16px 10px; padding: 13px 16px;
                background: #232842; border-bottom: 1px solid var(--plbox); }
   @media (min-width: 900px) {
     #sheet, #sheet2 { align-items: center; }
-    #sheet .in, #sheet2 .in { border-bottom: 1.5px solid var(--plbox); border-radius: 18px; max-height: 86vh;
+    #sheet .in, #sheet2 .in { border-bottom: 1.5px solid var(--plbox); border-radius: 18px; max-height: 86vh; max-height: 86dvh;
                               padding-bottom: 16px; animation: plpop .16s ease-out; transform-origin: 50% 50%; }
   }
   #sheet h2, #sheet2 h2 { margin: 0 0 10px; font-size: calc(18px * var(--fs, 1)); }
@@ -479,16 +520,20 @@
   #sheet .in:not(.sheet-flex) > .acts:last-child,
   #sheet .in:not(.sheet-flex) > .row:last-child {
     position: sticky;
-    bottom: -16px;
+    bottom: calc(-16px - env(safe-area-inset-bottom));
     z-index: 2;
-    margin: 14px -16px -16px;
+    margin: 14px -16px calc(-16px - env(safe-area-inset-bottom));
     padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
     background: var(--bg);
     border-top: 1px solid var(--line);
   }
   @media (min-width: 900px) {
     #sheet .in:not(.sheet-flex) > .acts:last-child,
-    #sheet .in:not(.sheet-flex) > .row:last-child { padding-bottom: 14px; }
+    #sheet .in:not(.sheet-flex) > .row:last-child {
+      bottom: -16px;
+      margin-bottom: -16px;
+      padding-bottom: 14px;
+    }
   }
   .hint { color: var(--dim); font-size: calc(12.5px * var(--fs, 1)); margin-top: 4px; }
   .hint.warn { color: var(--red); }
@@ -740,7 +785,7 @@
     gap: 8px;
   }
   body.metro #pltoday .m-pl-tag {
-    font-size: 10px;
+    font-size: calc(10px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .06em;
     text-transform: uppercase;
@@ -748,7 +793,7 @@
     background: rgba(0, 0, 0, 0.26);
   }
   body.metro #pltoday .m-pl-num {
-    font-size: 24px;
+    font-size: calc(24px * var(--fs, 1));
     font-weight: 200;
     line-height: .9;
     margin-left: auto;
@@ -785,7 +830,6 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-rows: max-content;
-    grid-auto-flow: dense;
     gap: 8px;
     padding: 6px 14px calc(20px + env(safe-area-inset-bottom));
     align-content: start;
@@ -799,7 +843,7 @@
     justify-content: space-between;
     gap: 4px;
     min-width: 0;
-    min-height: 118px;
+    min-height: 126px;
     margin: 0;
     padding: 9px 10px;
     border-radius: 0;
@@ -855,7 +899,7 @@
   }
   body.metro .t-tags { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: nowrap; }
   body.metro .t-cli {
-    font-size: 9.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .06em;
     text-transform: uppercase;
@@ -866,7 +910,7 @@
   }
   body.metro .t-cli.has-ac {
     background: var(--ac, rgba(0, 0, 0, 0.30));
-    color: #ffffff;
+    color: var(--ac-fg, #ffffff);
     padding: 1px 5px;
     border: 1px solid rgba(255, 255, 255, 0.50);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -874,12 +918,13 @@
   body.metro .st-asleep .t-cli.has-ac,
   body.metro .st-exited .t-cli.has-ac {
     background: rgba(0, 0, 0, 0.36);
+    color: inherit;
     border: 0;
     border-left: 3px solid var(--ac, #666666);
     box-shadow: none;
   }
   body.metro .t-bypass {
-    font-size: 9px;
+    font-size: calc(9px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .05em;
     text-transform: uppercase;
@@ -888,14 +933,14 @@
     color: #ffffff;
   }
   body.metro .t-badge-num {
-    font-size: 22px;
+    font-size: calc(22px * var(--fs, 1));
     font-weight: 200;
     line-height: .9;
     letter-spacing: -.03em;
     flex: none;
   }
   body.metro .t-time {
-    font-size: 10.5px;
+    font-size: calc(11.5px * var(--fs, 1));
     color: rgba(255, 255, 255, 0.80);
     white-space: nowrap;
     flex: none;
@@ -990,8 +1035,8 @@
     overflow: hidden;
   }
   body.metro .t-q {
-    font-size: calc(12px * var(--fs, 1));
-    line-height: 1.26;
+    font-size: calc(13.5px * var(--fs, 1));
+    line-height: 1.28;
     color: #ffffff;
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -1006,7 +1051,7 @@
   body.metro .t-q.t-empty { opacity: .76; }
   body.metro .q-tag {
     display: inline-block;
-    font-size: 9px;
+    font-size: calc(10px * var(--fs, 1));
     font-weight: 800;
     line-height: 1.2;
     padding: 1px 4px;
@@ -1018,7 +1063,7 @@
   }
   body.metro .t-wait {
     margin-top: 3px;
-    font-size: calc(11px * var(--fs, 1));
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
     color: #fff7e8;
     white-space: nowrap;
@@ -1046,14 +1091,14 @@
   body.metro .t-title {
     flex: 1;
     min-width: 0;
-    font-size: calc(13.5px * var(--fs, 1));
+    font-size: calc(15px * var(--fs, 1));
     font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   body.metro .t-state-tag {
-    font-size: 9.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: .05em;
@@ -1065,6 +1110,7 @@
     white-space: nowrap;
   }
   body.metro .card.mtile .more {
+    position: relative;
     flex: none;
     width: 22px;
     height: 22px;
@@ -1074,6 +1120,11 @@
     color: rgba(255, 255, 255, 0.85);
     border: 0;
     border-radius: 0;
+  }
+  body.metro .card.mtile .more::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
   }
 
   /* Metro Chat Room Styling & Unified Sharp Controls */
@@ -1184,7 +1235,7 @@
     background: #1a1a1a;
     color: #d0d0d0;
     text-transform: uppercase;
-    font-size: 10px;
+    font-size: calc(10px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .05em;
   }
@@ -1204,6 +1255,134 @@
     background: #141414;
     border-bottom: 1px solid #242424;
   }
+
+  /* Planner list, cards and the open card: the tiles' and Settings sheet's language
+     (square corners, flat fills, a solid colour bar for priority and state) */
+  body.metro {
+    --pl-urgent: #e51400; --pl-important: #b34a00; --pl-medium: #0078d7; --pl-low: #647687; --pl-hold: #76608a;
+    --pl-late: #c43e1c; --pl-done: #107c10;
+  }
+  body.metro #pl-list h3,
+  body.metro #pl-list summary {
+    margin: 22px 0 8px;
+    font-size: calc(24px * var(--fs, 1));
+    font-weight: 300;
+    letter-spacing: -.01em;
+    text-transform: lowercase;
+    color: #ffffff;
+  }
+  body.metro #pl-list > h3:first-child { margin-top: 8px; }
+  body.metro #pl-list h4 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 0 6px;
+    font-size: calc(11px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #e6e6e6;
+  }
+  body.metro #pl-list h4::before { content: ""; width: 10px; height: 10px; background: var(--h-acc, var(--pl-hold)); }
+  body.metro #pl-list h4.h-urgent { --h-acc: var(--pl-urgent); }
+  body.metro #pl-list h4.h-important { --h-acc: var(--pl-important); }
+  body.metro #pl-list h4.h-medium { --h-acc: var(--pl-medium); }
+  body.metro #pl-list h4.h-low { --h-acc: var(--pl-low); }
+  body.metro .pl-item {
+    margin-bottom: 6px;
+    padding: 8px 12px 10px 0;
+    border-radius: 0;
+    background: #141414;
+    border: 0;
+    border-left: 4px solid var(--pl-acc);
+    box-shadow: none;
+  }
+  body.metro .pl-item:hover { background: #1a1a1a; }
+  body.metro .pl-item:active { background: #1f1f1f; }
+  body.metro .pl-item.editing {
+    background: #0c0c0c;
+    border: 1px solid #303030;
+    border-left: 4px solid var(--pl-acc);
+    box-shadow: none;
+  }
+  body.metro .pl-item.editing .pl-t { font-weight: 600; }
+  body.metro .pl-item.done .pl-t { color: rgba(255, 255, 255, 0.6); }
+  /* a check box drawn as a flat square; the glyph stays in the button for screen readers */
+  body.metro #plan :is(.pl-tick, .pl-subtick) { display: grid; place-items: center; font-size: 0; color: #ffffff; }
+  body.metro #plan :is(.pl-tick, .pl-subtick)::before {
+    content: "";
+    width: 20px;
+    height: 20px;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+  }
+  body.metro #plan :is(.pl-item.done > .pl-tick, .pl-sub.done > .pl-subtick)::before {
+    border-color: #0078d7;
+    background: #0078d7 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='square'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 16px no-repeat;
+  }
+  body.metro #plan :is(.pl-item.hold > .pl-tick, .pl-sub.paused > .pl-subtick)::before { border-style: dashed; border-color: rgba(255, 255, 255, 0.6); }
+  body.metro #plan button:focus-visible,
+  body.metro #plnew button:focus-visible { outline: 2px solid #ffffff; outline-offset: -2px; }
+  body.metro :is(.pl-edit, #plnew) label.check input {
+    appearance: none;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 0;
+    background: none;
+  }
+  body.metro :is(.pl-edit, #plnew) label.check input:checked { border-color: #0078d7; background: #0078d7 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='square'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 16px no-repeat; }
+  body.metro :is(.pl-edit, #plnew) label.check input:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+  /* chips: flat squares; colour only where it means something */
+  body.metro .pl-when {
+    border-radius: 0;
+    padding: 2px 7px;
+    background: #262626;
+    color: #e6e6e6;
+    font-size: calc(11.5px * var(--fs, 1));
+    font-weight: 600;
+    line-height: 1.45;
+  }
+  body.metro .pl-when.late { background: var(--pl-late); color: #ffffff; }
+  body.metro .pl-when:is(.pri-urgent, .pri-important, .pri-low),
+  body.metro .pl-sub.paused .pl-meta > .pl-when:first-child {
+    font-size: calc(10.5px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+  body.metro .pl-when.pri-urgent { background: var(--pl-urgent); color: #ffffff; }
+  body.metro .pl-when.pri-important { background: var(--pl-important); color: #ffffff; }
+  body.metro .pl-when.pri-low { background: none; box-shadow: inset 0 0 0 1px #4a4a4a; color: rgba(255, 255, 255, 0.75); }
+  body.metro .pl-sub.paused .pl-meta > .pl-when:first-child { background: var(--pl-hold); color: #ffffff; }   /* "on hold" */
+  body.metro .pl-when.pl-prog { background: #0078d7; color: #ffffff; }
+  body.metro .pl-when.pl-prog.all { background: var(--pl-done); }
+  body.metro .pl-who { color: #8cc8ff; }
+  body.metro .pl-who:not(.gone):hover { background: #333333; }
+  body.metro .pl-who.gone { background: none; color: rgba(255, 255, 255, 0.68); box-shadow: inset 0 0 0 1px #4a4a4a; }
+  body.metro .pl-who.gone::before { border-radius: 0; }
+  /* the open card's parts */
+  body.metro .pl-edit .plx,
+  body.metro #plnew .plx {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #333333;
+    color: #ffffff;
+  }
+  body.metro :is(#plnew, .pl-edit) .pl-tabs button {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #2c2c2c;
+    color: #d0d0d0;
+  }
+  body.metro :is(#plnew, .pl-edit) .pl-tabs button.on { background: #0078d7; border-color: #0078d7; color: #ffffff; }
+  body.metro .pl-sub { border-radius: 0; background: #141414; border-left: 3px solid transparent; box-shadow: none; }
+  body.metro .pl-sub.paused { border-left-color: var(--pl-hold); }
+  body.metro .pl-sub.done .pl-subt { color: rgba(255, 255, 255, 0.6); }
+  body.metro .pl-sub.open-sub { outline: 2px solid #0078d7; outline-offset: -2px; }
+  body.metro .pl-subedit { padding: 2px 0 10px; }
+  body.metro :is(#plnew, .pl-edit) .pl-note { border-radius: 0; background: #1b1b1b; border-left: 3px solid #0078d7; }
   body.metro #pick .big { display: none; }
   body.metro .m-hav {
     position: relative;
@@ -1289,28 +1468,51 @@
   body.metro .m-hav .hav-sweep span:nth-child(2) { animation-delay: calc(var(--wp-off, 0ms) - 1620ms); opacity: .75; }
   body.metro .m-hav .hav-sweep span:nth-child(3) { animation-delay: calc(var(--wp-off, 0ms) - 1440ms); opacity: .48; }
   body.metro #pltoday .m-mgr-badge {
+    position: relative;
     width: auto;
     height: auto;
-    font-size: 10px;
+    font-size: calc(10.5px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .06em;
-    padding: 2px 6px;
+    padding: 2px 7px 2px 2px;
     border-radius: 0;
     background: rgba(0, 0, 0, 0.28);
     color: #ffffff;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     margin-left: auto;
+    flex: none;
   }
-  body.metro #pltoday .m-mgr-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #ffffff;
+  body.metro #pltoday .m-mgr-badge.has-bub { gap: 10px; }
+  body.metro #pltoday .m-mgr-badge:hover { background: rgba(0, 0, 0, 0.44); }
+  body.metro #pltoday .m-mgr-tile {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    background: var(--tc, #6a00ff);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.35);
   }
-  body.metro #pltoday .m-mgr-dot.working { background: #bb9af7; }
-  body.metro #pltoday .m-mgr-dot.waiting { background: #ff9e64; }
+  body.metro #pltoday .m-mgr-tile .ic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  body.metro #pltoday .m-mgr-tile .ic svg { width: 15px; height: 15px; display: block; }
+  body.metro #pltoday .m-mgr-tile .bub {
+    position: absolute;
+    right: -9px;
+    top: -7px;
+    width: 20px;
+    height: 17px;
+    z-index: 1;
+  }
+  body.metro #pltoday .m-mgr-tile .bub b { font-size: 9px; gap: 1px; }
+  body.metro #pltoday .m-mgr-tile .bub i { width: 2px; height: 2px; }
   body.metro .t-logo {
     width: 16px;
     height: 16px;
@@ -1374,7 +1576,8 @@
   body.metro #sheet select,
   body.metro #sheet textarea,
   body.metro #sheet2 input,
-  body.metro #sheet2 select {
+  body.metro #sheet2 select,
+  body.metro :is(.pl-edit, #plnew) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), select, textarea) {
     border-radius: 0;
     background: #141414;
     border: 1px solid #333333;
@@ -1384,22 +1587,26 @@
   body.metro #sheet select:focus,
   body.metro #sheet textarea:focus,
   body.metro #sheet2 input:focus,
-  body.metro #sheet2 select:focus {
+  body.metro #sheet2 select:focus,
+  body.metro :is(.pl-edit, #plnew) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), select, textarea):focus {
     border-color: #0078d7;
     outline: none;
   }
-  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])) {
+  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])),
+  body.metro :where(.pl-edit, #plnew) :where(.acts, .pl-row) button {
     border-radius: 0;
     background: #1f1f1f;
     border: 1px solid #3a3a3a;
     color: #e8e8e8;
   }
-  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])):hover {
+  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])):hover,
+  body.metro :where(.pl-edit, #plnew) :where(.acts, .pl-row) button:hover {
     background: #2c2c2c;
     border-color: #525252;
   }
   body.metro #sheet button.primary,
   body.metro #sheet2 button.primary,
+  body.metro :is(.pl-edit, #plnew) button.primary,
   body.metro #sheet .go,
   body.metro #sheet .btnlink,
   body.metro #sheet .tsize button.sel {
@@ -1411,6 +1618,7 @@
   }
   body.metro #sheet button.primary:hover,
   body.metro #sheet2 button.primary:hover,
+  body.metro :is(.pl-edit, #plnew) button.primary:hover,
   body.metro #sheet .go:hover,
   body.metro #sheet .btnlink:hover {
     background: #1084e0;
@@ -1418,6 +1626,7 @@
   }
   body.metro #sheet button.danger,
   body.metro #sheet2 button.danger,
+  body.metro :is(.pl-edit, #plnew) button.danger,
   body.metro #sheet #supclean,
   body.metro #sheet .bgrow button {
     background: #c50f1f;
@@ -1427,6 +1636,7 @@
   }
   body.metro #sheet button.danger:hover,
   body.metro #sheet2 button.danger:hover,
+  body.metro :is(.pl-edit, #plnew) button.danger:hover,
   body.metro #sheet #supclean:hover,
   body.metro #sheet .bgrow button:hover {
     background: #e51400;
@@ -1727,6 +1937,7 @@
     min-width: 185px;
     max-width: 240px;
     max-height: 70vh;
+    max-height: 70dvh;
     overflow-y: auto;
     padding: 5px 0;
     background: var(--panel);
@@ -1741,6 +1952,7 @@
   @media (max-width: 540px) {
     #ctxmenu {
       max-height: 75vh;
+      max-height: calc(100dvh - 16px);
       overflow-y: auto;
     }
     .ctx-sub {
@@ -1810,7 +2022,7 @@
     font-size: 11px;
     font-weight: 700;
     letter-spacing: .05em;
-    color: #fff;
+    color: var(--ac-fg, #ffffff);
     background: var(--ac, #0078d7);
   }
   .ac-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -1931,7 +2143,7 @@
 </main>
 <div id="sheet"><div class="in" id="sheetin"></div></div>
 <div id="sheet2"><div class="in" id="sheet2in"></div></div>
-<div id="ctxmenu" role="menu" aria-hidden="true"></div>
+<div id="ctxmenu" role="menu" aria-hidden="true" tabindex="-1"></div>
 <div id="ctxtoast" role="status" aria-live="polite"></div>
 <dialog id="viewer"><div class="vbar"><span id="vname"></span><a id="vnew" target="_blank" rel="noopener" title="open in a new window">↗</a><button id="vclose" type="button" title="close (Esc)">✕</button></div><iframe id="vframe" title="file"></iframe><img id="vimg" alt=""></dialog>
 
@@ -2271,10 +2483,20 @@ const ACCOUNT_COLOR_PRESETS = [
   { hex: "#4c4a48", name: "Slate" },
 ];
 const ACCT_COLOR_KEY = "tabit-acct-colors";
+const ACCT_COLOR_DIRTY_KEY = "tabit-acct-colors-dirty";
 const HEX6_RE = /^#[0-9a-f]{6}$/i;
 function normalizeHex6(v) {
   const s = String(v || "").trim().toLowerCase();
   return HEX6_RE.test(s) ? s : "";
+}
+function contrastInk(hex) {
+  const n = normalizeHex6(hex);
+  if (!n) return "#ffffff";
+  const r = parseInt(n.slice(1, 3), 16) / 255;
+  const g = parseInt(n.slice(3, 5), 16) / 255;
+  const b = parseInt(n.slice(5, 7), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.56 ? "#111111" : "#ffffff";
 }
 function loadCustomAcctColors() {
   const out = {};
@@ -2289,12 +2511,33 @@ function loadCustomAcctColors() {
   } catch (_) {}
   return out;
 }
+function loadDirtyAcctColors() {
+  const out = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(ACCT_COLOR_DIRTY_KEY) || "{}");
+    if (raw && typeof raw === "object") {
+      for (const [k, v] of Object.entries(raw)) {
+        if (!k) continue;
+        const norm = v === null || v === "" ? "" : normalizeHex6(v);
+        if (norm !== "" || v === null || v === "") out[k] = norm;
+      }
+    }
+  } catch (_) {}
+  return out;
+}
 const customAcctColors = loadCustomAcctColors();
-let acctColorSeq = 0, acctColorPending = 0;
+const dirtyAcctColors = loadDirtyAcctColors();
+let acctColorSeq = 0, acctColorPending = 0, acctReconcileBusy = false;
 function saveCustomAcctColors() {
   try {
     if (Object.keys(customAcctColors).length) localStorage.setItem(ACCT_COLOR_KEY, JSON.stringify(customAcctColors));
     else localStorage.removeItem(ACCT_COLOR_KEY);
+  } catch (_) {}
+}
+function saveDirtyAcctColors() {
+  try {
+    if (Object.keys(dirtyAcctColors).length) localStorage.setItem(ACCT_COLOR_DIRTY_KEY, JSON.stringify(dirtyAcctColors));
+    else localStorage.removeItem(ACCT_COLOR_DIRTY_KEY);
   } catch (_) {}
 }
 function syncAccountColors(map) {
@@ -2303,6 +2546,10 @@ function syncAccountColors(map) {
   for (const [k, v] of Object.entries(map)) {
     const norm = normalizeHex6(v);
     if (k && norm) next[k] = norm;
+  }
+  for (const [k, v] of Object.entries(dirtyAcctColors)) {
+    if (v) next[k] = v;
+    else delete next[k];
   }
   const curKeys = Object.keys(customAcctColors);
   const nextKeys = Object.keys(next);
@@ -2315,40 +2562,60 @@ function syncAccountColors(map) {
   lastCardsKey = "";
   return true;
 }
-const acctColors = new Map();
+async function reconcileDirtyAcctColors(serverColors) {
+  const keys = Object.keys(dirtyAcctColors);
+  if (!keys.length || acctReconcileBusy) return;
+  acctReconcileBusy = true;
+  let changed = false;
+  try {
+    for (const k of keys) {
+      const want = dirtyAcctColors[k];
+      const srv = normalizeHex6(serverColors && serverColors[k]);
+      if ((want || "") === srv) {
+        delete dirtyAcctColors[k];
+        changed = true;
+        continue;
+      }
+      try {
+        const res = await api("api/chats/account-colors", { account: k, color: want || null });
+        if (res && res.account_colors) {
+          delete dirtyAcctColors[k];
+          changed = true;
+        }
+      } catch (e) {
+        if (e && e.status === 404) break;
+      }
+    }
+  } finally {
+    if (changed) saveDirtyAcctColors();
+    acctReconcileBusy = false;
+  }
+}
 const acctLabels = new Map();
 function buildAccountColors(data) {
-  acctColors.clear();
   acctLabels.clear();
-  const keys = new Set();
   for (const a of (data && data.accounts) || []) {
     const k = useKey("claude", a.name);
-    keys.add(k);
     acctLabels.set(k, `Claude · ${a.label || a.name || "Default"}`);
   }
   for (const a of (data && data.codex_accounts) || []) {
     const k = useKey("codex", a.name);
-    keys.add(k);
     acctLabels.set(k, `Codex · ${a.label || a.name || "Default"}`);
   }
   for (const u of (data && data.usage) || []) {
     const k = useKey(u.cli, u.account);
-    keys.add(k);
     acctLabels.set(k, `${AI_NAMES[u.cli] || "Claude"} · ${u.label || u.account || "Default"}`);
   }
   for (const r of (data && data.chats) || []) {
     if (r.default) continue;
     const k = chatUse(r);
-    keys.add(k);
     if (!acctLabels.has(k)) {
       const cli = (r.tab && r.tab.cli) || "claude";
       acctLabels.set(k, `${AI_NAMES[cli] || "Claude"} · ${r.account || "Default"}`);
     }
   }
-  [...keys].sort().forEach((k, i) => acctColors.set(k, ACCOUNT_COLORS[i % ACCOUNT_COLORS.length]));
 }
 function defaultAccountColor(k) {
-  if (acctColors.has(k)) return acctColors.get(k);
   let h = 0;
   for (const c of String(k || "")) h = (h * 31 + c.charCodeAt(0)) | 0;
   return ACCOUNT_COLORS[Math.abs(h) % ACCOUNT_COLORS.length];
@@ -2362,7 +2629,7 @@ function accountColor(k) {
 async function setAccountColor(k, hex, silent = false) {
   if (!k) return;
   const norm = normalizeHex6(hex);
-  acctColorSeq++;
+  const mySeq = ++acctColorSeq;
   acctColorPending++;
   if (norm) customAcctColors[k] = norm;
   else delete customAcctColors[k];
@@ -2373,15 +2640,19 @@ async function setAccountColor(k, hex, silent = false) {
   else loadList();
   try {
     const res = await api("api/chats/account-colors", { account: k, color: norm || null });
-    if (res && res.account_colors && acctColorPending === 1) {
+    delete dirtyAcctColors[k];
+    saveDirtyAcctColors();
+    if (res && res.account_colors && mySeq === acctColorSeq) {
       if (syncAccountColors(res.account_colors) && cfg) renderList(cfg);
     }
     if (!silent) toast(norm ? "Account color synced" : "Account color reset");
   } catch (e) {
+    dirtyAcctColors[k] = norm;
+    saveDirtyAcctColors();
     if (e && e.status === 404) {
       if (!silent) toast(norm ? "Saved locally (restart Tabit to sync)" : "Reset locally (restart Tabit to sync)");
     } else if (!silent) {
-      toast((e && e.message) || "Could not sync account color", true);
+      toast((e && e.message) || "Saved locally (sync failed)", true);
     }
   } finally {
     acctColorPending = Math.max(0, acctColorPending - 1);
@@ -2487,11 +2758,12 @@ function tileBadgeText(title) {
   const s = String(title || "").trim();
   if (!s) return "CH";
   const parts = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const seg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  const graphemes = (str) => (seg ? [...seg.segment(str)].map((x) => x.segment) : [...str]);
   if (parts.length >= 2) {
-    return (([...parts[0]][0] || "") + ([...parts[1]][0] || "")).toUpperCase();
+    return ((graphemes(parts[0])[0] || "") + (graphemes(parts[1])[0] || "")).toUpperCase();
   }
-  const chars = [...(parts[0] || s)];
-  return chars.slice(0, 2).join("").toUpperCase();
+  return graphemes(parts[0] || s).slice(0, 2).join("").toUpperCase();
 }
 function metroTileHtml(r) {
   const isGroup = kind === "groups" || Array.isArray(r.members);
@@ -2521,7 +2793,7 @@ function metroTileHtml(r) {
         : st === "background"
           ? '<span class="bg-spinner" aria-label="Background running"></span>'
           : st === "asleep"
-            ? '<span class="t-time">0 MB</span>'
+            ? '<span class="t-time">SLEEP</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
   const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
@@ -2540,8 +2812,9 @@ function metroTileHtml(r) {
   const logoHtml = logoSvg ? `<span class="t-logo" aria-hidden="true">${logoSvg}</span>` : "";
   const ak = isGroup ? "" : chatUse(r);
   const ac = ak ? accountColor(ak) : "";
+  const acFg = ac ? contrastInk(ac) : "#ffffff";
   const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
-  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac}" title="${esc(acTitle)}"`}>${cli}</span>`;
+  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +
@@ -2627,6 +2900,7 @@ async function loadList() {
   cfg = data;
   if (data.account_colors && typeof data.account_colors === "object" && acctColorSeq === colorSeqBefore && acctColorPending === 0) {
     syncAccountColors(data.account_colors);
+    reconcileDirtyAcctColors(data.account_colors);
   }
   buildAccountColors(data);
   planToday();
@@ -2680,6 +2954,7 @@ const METRO_ICONS = {
   bellOff: METRO_SVG('<path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="2" y1="2" x2="22" y2="22"/>'),
   attach: METRO_SVG('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'),
   chat: METRO_SVG('<path d="M4 5h16v11H8l-4 4V5z"/>'),
+  back: METRO_SVG('<path d="M15 5l-7 7 7 7"/>'),
 };
 const bellOn = () => localStorage.getItem("notify") === "1" && Notification.permission === "granted";
 function bell() {
@@ -2704,6 +2979,8 @@ function metroApplyIcons(metro) {
     $("setbtn").innerHTML = $("sb-set").innerHTML = METRO_ICONS.gear;
     $("more").innerHTML = METRO_ICONS.more;
     $("attach").innerHTML = METRO_ICONS.attach;
+    $("plset").innerHTML = METRO_ICONS.gear;
+    $("back").innerHTML = METRO_ICONS.back;
   } else {
     $("add").textContent = $("sb-add").textContent = "＋";
     if (rb) rb.textContent = "⌨";
@@ -2712,6 +2989,8 @@ function metroApplyIcons(metro) {
     $("setbtn").textContent = $("sb-set").textContent = "⚙";
     $("more").textContent = "⋯";
     $("attach").textContent = "📎";
+    $("plset").textContent = "⚙";
+    $("back").textContent = "‹";
   }
   bell();
 }
@@ -2786,9 +3065,8 @@ function openPlan() {
   planTimer = setInterval(() => { if (!document.hidden) loadPlan(); }, 5000);    // the manager may change it
 }
 // the line above the tabs: today's count, the late ones, the next one; a tap opens the Planner
-async function planToday() {
-  let p;
-  try { p = await api("api/planner"); } catch (_e) { $("pltoday").hidden = true; return; }
+function renderPlanToday(p) {
+  if (!p || !Array.isArray(p.items)) return;
   const today = ymd(new Date()), open = p.items.filter((x) => x.state === "open" && x.date);
   const due = open.filter((x) => x.date === today).length, late = open.filter((x) => x.date < today).length;
   const next = open.filter((x) => x.date >= today).sort((a, b) => (a.date + " " + hhmm(a.time)).localeCompare(b.date + " " + hhmm(b.time)))[0];
@@ -2797,12 +3075,15 @@ async function planToday() {
   if (document.body.classList.contains("metro")) {
     const total = due + late;
     const mgrState = m ? (m.asks ? "waiting" : m.state || "idle") : "";
+    const mgrBub = m ? bub(m) : "";
+    const mgrIcon = m ? (wp8LogoSvg(m.emoji) || METRO_ICONS.chat) : "";
+    const mgrTc = m ? wp8TileColor(m) : "";
     $("pltoday").innerHTML = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
       `<div class="m-pl-main"><b>Today</b>` +
       (due || late
         ? `${due ? `<span class="n">${due} due</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
         : `<span class="n">nothing today</span>`) +
-      (m ? `<span class="pt-av m-mgr-badge" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><i class="m-mgr-dot ${esc(mgrState)}"></i>MGR</span>` : "") +
+      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
       `</div>` +
       (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
   } else {
@@ -2814,6 +3095,11 @@ async function planToday() {
   }
   $("pltoday").classList.toggle("late", late > 0);
   $("pltoday").hidden = false;
+}
+async function planToday() {
+  let p;
+  try { p = await api("api/planner"); } catch (_e) { $("pltoday").hidden = true; return; }
+  renderPlanToday(p);
 }
 $("pltoday").onclick = (e) => { location.hash = e.target.closest(".pt-av") ? "#p/c" : "#p"; };
 $("pltoday").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); location.hash = "#p"; } };
@@ -2890,6 +3176,7 @@ function planHead() {
 function planSay(text, bad) { $("pl-msg").textContent = text || ""; $("pl-msg").classList.toggle("err", !!bad); }
 function planTook(out) {
   plan = out;
+  renderPlanToday(out);
   const seen = JSON.stringify(out);
   if (seen !== planSeen) { planSeen = seen; if (planEditing === null) paintPlan(); else planStale = true; }
 }
@@ -2911,8 +3198,13 @@ function planRow(it, pri = true) {
   return `<div class="pl-item ${it.state}${it.state === "paused" ? " hold" : ""}" data-i="${it.i}"><button type="button" class="pl-tick" title="${it.done ? "not done yet" : "done"}">${it.done ? "☑" : "☐"}</button>` +
     `<div class="pl-body"><div class="pl-t">${esc(it.text)}</div><div class="pl-meta">${it.date && !it.done ? chip(late ? " late" : "", planWhen(it)) : ""}` +
     `${pri && it.priority !== "medium" ? chip(" pri-" + it.priority, PRI[it.priority]) : ""}${it.donedate ? chip("", "✓ " + md(it.donedate)) : ""}` +
-    it.assigned.map((n) => `<button type="button" class="pl-when pl-who${planAt && !planAt.has(n) ? " gone" : ""}" data-who="${esc(n)}" title="open its chat">@${esc(n)}</button>`).join("") +
-    `${it.desc ? chip("", "📝") : ""}${it.notes.length ? chip("", "💬 " + it.notes.length) : ""}</div></div></div>`;
+    it.assigned.map((n) => `<button type="button" class="pl-when pl-who${planAt && !planAt.has(n) ? " gone" : ""}" data-who="${esc(n)}" title="${planAt && !planAt.has(n) ? "tab not open" : "open its chat"}">@${esc(n)}</button>`).join("") +
+    `${planProg(it)}${it.desc ? chip("", "📝") : ""}${it.notes.length ? chip("", "💬 " + it.notes.length) : ""}</div></div></div>`;
+}
+// sub-items done / all, as a chip ("☑ 3/11"); nothing for a card with none. On hold is not done.
+function planProg(it) {
+  const subs = it.subs || [], n = subs.length, d = subs.filter((s) => s.done).length;
+  return n ? `<span class="pl-when pl-prog${d === n ? " all" : ""}" title="sub-items done">☑ ${d}/${n}</span>` : "";
 }
 function paintPlan() {
   const m = plan.manager;
@@ -2995,6 +3287,9 @@ function planEdit(it) {
     <label>Assigned</label><div class="pl-tabs" id="pe-who">${[...it.assigned, ...[...(planAt?.keys() || [])].filter((n) => !it.assigned.includes(n)).sort()]
       .map((n) => `<button type="button" data-who="${esc(n)}"${it.assigned.includes(n) ? ' class="on"' : ""}>@${esc(n)}</button>`).join("") || '<div class="hint">No AI tabs.</div>'}</div>
     <label>Description</label><textarea id="pe-desc" rows="4">${esc(it.desc)}</textarea>
+    <label>Sub-items <span id="pe-subn"></span></label><div class="pl-subs" id="pe-subs"></div>
+    <div class="pl-row"><input id="pe-subnew" maxlength="500" placeholder="Add a sub-item" autocomplete="off"><button type="button" id="pe-subadd">Add</button></div>
+    <div class="hint" id="pe-submsg"></div>
     <label>Comments${it.notes.length ? ` (${it.notes.length})` : ""}</label><div class="pl-notes">${notes || '<div class="hint">None yet.</div>'}</div>
     <div class="pl-row" style="margin-top:8px"><input id="pe-note" maxlength="2000" placeholder="Write a comment"><button type="button" id="pe-send">Send</button></div>
     <div class="hint" id="pe-msg"></div>
@@ -3036,6 +3331,79 @@ function planEdit(it) {
   });
   $("pe-send").onclick = send;
   $("pe-note").onkeydown = (e) => { if (e.key === "Enter" && !ime(e)) { e.preventDefault(); send(); } };
+  // sub-items: each change is saved at once (no AI is told, except for a
+  // comment); the card stays open and only this list is drawn again
+  let subOpen = null;                     // the line of the sub-item whose editor is open
+  const sayS = (t, bad) => { $("pe-submsg").textContent = t || ""; $("pe-submsg").style.color = bad ? "var(--red)" : ""; };
+  const paintSubs = () => {
+    const subs = it.subs || [], d = subs.filter((s) => s.done).length;
+    $("pe-subn").textContent = subs.length ? `(${d}/${subs.length})` : "";
+    $("pe-subs").innerHTML = subs.map((s) => {
+      const chip = (t) => `<span class="pl-when">${esc(t)}</span>`;
+      const meta = (s.state === "paused" ? chip("on hold") : "") + (s.desc ? chip("📝") : "") + (s.notes.length ? chip("💬 " + s.notes.length) : "");
+      const open = s.i === subOpen;
+      return `<div class="pl-sub ${s.state}${open ? " open-sub" : ""}" data-s="${s.i}"><button type="button" class="pl-subtick" title="${s.done ? "not done yet" : "done"}">${s.done ? "☑" : "☐"}</button>` +
+        `<div class="pl-subbody"><div class="pl-subt">${esc(s.text)}</div>${open ? "" : `<div class="pl-meta">${meta}</div>`}` +
+        (open ? `<div class="pl-subedit"><input id="ps-text" maxlength="500" value="${esc(s.text)}">
+          ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> On hold</label>`}
+          <label>Description</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea>
+          <label>Comments${s.notes.length ? ` (${s.notes.length})` : ""}</label><div class="pl-notes">${s.notes.map((n) => `<div class="pl-note"><div class="hint">${esc(n.who || "")} ${esc(n.at || "")}</div>${inline(n.text)}</div>`).join("") || '<div class="hint">None yet.</div>'}</div>
+          <div class="pl-row" style="margin-top:8px"><input id="ps-note" maxlength="2000" placeholder="Comment on this sub-item"><button type="button" id="ps-send">Send</button></div>
+          <div class="acts"><button type="button" class="danger" id="ps-del">Delete</button><button type="button" id="ps-cancel">Cancel</button><button type="button" class="primary" id="ps-save">Save</button></div></div>` : "") +
+        `</div></div>`;
+    }).join("") || '<div class="hint">None yet.</div>';
+  };
+  // one sub-item change; on success the card takes the new lines (its block, for the next change)
+  const subDo = async (op, body) => {
+    if (!await planDo(op, { ...ref, ...body }, sayS)) return false;
+    const now = plan.items.find((x) => x.i === it.i);
+    if (!now) { planEditClose(); return false; }
+    it = now; ref.block = now.block;
+    paintSubs();
+    return true;
+  };
+  paintSubs();
+  const addSub = once(async () => {
+    if (!$("pe-subnew").value.trim()) return;
+    if (await subDo("subadd", { text: $("pe-subnew").value })) { $("pe-subnew").value = ""; $("pe-subnew").focus(); }
+  });
+  $("pe-subadd").onclick = addSub;
+  $("pe-subnew").onkeydown = (e) => { if (e.key === "Enter" && !ime(e)) { e.preventDefault(); addSub(); } };
+  $("pe-subs").onclick = async (e) => {
+    const row = e.target.closest(".pl-sub");
+    if (!row || busy) return;
+    busy = true;                          // one tap, one request (shared with the card's buttons)
+    try { await subTap(e, row); } finally { busy = false; }
+  };
+  const subTap = async (e, row) => {
+    const sub = +row.dataset.s;
+    if (e.target.closest(".pl-subtick")) { await subDo("subtoggle", { sub }); return; }
+    if (e.target.closest("#ps-cancel")) { subOpen = null; paintSubs(); return; }
+    if (e.target.closest("#ps-del")) {
+      if (!confirm("Delete this sub-item, with its description and comments?")) return;
+      subOpen = null;
+      await subDo("subdelete", { sub });
+      return;
+    }
+    if (e.target.closest("#ps-save")) {
+      if (await subDo("subedit", { sub, text: $("ps-text").value, paused: !!$("ps-hold")?.checked, desc: $("ps-desc").value })) { subOpen = null; paintSubs(); }
+      return;
+    }
+    if (e.target.closest("#ps-send")) {
+      if (!$("ps-note").value.trim()) return;
+      if (await subDo("subcomment", { sub, text: $("ps-note").value })) {
+        if (plan.error) sayS(`Saved, but not every chat was told: ${plan.error}`, true);
+        else if (plan.told?.length) sayS(`Told ${plan.told.join(", ")}.`);
+        $("ps-note")?.focus();
+      }
+      return;
+    }
+    if (e.target.closest(".pl-subedit")) return;              // typing in its editor
+    subOpen = subOpen === sub ? null : sub;                   // a tap on its words opens or closes it
+    paintSubs();
+    if (subOpen !== null) $("ps-text").focus();
+  };
+  $("pe-subs").onkeydown = (e) => { if (e.target.id === "ps-note" && e.key === "Enter" && !ime(e)) { e.preventDefault(); $("ps-send").click(); } };
 }
 async function planPick() {
   if (!plan) return;
@@ -3059,9 +3427,18 @@ $("pl-list").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest(".pl-edit")) return;
-  const row = e.target.closest(".pl-item"), it = row && planShown.find((x) => x.i === +row.dataset.i);
+  const row = e.target.closest(".pl-item");
+  let it = row && planShown.find((x) => x.i === +row.dataset.i);
   if (!it) return;
-  if (e.target.closest(".pl-tick")) { if (planEditing !== null) planEditClose(); planDo("toggle", { i: it.i, block: it.block }); }
+  if (e.target.closest(".pl-tick")) {
+    const open = planEditing, stale = planStale;
+    if (open !== null) planEditClose();
+    if (stale) {                          // the list was drawn again (a sub-item change): the same item, wherever it is now
+      it = planShown.find((x) => x.block === it.block) || (it.i === open ? planShown.find((x) => x.i === open) : null);
+      if (!it) { planSay("That item changed meanwhile: tap it again.", true); return; }
+    }
+    planDo("toggle", { i: it.i, block: it.block });
+  }
   else if (row.classList.contains("editing")) { if (e.target.closest(".pl-t")) planEditClose(); }     // its words close it; the rest of it does not
   else planEdit(it);
 });
@@ -3640,14 +4017,7 @@ $("rcancel").onclick = () => setReply(null);
 // a code block's Copy: the clipboard API, or the old way where a page may not use it
 async function copyText(text, btn) {
   let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; }
-  catch (e) {
-    const t = document.createElement("textarea");
-    t.value = text; t.setAttribute("readonly", ""); t.style.cssText = "position:fixed;opacity:0";
-    document.body.append(t); t.select();
-    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
-    t.remove();
-  }
+  try { await copyToClipboard(text); ok = true; } catch (_) { ok = false; }
   btn.textContent = ok ? "Copied ✓" : "Copy failed";
   clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
 }
@@ -4148,8 +4518,9 @@ async function newChat() {
   const freeClassic = free.filter((g) => !g.color.startsWith("rgb"));
   const freeRgb = free.filter((g) => g.color.startsWith("rgb"));
   const swatchBtn = (g) => {
-    const tip = g.color.startsWith("rgb") ? (groupColorHex(g.color) || g.hex || g.color).toUpperCase() : g.color;
-    return `<button type="button" data-gc="${esc(g.color)}" title="${esc(tip)}" style="background:${esc(groupColorHex(g.color) || g.hex)}"></button>`;
+    const bg = groupColorHex(g.color) || normalizeHex6(g.hex) || "var(--dim)";
+    const tip = g.color.startsWith("rgb") ? (groupColorHex(g.color) || normalizeHex6(g.hex) || g.color).toUpperCase() : g.color;
+    return `<button type="button" data-gc="${esc(g.color)}" title="${esc(tip)}" style="background:${esc(bg)}"></button>`;
   };
   // each AI's logins: more than one, and the form asks which; the last pick comes first
   const acctsOf = (cli) => (cli === "codex" ? cfg?.codex_accounts : cli === "claude" ? cfg?.accounts : []) || [];   // Grok's and Antigravity's login is set in its tab
@@ -4316,11 +4687,14 @@ async function newGroup() {
 
 // the profile: who this is, what it made (the library), and the way to settings
 const ago = (t) => { const d = Math.floor((Date.now() / 1000 - t) / 86400); return d < 1 ? "Today" : d < 7 ? "This week" : "Older"; };
+let profileSeq = 0;
 async function profile(t = cur) {
   if (!t) return;
+  const tok = ++profileSeq;
   if (!t.meta) {
     try { t = { kind: t.kind, id: t.id, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { return; }
   }
+  if (tok !== profileSeq) return;
   const m = t.meta;
   const metro = document.body.classList.contains("metro");
   const tc = wp8TileColor(m);
@@ -4333,17 +4707,22 @@ async function profile(t = cur) {
         const hv = avOf(m);
         return `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
       })();
+  const actsHtml = metro
+    ? '<div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>'
+    : '<div class="acts prof-acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>';
   if (t.kind === "groups") {
     sheet(`<div class="prof-top"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div></div>
       <div class="prof-scroll"><div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div></div>
-      <div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>`, "sheet-flex");
+      ${actsHtml}`, "sheet-flex");
     document.querySelectorAll(".prow").forEach((r) => { r.onclick = () => { closeSheet(); kind = "chats"; location.hash = "#c/" + r.dataset.go; }; });
   } else {
     sheet(`<div class="prof-top" style="--tc:${tc}"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${esc(tilde(m.cwd))}</div>
       <div class="meta">${m.tab ? groupBadge(m.tab) : `<span class="badge m-${esc(m.mode)}">${esc(MODE_NAME[m.mode] || m.mode)}</span><span class="badge">${esc(m.model || "default model")}</span>`}</div></div>
       <div id="p-stats"></div></div>
       <div id="p-lib" class="prof-scroll" style="--tc:${tc}"><div class="hint">Loading…</div></div>
-      <div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>`, "sheet-flex");
+      ${actsHtml}`, "sheet-flex");
+    $("p-close").onclick = closeSheet;
+    $("p-set").onclick = () => { closeSheet(); settings(t); };
     const fileWriteIcon = METRO_SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>');
     const fileEditIcon = METRO_SVG('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>');
     try {
@@ -4352,6 +4731,7 @@ async function profile(t = cur) {
         m.tab ? fetch(`api/chats/${t.id}/bg`).then((r) => r.ok ? r.json() : { tasks: [] }).catch(() => ({ tasks: [] }))
           : Promise.resolve({ tasks: [] }),
       ]);
+      if (tok !== profileSeq || !$("sheet").classList.contains("on")) return;
       const tasks = bg.tasks || [];
       const bgHtml = tasks.length ? `<div class="lib"><h3>Background tasks</h3><div class="hint">${tasks.length} running</div>` +
         tasks.map((task) => `<div class="bgrow"><div><span class="badge${task.server ? " srv" : ""}">${esc(task.server ? "server " + (task.ports || []).map((p) => ":" + p).join(",") : task.type)}</span>` +
@@ -4646,15 +5026,15 @@ function toast(msg, bad = false) {
   el.className = bad ? "on err" : "on";
   toastTimer = setTimeout(() => { el.classList.remove("on"); }, 2200);
 }
-async function copyText(text) {
+async function copyToClipboard(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try { await navigator.clipboard.writeText(text); return; } catch (_) {}
   }
   const ta = document.createElement("textarea");
   ta.value = text;
+  ta.setAttribute("readonly", "");
   ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
   document.body.appendChild(ta);
-  ta.focus();
   ta.select();
   const ok = document.execCommand("copy");
   ta.remove();
@@ -4706,21 +5086,42 @@ const ctxBtnHtml = ({ act, label, icon = "", danger = false, val = "", sub = fal
   `<span class="ctx-lbl">${esc(label)}</span>` +
   `${check ? '<span class="ctx-chk">✓</span>' : ""}${sub ? '<span class="ctx-arr">▸</span>' : ""}</button>`;
 
-function closeCtxMenu() {
+let ctxPrevFocus = null;
+function closeCtxMenu(restoreFocus = false) {
   const m = $("ctxmenu");
   if (!m) return;
+  const hadFocus = m.contains(document.activeElement);
   m.classList.remove("on");
   m.setAttribute("aria-hidden", "true");
   m.innerHTML = "";
   m.onclick = null;
   document.querySelectorAll(".ctx-open").forEach((el) => el.classList.remove("ctx-open"));
+  if (restoreFocus && hadFocus && ctxPrevFocus && ctxPrevFocus.isConnected && typeof ctxPrevFocus.focus === "function") {
+    try { ctxPrevFocus.focus({ preventScroll: true }); } catch (_) {}
+  }
+  ctxPrevFocus = null;
+}
+function clampCtxMenu() {
+  const m = $("ctxmenu");
+  if (!m || !m.classList.contains("on")) return;
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  const curX = parseFloat(m.style.left) || 8;
+  const curY = parseFloat(m.style.top) || 8;
+  const x = Math.max(8, Math.min(curX, innerWidth - mw - 8));
+  const y = Math.max(8, Math.min(curY, innerHeight - mh - 8));
+  m.style.left = x + "px";
+  m.style.top = y + "px";
 }
 function positionSubmenu(wrap) {
   const sub = wrap && wrap.querySelector(":scope > .ctx-sub");
   if (!sub) return;
   wrap.classList.remove("flip");
   sub.style.top = "-5px";
-  if (matchMedia("(max-width: 540px)").matches) return;
+  if (matchMedia("(max-width: 540px)").matches) {
+    clampCtxMenu();
+    if (wrap.scrollIntoView) wrap.scrollIntoView({ block: "nearest" });
+    return;
+  }
   const wr = wrap.getBoundingClientRect();
   const sw = sub.offsetWidth || 195;
   const sh = sub.offsetHeight || 160;
@@ -4732,6 +5133,7 @@ function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clien
   const m = $("ctxmenu");
   if (!m) return;
   closeCtxMenu();
+  ctxPrevFocus = document.activeElement;
   const hd = `<div class="ctx-hd"><span class="ctx-hd-t">${esc(title)}</span>` +
     `${statusLabel ? `<span class="ctx-hd-st">${esc(statusLabel)}</span>` : ""}</div>`;
   m.innerHTML = hd + bodyHtml;
@@ -4739,13 +5141,10 @@ function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clien
   m.setAttribute("aria-hidden", "false");
   if (highlightEl) highlightEl.classList.add("ctx-open");
 
-  m.style.left = "0px";
-  m.style.top = "0px";
-  const mw = m.offsetWidth, mh = m.offsetHeight;
-  const x = Math.max(8, Math.min(clientX, innerWidth - mw - 8));
-  const y = Math.max(8, Math.min(clientY, innerHeight - mh - 8));
-  m.style.left = x + "px";
-  m.style.top = y + "px";
+  m.style.left = clientX + "px";
+  m.style.top = clientY + "px";
+  clampCtxMenu();
+  try { m.focus({ preventScroll: true }); } catch (_) {}
 
   const coarse = matchMedia("(pointer: coarse)").matches;
   m.querySelectorAll(".ctx-wrap").forEach((wrap) => {
@@ -4762,7 +5161,12 @@ function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clien
       ev.stopPropagation();
       const was = wrap.classList.contains("open");
       m.querySelectorAll(".ctx-wrap.open").forEach((o) => o.classList.remove("open"));
-      if (!was) { wrap.classList.add("open"); positionSubmenu(wrap); }
+      if (!was) {
+        wrap.classList.add("open");
+        positionSubmenu(wrap);
+      } else {
+        clampCtxMenu();
+      }
     };
   });
 
@@ -4781,7 +5185,13 @@ function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clien
 function extractBubbleText(bubbleEl) {
   const clone = bubbleEl.cloneNode(true);
   clone.querySelectorAll(".ts, .rp, .qn, .who, .quote").forEach((el) => el.remove());
-  return (clone.innerText || clone.textContent || "").trim();
+  clone.style.cssText = "position:fixed;left:-99999px;top:0;opacity:0;pointer-events:none";
+  document.body.appendChild(clone);
+  try {
+    return (clone.innerText || clone.textContent || "").trim();
+  } finally {
+    clone.remove();
+  }
 }
 function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
   const st = rowKind === "groups" ? (row.state || "idle") : tileStateOf(row);
@@ -4798,7 +5208,7 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
 
     const clis = row.tab && Array.isArray(cfg?.clis) ? cfg.clis : [];
     const cliNow = (row.tab && row.tab.cli) || "claude";
-    const accts = (row.tab && (cliNow === "codex" ? cfg?.codex_accounts : cliNow === "claude" ? cfg?.accounts : [])) || [];
+    const accts = (cliNow === "codex" ? cfg?.codex_accounts : cliNow === "claude" ? cfg?.accounts : []) || [];
     const groups = (cfg?.tabgroups && cfg.tabgroups.groups) || [];
     if (clis.length > 1 || accts.length >= 2 || row.tab) parts.push('<div class="ctx-sep"></div>');
     if (clis.length > 1) {
@@ -4815,7 +5225,7 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     if (row.tab) {
       const gNow = row.tab.color || "";
       parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Group", icon: CTX_ICONS.group, sub: true })}<div class="ctx-sub" role="menu">` +
-        groups.map((g) => ctxBtnHtml({ act: "group", val: g.color, label: g.name, swatch: groupColorHex(g.color) || g.hex || "var(--dim)", check: g.color === gNow })).join("") +
+        groups.map((g) => ctxBtnHtml({ act: "group", val: g.color, label: g.name, swatch: groupColorHex(g.color) || normalizeHex6(g.hex) || "var(--dim)", check: g.color === gNow })).join("") +
         (groups.length ? '<div class="ctx-sep"></div>' : "") +
         ctxBtnHtml({ act: "group", val: "__none__", label: "No group", check: !gNow }) +
         `</div></div>`);
@@ -4868,7 +5278,7 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
       toast(color ? `Moved to ${gObj ? gObj.name : color}` : "Removed from group");
       await loadList();
     } else if (act === "copy-cwd") {
-      await copyText(row.cwd);
+      await copyToClipboard(row.cwd);
       toast("Copied folder path");
     } else if (act === "delete") {
       if (rowKind === "groups") {
@@ -4894,7 +5304,7 @@ function openAccountColorSheet(k) {
     `<button type="button" class="ac-sw" data-hex="${esc(p.hex)}" title="${esc(p.name)}" aria-label="${esc(p.name)}" style="background:${esc(p.hex)}"></button>`
   ).join("");
   sheet(`<h2>Account color</h2>
-    <div id="ac-prev" class="ac-prev" style="--ac:${esc(pickedHex)}">
+    <div id="ac-prev" class="ac-prev" style="--ac:${esc(pickedHex)};--ac-fg:${esc(contrastInk(pickedHex))}">
       <div class="ac-prev-who"><i class="ac-prev-dot" aria-hidden="true"></i><span>${esc(label)}</span></div>
       <span class="ac-prev-badge">${esc(cliBadge)}</span>
     </div>
@@ -4915,6 +5325,7 @@ function openAccountColorSheet(k) {
   const paint = (hex, fromText = false) => {
     pickedHex = hex;
     prev.style.setProperty("--ac", hex);
+    prev.style.setProperty("--ac-fg", contrastInk(hex));
     pick.value = hex;
     if (!fromText) hexInp.value = hex.toUpperCase();
     grid.querySelectorAll(".ac-sw").forEach((b) => b.classList.toggle("on", b.dataset.hex.toLowerCase() === hex));
@@ -5003,12 +5414,14 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
   const selText = (window.getSelection && window.getSelection().toString().trim()) || "";
   const pre = targetEl.closest("pre");
   const link = targetEl.closest("a[href]");
+  const img = targetEl.closest("img");
   const unq = bubbleEl.querySelector(".unq[data-key]");
   const sender = bubbleEl.dataset.who || (bubbleEl.classList.contains("me") ? "You" : "AI");
   const parts = [];
   if (selText) parts.push(ctxBtnHtml({ act: "copy-sel", label: "Copy selection", icon: CTX_ICONS.copy }));
   parts.push(ctxBtnHtml({ act: "copy-msg", label: "Copy message", icon: CTX_ICONS.copy }));
   if (pre) parts.push(ctxBtnHtml({ act: "copy-code", label: "Copy code block", icon: CTX_ICONS.code }));
+  if (img && img.src) parts.push(ctxBtnHtml({ act: "open-img", label: "Open image", icon: CTX_ICONS.link }));
   if (link) {
     parts.push(ctxBtnHtml({ act: "open-link", label: "Open link in new tab", icon: CTX_ICONS.link }));
     parts.push(ctxBtnHtml({ act: "copy-link", label: "Copy link", icon: CTX_ICONS.copy }));
@@ -5023,20 +5436,22 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
   }
   renderCtxMenu(sender, "MESSAGE", parts.join(""), bubbleEl, clientX, clientY, async (act) => {
     if (act === "copy-sel") {
-      await copyText(selText);
+      await copyToClipboard(selText);
       toast("Copied selection");
     } else if (act === "copy-msg") {
       const text = extractBubbleText(bubbleEl);
       if (!text) return toast("Nothing to copy", true);
-      await copyText(text);
+      await copyToClipboard(text);
       toast("Copied message");
     } else if (act === "copy-code" && pre) {
-      await copyText(pre.innerText || pre.textContent || "");
+      await copyToClipboard(pre.innerText || pre.textContent || "");
       toast("Copied code block");
+    } else if (act === "open-img" && img) {
+      window.open(img.src, "_blank", "noopener");
     } else if (act === "open-link" && link) {
       window.open(link.href, "_blank", "noopener");
     } else if (act === "copy-link" && link) {
-      await copyText(link.href);
+      await copyToClipboard(link.href);
       toast("Copied link");
     } else if (act === "reply") {
       setReply({ seq: +bubbleEl.dataset.seq, who: bubbleEl.dataset.who, snip: bubbleEl.dataset.snip });
@@ -5088,7 +5503,7 @@ function openTalkCtxMenu(clientX, clientY) {
     } else if (act === "bottom" && msgs) {
       msgs.scrollTop = msgs.scrollHeight;
     } else if (act === "copy-cwd" && m.cwd) {
-      await copyText(m.cwd);
+      await copyToClipboard(m.cwd);
       toast("Copied folder path");
     } else if (act === "refresh") {
       await loadList();
@@ -5148,6 +5563,7 @@ function openGeneralCtxMenu(clientX, clientY) {
 }
 
 let lpTimer = null, lpActive = false, lpSuppressUntil = 0, lastLongPressTs = 0, lpStart = null;
+let ctxSwallowClick = false, ctxDismissUntil = 0;
 const isNativeEditable = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
 const isModalTarget = (el) => !!(el && el.closest && el.closest("#sheet, #sheet2, #viewer"));
 function cancelLongPress() {
@@ -5182,7 +5598,15 @@ document.addEventListener("contextmenu", (e) => {
 });
 document.addEventListener("touchstart", (e) => {
   if (e.touches.length !== 1) { cancelLongPress(); return; }
+  if ($("ctxmenu")?.classList.contains("on") && !(e.target.closest && e.target.closest("#ctxmenu"))) {
+    cancelLongPress();
+    return;
+  }
   if ((e.target.closest && e.target.closest("#ctxmenu")) || isNativeEditable(e.target) || isModalTarget(e.target)) {
+    cancelLongPress();
+    return;
+  }
+  if (e.target.closest && e.target.closest("#msgs") && window.getSelection && window.getSelection().toString()) {
     cancelLongPress();
     return;
   }
@@ -5217,6 +5641,13 @@ document.addEventListener("touchcancel", () => {
   lastLongPressTs = 0;
 }, { passive: true });
 document.addEventListener("click", (e) => {
+  if (ctxSwallowClick && Date.now() < ctxDismissUntil) {
+    ctxSwallowClick = false;
+    ctxDismissUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if (Date.now() < lpSuppressUntil && !(e.target.closest && e.target.closest("#ctxmenu"))) {
     e.preventDefault();
     e.stopPropagation();
@@ -5225,19 +5656,70 @@ document.addEventListener("click", (e) => {
 document.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "mouse") lastLongPressTs = 0;
   if (lpActive) return;
-  if ($("ctxmenu")?.classList.contains("on") && !(e.target.closest && e.target.closest("#ctxmenu"))) closeCtxMenu();
-});
+  const menuOn = $("ctxmenu")?.classList.contains("on");
+  if (!menuOn) {
+    ctxSwallowClick = false;
+    ctxDismissUntil = 0;
+    return;
+  }
+  if (!(e.target.closest && e.target.closest("#ctxmenu"))) {
+    if (e.pointerType === "mouse" && e.button === 2) {
+      closeCtxMenu();
+      return;
+    }
+    cancelLongPress();
+    closeCtxMenu();
+    ctxSwallowClick = true;
+    ctxDismissUntil = Date.now() + 500;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 document.addEventListener("keydown", (e) => {
   const m = $("ctxmenu");
   if (!m || !m.classList.contains("on")) return;
-  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeCtxMenu(); return; }
-  const items = [...m.querySelectorAll(":scope > .ctx-item:not(:disabled), :scope > .ctx-wrap > .ctx-item:not(:disabled)")];
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeCtxMenu(true); return; }
+  const active = document.activeElement;
+  if (active && active !== document.body && !m.contains(active)) return;
+  const openSub = m.querySelector(".ctx-wrap.open > .ctx-sub");
+  const topItems = [...m.querySelectorAll(":scope > .ctx-item:not(:disabled), :scope > .ctx-wrap > .ctx-item:not(:disabled)")];
+  const subItems = openSub ? [...openSub.querySelectorAll(".ctx-item:not(:disabled)")] : [];
+  const inSub = subItems.some((x) => x.classList.contains("hi"));
+  if (e.key === "ArrowRight") {
+    const curTop = topItems.find((x) => x.classList.contains("hi"));
+    const wrap = curTop && curTop.closest(".ctx-wrap");
+    if (wrap && curTop.parentElement === wrap) {
+      e.preventDefault();
+      m.querySelectorAll(".ctx-wrap.open").forEach((o) => { if (o !== wrap) o.classList.remove("open"); });
+      wrap.classList.add("open");
+      positionSubmenu(wrap);
+      const firstSub = wrap.querySelector(".ctx-sub .ctx-item:not(:disabled)");
+      if (firstSub) {
+        m.querySelectorAll(".ctx-item.hi").forEach((x) => x.classList.remove("hi"));
+        firstSub.classList.add("hi");
+        firstSub.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
+  if (e.key === "ArrowLeft" && openSub) {
+    e.preventDefault();
+    const wrap = openSub.closest(".ctx-wrap");
+    wrap.classList.remove("open");
+    clampCtxMenu();
+    m.querySelectorAll(".ctx-item.hi").forEach((x) => x.classList.remove("hi"));
+    const parentBtn = wrap.querySelector(":scope > .ctx-item");
+    if (parentBtn) { parentBtn.classList.add("hi"); parentBtn.focus({ preventScroll: true }); }
+    return;
+  }
+  const items = inSub && subItems.length ? subItems : topItems;
   if (!items.length) return;
   const idx = items.findIndex((x) => x.classList.contains("hi"));
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const next = e.key === "ArrowDown" ? (idx + 1) % items.length : (idx <= 0 ? items.length - 1 : idx - 1);
     items.forEach((x, i) => x.classList.toggle("hi", i === next));
+    items[next].focus({ preventScroll: true });
   } else if (e.key === "Enter" && idx >= 0) {
     e.preventDefault();
     items[idx].click();

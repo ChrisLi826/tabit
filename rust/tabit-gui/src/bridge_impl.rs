@@ -131,7 +131,29 @@ impl GtkTabitBridge {
         let key = info.get("key").and_then(|v| v.as_str()).unwrap_or("");
         let env = bg_env();
         if op == "bg_list" {
-            return (200, json!({ "tasks": bg_items(&hooks_dir(), key, &env) }));
+            let mut items = bg_items(&hooks_dir(), key, &env);
+            if items.is_empty() {
+                if let Some(arr) = info.get("screen_bg").and_then(|v| v.as_array()) {
+                    items = arr
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| v.as_str().map(|s| (i, s)))
+                        .map(|(i, line)| {
+                            json!({
+                                "id": format!("agy-{}", i + 1),
+                                "type": "task",
+                                "description": line,
+                                "command": "",
+                                "label": line,
+                                "server": false,
+                                "ports": [],
+                                "stoppable": false,
+                            })
+                        })
+                        .collect();
+                }
+            }
+            return (200, json!({ "tasks": items }));
         }
         let task_id = body.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
         let tmux = info.get("tmux").and_then(|v| v.as_str());
@@ -185,9 +207,13 @@ impl GtkTabitBridge {
             let transcript = crate::session::resolve_tab_transcript(&dir, key, &cli, &argv);
             obj.insert("transcript".into(), json!(transcript));
         }
+        let has_bg = obj
+            .get("bg")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
         let key_for_bg = bg_key
             .as_deref()
-            .or_else(|| (status == "background").then_some(hook_key.as_deref()).flatten());
+            .or_else(|| (status == "background" && !has_bg).then_some(hook_key.as_deref()).flatten());
         if let Some(key) = key_for_bg.filter(|k| !k.is_empty()) {
             obj.insert("bg".into(), json!(bg_lines_cached(&dir, key, &bg_env())));
         }

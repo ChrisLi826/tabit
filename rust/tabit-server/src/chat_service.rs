@@ -27,11 +27,14 @@ use tabit_chat::screen_menu::{
 use tabit_chat::translate::{
     ai_label, ask_of, cut, handoff_text, has_unanswered_user, mention_body, mentions, middle_cut,
     queue_key, queue_step, queue_text, quoted, slug, starts_not_typed, tool_summary,
-    transcript_skills, translate, typed_event, unpaste, HANDOFF_SEP, KEEP_TEXT, QUEUE_HINT,
+    transcript_skills, translate, typed_event, unpaste, HANDOFF_HEAD, HANDOFF_SEP, KEEP_TEXT,
+    QUEUE_HINT,
 };
 
 const MODES: &[&str] = &["ask", "edits", "plan", "bypass"];
 const MODELS: &[&str] = &["", "opus", "sonnet", "haiku", "fable"];
+const MAX_ACCOUNT_COLORS: usize = 256;
+const MAX_SENT_QUEUE: usize = 20;
 
 fn norm_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -295,7 +298,6 @@ struct ChatState {
     rt: HashMap<String, ChatRuntime>,
     tab_hops: HashMap<String, (usize, Instant)>,
     tab_keys: HashMap<String, String>, // tab id -> its hook key, where its usage file is
-    account_colors: BTreeMap<String, String>,
 }
 
 pub struct ChatService {
@@ -304,6 +306,7 @@ pub struct ChatService {
     /// The Tailscale login the socket lets in; known after Remote publishes.
     owner: Mutex<String>,
     inner: Mutex<ChatState>,
+    account_colors: Mutex<BTreeMap<String, String>>,
     cond: Condvar,
     planner_io_lock: Mutex<()>,
     handoff_settle_ms: AtomicU64, // HANDOFF_SETTLE; tests make it short
@@ -344,8 +347,8 @@ impl ChatService {
                 rt,
                 tab_hops: HashMap::new(),
                 tab_keys: HashMap::new(),
-                account_colors,
             }),
+            account_colors: Mutex::new(account_colors),
             cond: Condvar::new(),
             planner_io_lock: Mutex::new(()),
             handoff_settle_ms: AtomicU64::new(HANDOFF_SETTLE.as_millis() as u64),
@@ -1458,7 +1461,7 @@ impl ChatService {
             return match method {
                 "GET" => (
                     200,
-                    json!({ "account_colors": self.inner.lock().unwrap().account_colors.clone() }),
+                    json!({ "account_colors": self.account_colors.lock().unwrap().clone() }),
                 ),
                 "POST" => self.set_account_color(body),
                 _ => (405, json!({ "error": "GET or POST" })),
@@ -2120,11 +2123,15 @@ impl ChatService {
 
         let mut out = look();
         // Token-cost optimization preserved from AGENTS.md:
-        // structural UI edits (add/toggle/edit/delete) modify planner.md directly
-        // without waking any AI; only comments wake manager / assigned tabs
-        // with the item's capped `block` snippet inlined.
-        if op == "comment" {
-            self.planner_tell_comment(&mut out, &who_name, body, &old, &new);
+        // structural UI edits (add/toggle/edit/delete, and the sub-item ops
+        // subadd/subtoggle/subedit/subdelete) modify planner.md directly
+        // without waking any AI; only comments wake manager / assigned tabs.
+        // An item comment inlines the item's capped `block`; a sub-item
+        // comment (subcomment) inlines only the card's title line, that
+        // sub-item's line and its comments, not the whole card.
+        if op == "comment" || op == "subcomment" {
+            let sub = if op == "subcomment" { body.get("sub").and_then(|v| v.as_u64()).map(|n| n as usize) } else { None };
+            self.planner_tell_comment(&mut out, &who_name, body, sub, &old, &new);
         }
         (200, out)
     }
@@ -2172,6 +2179,7 @@ when you have read it.",
         out: &mut Value,
         who: &str,
         body: &Value,
+        sub: Option<usize>,
         old: &str,
         new: &str,
     ) {
@@ -2191,18 +2199,38 @@ when you have read it.",
         if comment.is_empty() {
             return;
         }
-        let card = now
-            .as_ref()
-            .or(Some(w))
-            .map(|x| x.block.as_str())
-            .unwrap_or("");
+        let card_now = now.as_ref().unwrap_or(w);
+        let (card, news) = match sub {
+            // a sub-item comment: the card's title line, the sub-item's line
+            // and its comments only (its line index is the same before and after)
+            Some(s) => {
+                let Some(sub) = card_now.subs.iter().find(|x| x.i == s) else {
+                    return;
+                };
+                let lines: Vec<&str> = new.lines().collect();
+                let mut part = vec![card_now.line.as_str(), lines[s]];
+                part.extend(
+                    lines[s + 1..]
+                        .iter()
+                        .take_while(|l| l.starts_with("    "))
+                        .filter(|l| l.trim_start().starts_with('>')),
+                );
+                (
+                    part.join("\n"),
+                    format!(r#"{who} commented on sub-item "{}" of "{}": {comment}"#, sub.text, w.text),
+                )
+            }
+            None => (
+                card_now.block.clone(),
+                format!(r#"{who} commented on "{}": {comment}"#, w.text),
+            ),
+        };
         let snippet: String = card.chars().take(PLANNER_NOTE_BUDGET).collect();
         let snippet_part = if snippet.is_empty() {
             String::new()
         } else {
             format!("\n\n{snippet}")
         };
-        let news = format!(r#"{who} commented on "{}": {comment}"#, w.text);
         let path_str = self.bridge.planner_file().to_string_lossy().into_owned();
 
         let mut targets: Vec<(String, String)> = Vec::new();
@@ -2324,10 +2352,16 @@ when you have read it.",
             },
             Some(_) => return (400, json!({ "error": "color must be a string or null" })),
         };
-        let mut st = self.inner.lock().unwrap();
-        let mut next = st.account_colors.clone();
+        let mut colors = self.account_colors.lock().unwrap();
+        let mut next = colors.clone();
         match color {
             Some(hex) => {
+                if !next.contains_key(&key) && next.len() >= MAX_ACCOUNT_COLORS {
+                    return (
+                        400,
+                        json!({ "error": format!("at most {MAX_ACCOUNT_COLORS} account colors can be saved") }),
+                    );
+                }
                 next.insert(key, hex);
             }
             None => {
@@ -2345,7 +2379,7 @@ when you have read it.",
                 json!({ "error": format!("could not save account colors: {e}") }),
             );
         }
-        st.account_colors = next.clone();
+        *colors = next.clone();
         (200, json!({ "ok": true, "account_colors": next }))
     }
 
@@ -2439,9 +2473,9 @@ when you have read it.",
             }
         }
         let groups = Self::group_listing_locked(&st);
-        let account_colors = st.account_colors.clone();
         // file reads, bridge asks and the ask threads: not under the chat lock
         drop(st);
+        let account_colors = self.account_colors.lock().unwrap().clone();
         let hook_dir = self.hook_dir.lock().unwrap().clone();
         let mut out = json!({
             "chats": rows,
@@ -2506,7 +2540,10 @@ when you have read it.",
     }
 
     fn ask_preview(rt: Option<&ChatRuntime>) -> String {
-        let Some(ev) = rt.and_then(|r| r.pending.values().next()).map(|p| &p.ev) else {
+        let Some(ev) = rt
+            .and_then(|r| r.pending.iter().min_by_key(|(k, _)| *k))
+            .map(|(_, p)| &p.ev)
+        else {
             return String::new();
         };
         let raw = ev
@@ -2594,11 +2631,16 @@ when you have read it.",
                 if seen_keys.contains(k) {
                     continue;
                 }
-                let mut ev = typed_event(t);
-                let norm = norm_ws(ev.get("text").and_then(|v| v.as_str()).unwrap_or(t));
-                if seen_norms.contains(&norm) {
+                let raw_norm = norm_typed(t);
+                if seen_norms.contains(&raw_norm) {
                     continue;
                 }
+                let display = if t.starts_with(HANDOFF_HEAD) {
+                    t.split_once(HANDOFF_SEP).map(|(_, b)| b).unwrap_or(t.as_str())
+                } else {
+                    t.as_str()
+                };
+                let mut ev = typed_event(display);
                 if let Some(m) = ev.as_object_mut() {
                     m.insert("key".into(), json!(format!("sent-{k}")));
                     m.insert("sent".into(), json!(true));
@@ -3206,24 +3248,40 @@ when you have read it.",
                 self.cond.notify_all();
                 return (200, json!({ "ok": true, "held": true }));
             }
-            let (code, out) = self.bridge.tab_ops("send", Some(&tab_id), &json!({ "text": payload }));
-            if code != 200 {
-                return (code, out);
-            }
             let track_sent = hstatus == "working"
                 && !payload.trim().is_empty()
                 && !payload.trim_start().starts_with("[from @")
                 && !starts_not_typed(payload.trim_start());
-            if used_ho || track_sent {
+            let mut pushed_key: Option<String> = None;
+            if track_sent {
+                let k = queue_key(&payload);
                 let mut st = self.inner.lock().unwrap();
                 let r = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
-                if used_ho {
-                    r.pending_handoff = None;
+                if r.sent_queue.len() >= MAX_SENT_QUEUE {
+                    let drop_n = r.sent_queue.len() + 1 - MAX_SENT_QUEUE;
+                    r.sent_queue.drain(..drop_n);
                 }
-                if track_sent {
-                    r.sent_queue.push((queue_key(&payload), payload));
-                    r.live_ver += 1;
+                r.sent_queue.push((k.clone(), payload.clone()));
+                r.live_ver += 1;
+                pushed_key = Some(k);
+            }
+            let (code, out) = self.bridge.tab_ops("send", Some(&tab_id), &json!({ "text": payload }));
+            if code != 200 {
+                if let Some(k) = pushed_key {
+                    let mut st = self.inner.lock().unwrap();
+                    if let Some(r) = st.rt.get_mut(cid) {
+                        if let Some(pos) = r.sent_queue.iter().rposition(|(sk, _)| sk == &k) {
+                            r.sent_queue.remove(pos);
+                            r.live_ver += 1;
+                        }
+                    }
                 }
+                return (code, out);
+            }
+            if used_ho {
+                let mut st = self.inner.lock().unwrap();
+                let r = st.rt.entry(cid.to_string()).or_insert_with(ChatRuntime::new);
+                r.pending_handoff = None;
             }
             self.cond.notify_all();
             return (200, json!({ "ok": true }));
@@ -4895,6 +4953,22 @@ mod leading_name_tests {
         );
         assert_eq!(code, 200);
         assert_eq!(res["account_colors"], json!({}));
+
+        // Cap enforcement at MAX_ACCOUNT_COLORS (256).
+        for i in 0..MAX_ACCOUNT_COLORS {
+            let (c, _) = svc2.handle_chats_api(
+                "POST",
+                &["account-colors"],
+                &json!({ "account": format!("claude/k{i}"), "color": "#112233" }),
+            );
+            assert_eq!(c, 200);
+        }
+        let (c, _) = svc2.handle_chats_api(
+            "POST",
+            &["account-colors"],
+            &json!({ "account": "claude/overflow", "color": "#112233" }),
+        );
+        assert_eq!(c, 400);
 
         let _ = fs::remove_dir_all(&base);
     }

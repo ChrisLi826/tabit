@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use crate::usage::{codex_limits, raw_event_time, raw_time};
 use tabit_chat::translate::{queue_step, transcript_events};
 
@@ -69,7 +69,7 @@ impl MirrorPoller {
             let mut missed: HashMap<String, usize> = HashMap::new();
             let mut written_rosters: HashMap<String, String> = HashMap::new();
             let mut initialized_chats: HashSet<String> = HashSet::new();
-            let mut canon_cache: HashMap<String, String> = HashMap::new();
+            let mut canon_cache: HashMap<String, (String, Option<SystemTime>)> = HashMap::new();
 
             while !s_flag.load(Ordering::Relaxed) {
                 if last_sync.elapsed() >= SYNC_EVERY {
@@ -213,20 +213,23 @@ impl MirrorPoller {
         bridge: &Arc<dyn TabitBridge>,
         chat: &Arc<ChatService>,
         initialized_chats: &mut HashSet<String>,
-        canon_cache: &mut HashMap<String, String>,
+        canon_cache: &mut HashMap<String, (String, Option<SystemTime>)>,
     ) {
         let targets = chat.mirrored_targets();
         if targets.is_empty() {
+            canon_cache.clear();
             return;
         }
+        let target_ids: Vec<&str> = targets.iter().map(|(_, tid, _)| tid.as_str()).collect();
         let batch_hooks = {
-            let (code, payload) = bridge.tab_ops("hooks_all", None, &json!({}));
+            let (code, payload) = bridge.tab_ops("hooks_all", None, &json!({ "ids": target_ids }));
             if code == 200 {
                 payload.get("hooks").and_then(|v| v.as_object()).cloned()
             } else {
                 None
             }
         };
+        let mut seen_raw: HashSet<String> = HashSet::with_capacity(targets.len());
         for (cid, tid, cli) in targets {
             let info = if let Some(ref map) = batch_hooks {
                 let Some(val) = map.get(&tid) else {
@@ -263,6 +266,7 @@ impl MirrorPoller {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if !tx_path.is_empty() {
+                seen_raw.insert(tx_path.to_string());
                 Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats, canon_cache);
             }
             // after the transcript, as Python's mirror_poll: the question's
@@ -271,6 +275,7 @@ impl MirrorPoller {
             chat.send_handoff_when_up(&cid, &tid, &cli, status);
             chat.send_held(&cid, &tid, &cli, status);
         }
+        canon_cache.retain(|k, _| seen_raw.contains(k));
     }
 
     fn poll_file(
@@ -279,10 +284,14 @@ impl MirrorPoller {
         cli: &str,
         raw_path: &str,
         initialized_chats: &mut HashSet<String>,
-        canon_cache: &mut HashMap<String, String>,
+        canon_cache: &mut HashMap<String, (String, Option<SystemTime>)>,
     ) {
-        let cached_pb = canon_cache.get(raw_path).map(PathBuf::from);
-        let (real_pb, md) = if let Some(pb) = cached_pb {
+        let link_mtime = fs::symlink_metadata(raw_path).ok().and_then(|m| m.modified().ok());
+        let cached_hit = canon_cache
+            .get(raw_path)
+            .filter(|(_, prev_mt)| *prev_mt == link_mtime)
+            .map(|(p, _)| PathBuf::from(p));
+        let (real_pb, md) = if let Some(pb) = cached_hit {
             if let Ok(m) = fs::metadata(&pb) {
                 (pb, m)
             } else {
@@ -294,17 +303,19 @@ impl MirrorPoller {
                     canon_cache.remove(raw_path);
                     return;
                 };
-                canon_cache.insert(raw_path.to_string(), r.to_string_lossy().into_owned());
+                canon_cache.insert(raw_path.to_string(), (r.to_string_lossy().into_owned(), link_mtime));
                 (r, m)
             }
         } else {
             let Ok(r) = fs::canonicalize(raw_path) else {
+                canon_cache.remove(raw_path);
                 return;
             };
             let Ok(m) = fs::metadata(&r) else {
+                canon_cache.remove(raw_path);
                 return;
             };
-            canon_cache.insert(raw_path.to_string(), r.to_string_lossy().into_owned());
+            canon_cache.insert(raw_path.to_string(), (r.to_string_lossy().into_owned(), link_mtime));
             (r, m)
         };
         let real_path = real_pb.to_string_lossy().into_owned();
@@ -319,7 +330,7 @@ impl MirrorPoller {
             String::new()
         } else if prev_path == real_path || prev_path == raw_path {
             real_path.clone()
-        } else if let Some(hit) = canon_cache.get(&prev_path) {
+        } else if let Some((hit, _)) = canon_cache.get(&prev_path) {
             hit.clone()
         } else {
             fs::canonicalize(&prev_path)

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabit_core::bg_tasks::{self, BgEnv, BgScan};
 use tabit_core::agent_detect::ManifestStore;
 use tabit_core::agent_status::{
-    apply_raw_to_episode, detect_raw, display_step, gather_evidence, Display, Episode,
-    PatternPack, READY_STABLE_S,
+    agy_bg_tasks_from_screen, apply_raw_to_episode, detect_raw, display_step, gather_evidence,
+    Display, Episode, PatternPack, READY_STABLE_S,
 };
 
 // Memory pressure (PSI "full avg10": % of time every task waited for
@@ -94,6 +94,7 @@ const BG_SCAN_TTL: Duration = Duration::from_secs(4);
 #[derive(Default)]
 struct BgScanCacheEntry {
     scan: Option<Arc<BgScan>>,
+    started: Option<SystemTime>,
     updated: Option<Instant>,
     in_flight: bool,
 }
@@ -110,6 +111,12 @@ fn bg_dead_cache() -> &'static Mutex<HashMap<(PathBuf, String), SystemTime>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn prune_bg_dead_cache(map: &mut HashMap<(PathBuf, String), SystemTime>) {
+    if map.len() > 128 {
+        map.retain(|(dir, key), _| dir.join(format!("{key}.bg")).exists());
+    }
+}
+
 fn bg_meta_mtime(dir: &Path, key: &str) -> Option<SystemTime> {
     if key.is_empty() || key.contains('/') {
         return None;
@@ -117,42 +124,61 @@ fn bg_meta_mtime(dir: &Path, key: &str) -> Option<SystemTime> {
     fs::metadata(dir.join(format!("{key}.bg"))).ok()?.modified().ok()
 }
 
-/// Non-blocking `/proc` background scan cache (refreshed on a worker thread every 4 s).
-pub fn cached_bg_scan(env: &BgEnv) -> Option<Arc<BgScan>> {
+struct InFlightGuard {
+    key: BgScanKey,
+    armed: bool,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut map = bg_scan_cache().lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = map.get_mut(&self.key) {
+                entry.in_flight = false;
+            }
+        }
+    }
+}
+
+fn cached_bg_scan_with_time(env: &BgEnv, force_refresh: bool) -> Option<(Arc<BgScan>, SystemTime)> {
     let key = (env.proc_root.clone(), env.claude_tmp.clone());
     let mut map = bg_scan_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    if map.len() > 32 {
+        let keep = key.clone();
+        map.retain(|k, v| k == &keep || v.in_flight || v.updated.is_some_and(|t| t.elapsed() < Duration::from_secs(60)));
+    }
     let entry = map.entry(key.clone()).or_default();
-    let stale = entry.updated.is_none_or(|t| t.elapsed() >= BG_SCAN_TTL);
+    let stale = force_refresh || entry.updated.is_none_or(|t| t.elapsed() >= BG_SCAN_TTL);
     if stale && !entry.in_flight {
         entry.in_flight = true;
         let env_c = env.clone();
         std::thread::spawn(move || {
+            let mut guard = InFlightGuard { key: key.clone(), armed: true };
+            let started = SystemTime::now();
             let sc = Arc::new(bg_tasks::scan(&env_c));
             let mut map = bg_scan_cache().lock().unwrap_or_else(PoisonError::into_inner);
             let entry = map.entry(key).or_default();
             entry.scan = Some(sc);
+            entry.started = Some(started);
             entry.updated = Some(Instant::now());
             entry.in_flight = false;
+            guard.armed = false;
         });
     }
-    entry.scan.clone()
+    entry.scan.clone().zip(entry.started)
 }
 
-/// Live tasks of hook `key` that make it "background" (servers excluded).
-#[allow(dead_code)]
-pub fn bg_alive_count(dir: &Path, key: &str, env: &BgEnv) -> usize {
-    let Some(meta) = bg_tasks::read_bg_meta(dir, key) else {
-        // no record (a claude started before that hook): trust the hook word
-        return 1;
-    };
-    let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-    bg_tasks::alive_tasks(meta.get("background_tasks"), session, false, env).len()
+/// Non-blocking `/proc` background scan cache (refreshed on a worker thread every 4 s).
+#[cfg(test)]
+pub fn cached_bg_scan(env: &BgEnv) -> Option<Arc<BgScan>> {
+    cached_bg_scan_with_time(env, false).map(|(sc, _)| sc)
 }
 
 /// Cached `bg_alive_count` safe for 2 s GTK-thread polling:
 /// 1) short-circuits stale hooks already verified dead at the same `.bg` mtime;
 /// 2) skips `/proc` scans when there are no shell `.output` files;
-/// 3) uses the non-blocking background-refreshed `BgScan` cache otherwise.
+/// 3) uses the non-blocking background-refreshed `BgScan` cache otherwise, and refuses
+///    to cache a dead verdict if `.bg` is newer than the scan start time.
 pub fn bg_alive_count_cached(dir: &Path, key: &str, env: &BgEnv) -> usize {
     let mtime = bg_meta_mtime(dir, key);
     let dead_key = (dir.to_path_buf(), key.to_string());
@@ -168,16 +194,31 @@ pub fn bg_alive_count_cached(dir: &Path, key: &str, env: &BgEnv) -> usize {
     let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let tasks = meta.get("background_tasks");
     if !bg_tasks::has_shell_output_files(tasks, session, env) {
-        return bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &BgScan::default()).len();
+        let count = bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &BgScan::default()).len();
+        let mut map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if count == 0 {
+            if let Some(mt) = mtime {
+                prune_bg_dead_cache(&mut map);
+                map.insert(dead_key, mt);
+            }
+        } else {
+            map.remove(&dead_key);
+        }
+        return count;
     }
-    let Some(sc) = cached_bg_scan(env) else {
+    let Some((sc, scan_started)) = cached_bg_scan_with_time(env, false) else {
         // Warm-up: trust the hook word until the first async scan finishes.
         return 1;
     };
     let count = bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc).len();
+    if count == 0 && mtime.is_some_and(|mt| scan_started < mt) {
+        let _ = cached_bg_scan_with_time(env, true);
+        return 1;
+    }
     let mut map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
     if count == 0 {
         if let Some(mt) = mtime {
+            prune_bg_dead_cache(&mut map);
             map.insert(dead_key, mt);
         }
     } else {
@@ -201,17 +242,27 @@ pub fn bg_lines_cached(dir: &Path, key: &str, env: &BgEnv) -> Vec<String> {
     };
     let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let tasks = meta.get("background_tasks");
+    let mut scan_started: Option<SystemTime> = None;
     let alive = if !bg_tasks::has_shell_output_files(tasks, session, env) {
         bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &BgScan::default())
-    } else if let Some(sc) = cached_bg_scan(env) {
+    } else if let Some((sc, started)) = cached_bg_scan_with_time(env, false) {
+        scan_started = Some(started);
         bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc)
     } else {
+        let started = SystemTime::now();
         let sc = bg_tasks::scan(env);
+        scan_started = Some(started);
         bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc)
     };
     if alive.is_empty() {
         if let Some(mt) = mtime {
-            bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner).insert(dead_key, mt);
+            if scan_started.is_none_or(|started| started >= mt) {
+                let mut map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
+                prune_bg_dead_cache(&mut map);
+                map.insert(dead_key, mt);
+            } else {
+                let _ = cached_bg_scan_with_time(env, true);
+            }
         }
     } else {
         bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner).remove(&dead_key);
@@ -468,30 +519,10 @@ pub struct AiTracker {
     pub episode: Episode,
     pub display: Display,
     pub last_status: String,
+    pub screen_bg: Vec<String>,
 }
 
 impl AiTracker {
-    #[allow(dead_code, clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        store: &ManifestStore,
-        cli_hint: &str,
-        session_name: Option<&str>,
-        bottom_lines: &[String],
-        is_selected: bool,
-        exited: bool,
-        asleep: bool,
-    ) -> String {
-        self.update_lazy(
-            store,
-            cli_hint,
-            session_name,
-            || bottom_lines.to_vec(),
-            is_selected,
-            exited,
-            asleep,
-        )
-    }
 
     #[allow(clippy::too_many_arguments)]
     pub fn update_lazy(
@@ -505,6 +536,7 @@ impl AiTracker {
         asleep: bool,
     ) -> String {
         if asleep {
+            self.screen_bg.clear();
             self.last_status = "asleep".to_string();
             return "asleep".to_string();
         }
@@ -512,8 +544,10 @@ impl AiTracker {
         let prev_raw = self.episode.prev_raw.clone();
 
         let raw = if exited {
+            self.screen_bg.clear();
             "exited".to_string()
         } else if let Some(hook) = session_name.and_then(read_hook_status) {
+            self.screen_bg.clear();
             let key = session_name.unwrap_or("");
             hook_raw_status(&hook, || bg_alive_count_cached(&hooks_dir(), key, &bg_env())).to_string()
         } else {
@@ -522,7 +556,19 @@ impl AiTracker {
             let (m_state, m_rule, flags) = store.evaluate(&screen, cli_hint, "", "");
             let pack = default_pack();
             let ev = gather_evidence(&screen, "", m_state, m_rule, flags, pack, true);
-            detect_raw(&ev, &self.episode, now, pack, &[cli_hint], &screen, true)
+            let mut detected = detect_raw(&ev, &self.episode, now, pack, &[cli_hint], &screen, true);
+            if cli_hint == "agy" && detected == "idle" {
+                let bg = agy_bg_tasks_from_screen(&screen);
+                if !bg.is_empty() {
+                    detected = "background".to_string();
+                    self.screen_bg = bg;
+                } else {
+                    self.screen_bg.clear();
+                }
+            } else {
+                self.screen_bg.clear();
+            }
+            detected
         };
 
         self.episode = apply_raw_to_episode(&self.episode, &raw, now);
@@ -783,15 +829,56 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Now scan is warm and sees 0 writers for b1.output, caching dead mtime.
+        // Wait until initial async scan finishes and sees 0 writers for b1.output, caching dead mtime.
         assert_eq!(bg_alive_count_cached(&root, key, &env), 0);
-        // Remove .bg JSON validity while preserving mtime -> dead cache still returns 0 without reading file.
+        // Corrupt .bg while preserving mtime -> dead cache still returns 0 without reading file.
         let prev_mt = fs::metadata(&bg_path).unwrap().modified().unwrap();
         fs::write(&bg_path, "corrupt").unwrap();
         let f = fs::OpenOptions::new().write(true).open(&bg_path).unwrap();
         f.set_modified(prev_mt).unwrap();
         assert_eq!(bg_alive_count_cached(&root, key, &env), 0);
         // Bump mtime past dead cache and restore JSON with non-shell agent task -> cache invalidates and returns 1.
+        fs::write(&bg_path, r#"{"session_id":"s1","background_tasks":[{"id":"a1","type":"agent","status":"running"}]}"#).unwrap();
+        let f2 = fs::OpenOptions::new().write(true).open(&bg_path).unwrap();
+        f2.set_modified(prev_mt + Duration::from_secs(2)).unwrap();
+        assert_eq!(bg_alive_count_cached(&root, key, &env), 1);
+
+        // Fresh .bg written AFTER an already-warm scan must NOT be poisoned into bg_dead_cache.
+        let fresh_key = "ai-fresh-bg-test";
+        let fresh_bg = root.join(format!("{fresh_key}.bg"));
+        fs::write(&fresh_bg, r#"{"session_id":"s1","background_tasks":[{"id":"b1","type":"shell","status":"running"}]}"#).unwrap();
+        let newer_mt = SystemTime::now() + Duration::from_secs(10);
+        fs::OpenOptions::new().write(true).open(&fresh_bg).unwrap().set_modified(newer_mt).unwrap();
+        assert_eq!(bg_alive_count_cached(&root, fresh_key, &env), 1);
+        assert!(
+            !bg_dead_cache()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(root.clone(), fresh_key.to_string()))
+        );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_lazy_detects_and_clears_agy_background_tasks() {
+        let store = ManifestStore::load(None, None);
+        let mut tracker = AiTracker::default();
+        let agy_bg_lines = vec![
+            ">".to_string(),
+            "● [14:32:18] cd /home/chris/tabit-rust running".to_string(),
+            "● [14:32:13] claude -p running".to_string(),
+            "● [12:31:13] gh release view running".to_string(),
+            "? for shortcuts   auto · Orchestrator · 3 task(s) · /tasks".to_string(),
+        ];
+        let st = tracker.update_lazy(&store, "agy", None, || agy_bg_lines.clone(), false, false, false);
+        assert_eq!(st, "background");
+        assert_eq!(tracker.screen_bg.len(), 3);
+
+        let idle_lines = vec![
+            ">".to_string(),
+            "? for shortcuts   auto · Orchestrator · Gemini 4 Neon · high".to_string(),
+        ];
+        let _ = tracker.update_lazy(&store, "agy", None, || idle_lines.clone(), false, false, false);
+        assert!(tracker.screen_bg.is_empty());
     }
 }

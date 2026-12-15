@@ -367,7 +367,10 @@ impl TabitApp {
             }
             if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
                 let tip = if st == "background" {
-                    let lines = crate::ai_monitor::bg_lines(&crate::ai_monitor::hooks_dir(), &t.hook_key(), &crate::ai_monitor::bg_env());
+                    let mut lines = crate::ai_monitor::bg_lines(&crate::ai_monitor::hooks_dir(), &t.hook_key(), &crate::ai_monitor::bg_env());
+                    if lines.is_empty() {
+                        lines = t.ai_tracker.screen_bg.clone();
+                    }
                     std::iter::once("\u{21bb} Replied \u{2014} background work still running".to_string())
                         .chain(lines.iter().map(|l| format!("\u{2022} {l}")))
                         .collect::<Vec<_>>()

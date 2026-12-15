@@ -258,7 +258,7 @@ fn run_layout_smoke_test() -> Result<(), String> {
 /// a claude terminal passed them on to every tab, and a claude in a tab then
 /// took itself for a child session and saved no transcript. Settings such
 /// as CLAUDE_CONFIG_DIR stay. Same list as Python `CLAUDE_SESSION_ENV`.
-const CLAUDE_SESSION_ENV: [&str; 13] = [
+const CLAUDE_SESSION_ENV: [&str; 15] = [
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ID",
@@ -272,6 +272,8 @@ const CLAUDE_SESSION_ENV: [&str; 13] = [
     "CLAUDE_PLUGIN_DATA",
     "AI_AGENT",
     "CODEX_COMPANION_SESSION_ID",
+    "TMUX",
+    "TMUX_PANE",
 ];
 
 /// Remove the claude session variables from this process, so no tab,
@@ -472,10 +474,14 @@ mod tests {
     fn drop_claude_session_env_removes_session_vars_only() {
         std::env::set_var("CLAUDE_CODE_SESSION_ID", "x");
         std::env::set_var("CODEX_COMPANION_SESSION_ID", "y");
+        std::env::set_var("TMUX", "/tmp/tmux-1000/default,1,0");
+        std::env::set_var("TMUX_PANE", "%1");
         std::env::set_var("CLAUDE_CONFIG_DIR", "/tmp/keep");
         drop_claude_session_env();
         assert!(std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none());
         assert!(std::env::var_os("CODEX_COMPANION_SESSION_ID").is_none());
+        assert!(std::env::var_os("TMUX").is_none());
+        assert!(std::env::var_os("TMUX_PANE").is_none());
         assert_eq!(std::env::var("CLAUDE_CONFIG_DIR").as_deref(), Ok("/tmp/keep"));
         std::env::remove_var("CLAUDE_CONFIG_DIR");
     }

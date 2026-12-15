@@ -335,6 +335,38 @@ pub mod mock {
                         .collect();
                     (200, json!({ "tabs": list }))
                 }
+                "hooks_all" => {
+                    let wanted: Option<std::collections::HashSet<String>> = body
+                        .get("ids")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .filter(|s: &std::collections::HashSet<String>| !s.is_empty());
+                    let tabs = self.tabs.lock().unwrap();
+                    let logins = self.tab_logins.lock().unwrap();
+                    let mut hooks = serde_json::Map::new();
+                    for t in tabs.values().filter(|t| t.kind == "ai") {
+                        if wanted.as_ref().is_some_and(|w| !w.contains(&t.id)) {
+                            continue;
+                        }
+                        let cli = logins.get(&t.id).map(|(c, _)| c.as_str()).unwrap_or("claude");
+                        hooks.insert(
+                            t.id.clone(),
+                            json!({
+                                "id": t.id,
+                                "title": t.title,
+                                "cli": cli,
+                                "status": t.ai_status,
+                                "transcript": t.transcript,
+                                "bg": [],
+                            }),
+                        );
+                    }
+                    (200, json!({ "hooks": hooks }))
+                }
                 "hook" => {
                     let Some(id) = target else {
                         return (404, json!({ "error": "no such tab" }));

@@ -194,3 +194,66 @@ fn an_untouched_save_restarts_no_tab() {
     assert_eq!(code, 200);
     assert_eq!(t.ops("model"), vec![("tab-1".to_string(), json!({ "model": "gemini-4-neon", "effort": "low" }))]);
 }
+
+#[test]
+fn sub_item_edits_are_silent_and_a_sub_item_comment_is_short() {
+    let t = T::new("plansub");
+    let cid = t.cid_of("tab-1");
+    assert_eq!(t.chat.handle_planner_api("POST", &["settings"], &json!({ "chat": cid })).0, 200);
+    assert_eq!(t.bridge.sent.lock().unwrap().len(), 1); // the manager's intro
+    let long_desc = "a long card description line that must not reach the AI. ".repeat(8);
+    fs::write(
+        t.b.planner_file(),
+        format!(
+            "- [ ] release prepare\n  Priority: important\n  {long_desc}\n  - [x] support fmp4\n  - [ ] support H.265\n    > 2026-12-10 09:00 Chris: started\n  - [-] tampering\n  > 2026-12-08 14:37 Chris: card note\n"
+        ),
+    )
+    .unwrap();
+    let card = |t: &T| {
+        let (_, out) = t.chat.handle_planner_api("GET", &[], &json!({}));
+        out["items"][0].clone()
+    };
+    let r = |t: &T, k: usize| {
+        let c = card(t);
+        json!({ "i": c["i"], "block": c["block"], "sub": c["subs"][k]["i"] })
+    };
+    let with = |mut v: Value, extra: Value| {
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    // each op with the card as it is now, like the page after a refresh
+    for (op, k, extra) in [
+        ("subtoggle", 1, json!({})),
+        ("subadd", 0, json!({ "text": "new one" })),
+        ("subedit", 2, json!({ "text": "tampering v2" })),
+        ("subdelete", 3, json!({})),
+    ] {
+        let (code, out) = t.chat.handle_planner_api("POST", &[op], &with(r(&t, k), extra));
+        assert_eq!(code, 200, "{op}: {out}");
+        assert_eq!(t.bridge.sent.lock().unwrap().len(), 1, "{op} must not wake an AI");
+    }
+    let subs: Vec<String> = card(&t)["subs"].as_array().unwrap().iter().map(|s| s["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(subs, vec!["support fmp4", "support H.265", "tampering v2"]);
+    // a stale sub-item op is refused
+    let stale = json!({ "i": 0, "block": "- [ ] release prepare", "sub": 3 });
+    assert_eq!(t.chat.handle_planner_api("POST", &["subtoggle"], &stale).0, 409);
+
+    let (code, out) = t.chat.handle_planner_api("POST", &["subcomment"], &with(r(&t, 1), json!({ "text": "H.265 is merged" })));
+    assert_eq!(code, 200, "{out}");
+    let sent = t.bridge.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let msg = &sent[1].2;
+    assert_eq!(sent[1].0, "tab-1");
+    assert!(msg.contains(r#"commented on sub-item "support H.265" of "release prepare": H.265 is merged"#), "{msg}");
+    assert!(msg.contains("\n- [ ] release prepare\n  - [x] support H.265\n    > 2026-12-10 09:00 Chris: started\n    > "), "{msg}");
+    assert!(!msg.contains("long card description") && !msg.contains("card note") && !msg.contains("fmp4"), "{msg}");
+    assert!(msg.chars().count() < 450, "{} chars: {msg}", msg.chars().count());
+
+    // an item comment still carries the whole card
+    let c = card(&t);
+    t.chat.handle_planner_api("POST", &["comment"], &json!({ "i": c["i"], "block": c["block"], "text": "all good" }));
+    let sent = t.bridge.sent.lock().unwrap().clone();
+    assert!(sent.len() == 3 && sent[2].2.contains("long card description"), "{sent:?}");
+}

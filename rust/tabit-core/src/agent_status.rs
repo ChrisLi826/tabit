@@ -6,6 +6,7 @@ use crate::agent_detect::DetectFlags;
 use regex::{Regex, RegexBuilder};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use toml::Value;
 
 pub const BUSY_BOTTOM_LINES: usize = 14;
@@ -307,6 +308,74 @@ fn plain_modal_dialog(bottom: &str) -> bool {
     };
     (rule + 1..=i_opt.min(end.saturating_sub(1)))
         .any(|k| lines[k].trim().ends_with('?'))
+}
+
+/// Parse Antigravity (`agy`) idle background-task lines and footer count from terminal screen text.
+pub fn agy_bg_tasks_from_screen(screen: &str) -> Vec<String> {
+    static FOOTER_RE: OnceLock<Regex> = OnceLock::new();
+    static ROW_RE: OnceLock<Regex> = OnceLock::new();
+    let footer_re = FOOTER_RE.get_or_init(|| {
+        Regex::new(r"(?:\b|\s|[·•])(\d+)\s+task\(s\)\s*[·•]\s*/tasks\b").unwrap()
+    });
+    let row_re = ROW_RE.get_or_init(|| {
+        Regex::new(r"^\s*[●•]\s+\[(\d{2}:\d{2}:\d{2})\]\s+(.+?)\s+running\s*$").unwrap()
+    });
+
+    let non_empty: Vec<&str> = screen
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return Vec::new();
+    }
+
+    let tail_footer = &non_empty[non_empty.len().saturating_sub(4)..];
+    let footer_count = tail_footer.iter().rev().find_map(|ln| {
+        footer_re
+            .captures(ln)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<usize>().ok())
+    });
+    if footer_count == Some(0) {
+        return Vec::new();
+    }
+
+    let tail_rows = &non_empty[non_empty.len().saturating_sub(16)..];
+    let mut rows: Vec<String> = tail_rows
+        .iter()
+        .filter_map(|ln| {
+            let cap = row_re.captures(ln)?;
+            let ts = cap.get(1)?.as_str();
+            let cmd = cap.get(2)?.as_str().trim();
+            if cmd.is_empty() {
+                None
+            } else {
+                Some(format!("[{ts}] {cmd}"))
+            }
+        })
+        .collect();
+
+    if let Some(n) = footer_count {
+        let want = n.min(20);
+        rows.truncate(want);
+        while rows.len() < want {
+            rows.push(format!("Background task #{}", rows.len() + 1));
+        }
+        return rows;
+    }
+
+    let has_agy_cue = tail_footer.iter().any(|ln| {
+        ln.contains("? for shortcuts")
+            || ln.contains("· /tasks")
+            || ln.contains("· Orchestrator")
+            || ln.contains("· Gemini")
+    });
+    if has_agy_cue {
+        rows
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn bottom_live_busy(text: &str, patterns: &PatternPack) -> bool {
@@ -818,5 +887,54 @@ mod tests {
         let d5 = display_step("idle", &d4, true, 102.0, READY_STABLE_S, false, Some("idle"));
         assert_eq!(d5.ui.as_deref(), Some("idle"));
         assert!(!d5.had_busy_turn);
+    }
+
+    #[test]
+    fn agy_bg_tasks_detected_from_screen_with_safety_guards() {
+        let screen = "\
+>
+● [14:32:18] cd /home/chris/tabit-rust && cargo test ... running
+● [14:32:13] claude -p --output-format stream-json running
+● [12:31:13] gh release view v3.0.2-dev.1 running
+? for shortcuts                    auto · Orchestrator · Gemini 4 Neon · high · 3 task(s) · /tasks
+";
+        let got = agy_bg_tasks_from_screen(screen);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], "[14:32:18] cd /home/chris/tabit-rust && cargo test ...");
+
+        let partial = "\
+>
+● [14:32:18] long running task running
+? for shortcuts    · 3 task(s) · /tasks
+";
+        let got_partial = agy_bg_tasks_from_screen(partial);
+        assert_eq!(
+            got_partial,
+            vec![
+                "[14:32:18] long running task".to_string(),
+                "Background task #2".to_string(),
+                "Background task #3".to_string(),
+            ]
+        );
+
+        let zero = "\
+>
+● [14:32:18] stale scrolled log running
+? for shortcuts    · 0 task(s) · /tasks
+";
+        assert!(agy_bg_tasks_from_screen(zero).is_empty());
+
+        let idle_no_bg = "\
+>
+? for shortcuts    auto · Orchestrator · Gemini 4 Neon · high
+";
+        assert!(agy_bg_tasks_from_screen(idle_no_bg).is_empty());
+
+        let false_positive_log = "\
+$ cat build.log
+● [14:32:18] cargo build running
+>
+";
+        assert!(agy_bg_tasks_from_screen(false_positive_log).is_empty());
     }
 }

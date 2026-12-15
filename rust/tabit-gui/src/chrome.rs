@@ -10,7 +10,7 @@ use serde_json::Map;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use tabit_vte::events::connect_void;
+use tabit_vte::events::{connect_void, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, g_object_ref, g_object_unref, gtk_box_new,
     gtk_container_add, gtk_container_remove, gtk_box_pack_start, gtk_button_new_with_label,
@@ -1213,31 +1213,52 @@ pub fn short_cwd(cwd: &str) -> String {
     }
 }
 
+fn refresh_tab_cwd(id: &str) {
+    let Some(app) = app_rc() else { return };
+    let Ok(mut m) = app.try_borrow_mut() else { return };
+    let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
+    if t.exited || !t.saved.track_cwd {
+        return;
+    }
+    let Some(crate::app::TabContent::Terminal(p)) = &t.content else { return };
+    let Some(cwd) = live_cwd(p.child_pid.get()) else { return };
+    if cwd == t.saved.cwd {
+        return;
+    }
+    t.saved.cwd = cwd.clone();
+    set_row_sub(t.sub_lbl, &short_cwd(&cwd));
+    m.save_state_soon();
+    m.sync_window_title();
+}
+
 /// A shell tab's subtitle follows its folder (Python calls
 /// `_refresh_term_cwd` on output); the folder is saved for the restart.
+/// Uses a 500 ms leading-edge throttle with a single trailing-edge check
+/// so quick `cd` + prompt redraw sequences never leave `t.saved.cwd` stale.
 pub fn watch_cwd(id: &str, vte: *mut c_void) {
     let id = id.to_string();
-    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let last = std::rc::Rc::new(std::cell::Cell::new(
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    ));
+    let pending = std::rc::Rc::new(std::cell::Cell::new(false));
     connect_void(vte, "contents-changed", move || {
-        if last.elapsed() < std::time::Duration::from_millis(500) {
+        if last.get().elapsed() < std::time::Duration::from_millis(500) {
+            if !pending.get() {
+                pending.set(true);
+                let id_t = id.clone();
+                let last_t = std::rc::Rc::clone(&last);
+                let pending_t = std::rc::Rc::clone(&pending);
+                timeout_add(500, move || {
+                    pending_t.set(false);
+                    last_t.set(std::time::Instant::now());
+                    refresh_tab_cwd(&id_t);
+                    false
+                });
+            }
             return;
         }
-        let Some(app) = app_rc() else { return };
-        let Ok(mut m) = app.try_borrow_mut() else { return };
-        let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
-        if t.exited || !t.saved.track_cwd {
-            return;
-        }
-        let Some(crate::app::TabContent::Terminal(p)) = &t.content else { return };
-        last = std::time::Instant::now();
-        let Some(cwd) = live_cwd(p.child_pid.get()) else { return };
-        if cwd == t.saved.cwd {
-            return;
-        }
-        t.saved.cwd = cwd.clone();
-        set_row_sub(t.sub_lbl, &short_cwd(&cwd));
-        m.save_state_soon();
-        m.sync_window_title();
+        last.set(std::time::Instant::now());
+        refresh_tab_cwd(&id);
     });
 }
 

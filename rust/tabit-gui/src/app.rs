@@ -95,6 +95,7 @@ pub struct BgInfo {
     /// The process its tasks run below: tabit itself for a plain tab; for a
     /// tmux tab None, looked up (`tmux_pane_pid`) off the GTK thread.
     pub root: Option<i32>,
+    pub screen_bg: Vec<String>,
 }
 
 impl BgInfo {
@@ -1223,6 +1224,7 @@ impl TabitApp {
         // the costly checks (a /proc scan, transcript lookup) only when needed;
         // a dev server it keeps up is running work too
         may_sleep(&facts)
+            && t.ai_tracker.screen_bg.is_empty()
             && bg_items(&hooks_dir(), &t.hook_key(), &bg_env()).is_empty()
             && self.resume_argv_of(idx).is_some()
     }
@@ -1310,7 +1312,13 @@ impl TabitApp {
             && !t.saved.asleep
             && !matches!(t.last_status.as_str(), "working" | "blocked");
         let root = tmux.is_none().then_some(std::process::id() as i32);
-        Some(BgInfo { key: t.hook_key(), tmux, can_ui, root })
+        Some(BgInfo {
+            key: t.hook_key(),
+            tmux,
+            can_ui,
+            root,
+            screen_bg: t.ai_tracker.screen_bg.clone(),
+        })
     }
 
     /// Collect lightweight in-memory hook metadata on the GTK thread; transcript
@@ -1320,6 +1328,11 @@ impl TabitApp {
         let key = t.hook_key();
         let waking = self.tab_waking(t);
         let status = hook_status(t.exited, t.saved.asleep, waking, &t.last_status);
+        let bg = if status == "background" && !t.ai_tracker.screen_bg.is_empty() {
+            json!(t.ai_tracker.screen_bg)
+        } else {
+            json!([])
+        };
         let mut info = json!({
             "id": t.id,
             "title": t.saved.label,
@@ -1327,7 +1340,7 @@ impl TabitApp {
             "status": status,
             "asleep": t.saved.asleep,
             "exited": t.exited,
-            "bg": [],
+            "bg": bg,
             "_hook_key": key,
             "_argv": t.saved.argv,
         });
@@ -3255,8 +3268,16 @@ impl TabitApp {
                     (200, self.tab_hook_facts(t))
                 }
                 "hooks_all" => {
+                    let wanted: Option<std::collections::HashSet<&str>> = body
+                        .get("ids")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                        .filter(|set: &std::collections::HashSet<&str>| !set.is_empty());
                     let mut hooks = serde_json::Map::new();
                     for t in self.tabs.iter().filter(|t| t.saved.is_ai()) {
+                        if wanted.as_ref().is_some_and(|w| !w.contains(t.id.as_str())) {
+                            continue;
+                        }
                         hooks.insert(t.id.clone(), self.tab_hook_facts(t));
                     }
                     (200, json!({ "hooks": hooks }))
@@ -3304,7 +3325,7 @@ impl TabitApp {
                     };
                     (
                         200,
-                        json!({ "key": info.key, "tmux": info.tmux, "can_ui": info.can_ui, "root": info.root }),
+                        json!({ "key": info.key, "tmux": info.tmux, "can_ui": info.can_ui, "root": info.root, "screen_bg": info.screen_bg }),
                     ) // root null: a tmux tab, the bridge asks tmux on its own thread
                 }
                 "send" => {
