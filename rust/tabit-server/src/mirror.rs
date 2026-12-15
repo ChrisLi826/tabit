@@ -69,20 +69,21 @@ impl MirrorPoller {
             let mut missed: HashMap<String, usize> = HashMap::new();
             let mut written_rosters: HashMap<String, String> = HashMap::new();
             let mut initialized_chats: HashSet<String> = HashSet::new();
+            let mut canon_cache: HashMap<String, String> = HashMap::new();
 
             while !s_flag.load(Ordering::Relaxed) {
                 if last_sync.elapsed() >= SYNC_EVERY {
                     last_sync = Instant::now();
                     Self::sync_once(&b2, &c2, roster_dir.as_deref(), &mut missed, &mut written_rosters);
                 }
-                Self::poll_all_once(&b2, &c2, &mut initialized_chats);
+                Self::poll_all_once(&b2, &c2, &mut initialized_chats, &mut canon_cache);
 
                 let deadline = Instant::now() + MIRROR_EVERY;
                 while Instant::now() < deadline {
                     if s_flag.load(Ordering::Relaxed) {
                         return;
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    thread::sleep(Duration::from_millis(250));
                 }
             }
         });
@@ -106,7 +107,8 @@ impl MirrorPoller {
     ) {
         chat.set_hook_dir(roster_dir.map(Path::to_path_buf));
         Self::sync_once(bridge, chat, roster_dir, missed, written_rosters);
-        Self::poll_all_once(bridge, chat, initialized_chats);
+        let mut canon_cache = HashMap::new();
+        Self::poll_all_once(bridge, chat, initialized_chats, &mut canon_cache);
     }
 
     fn sync_once(
@@ -211,13 +213,36 @@ impl MirrorPoller {
         bridge: &Arc<dyn TabitBridge>,
         chat: &Arc<ChatService>,
         initialized_chats: &mut HashSet<String>,
+        canon_cache: &mut HashMap<String, String>,
     ) {
         let targets = chat.mirrored_targets();
-        for (cid, tid, cli) in targets {
-            let (code, info) = bridge.tab_ops("hook", Some(&tid), &json!({}));
-            if code != 200 || info.get("error").is_some() {
-                continue;
+        if targets.is_empty() {
+            return;
+        }
+        let batch_hooks = {
+            let (code, payload) = bridge.tab_ops("hooks_all", None, &json!({}));
+            if code == 200 {
+                payload.get("hooks").and_then(|v| v.as_object()).cloned()
+            } else {
+                None
             }
+        };
+        for (cid, tid, cli) in targets {
+            let info = if let Some(ref map) = batch_hooks {
+                let Some(val) = map.get(&tid) else {
+                    continue;
+                };
+                if val.get("error").is_some() {
+                    continue;
+                }
+                val.clone()
+            } else {
+                let (code, val) = bridge.tab_ops("hook", Some(&tid), &json!({}));
+                if code != 200 || val.get("error").is_some() {
+                    continue;
+                }
+                val
+            };
             let status = info
                 .get("status")
                 .and_then(|v| v.as_str())
@@ -238,7 +263,7 @@ impl MirrorPoller {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if !tx_path.is_empty() {
-                Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats);
+                Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats, canon_cache);
             }
             // after the transcript, as Python's mirror_poll: the question's
             // card comes after the lines that ask it
@@ -254,15 +279,35 @@ impl MirrorPoller {
         cli: &str,
         raw_path: &str,
         initialized_chats: &mut HashSet<String>,
+        canon_cache: &mut HashMap<String, String>,
     ) {
-        let p = Path::new(raw_path);
-        let Ok(real_pb) = fs::canonicalize(p) else {
-            return;
+        let cached_pb = canon_cache.get(raw_path).map(PathBuf::from);
+        let (real_pb, md) = if let Some(pb) = cached_pb {
+            if let Ok(m) = fs::metadata(&pb) {
+                (pb, m)
+            } else {
+                let Ok(r) = fs::canonicalize(raw_path) else {
+                    canon_cache.remove(raw_path);
+                    return;
+                };
+                let Ok(m) = fs::metadata(&r) else {
+                    canon_cache.remove(raw_path);
+                    return;
+                };
+                canon_cache.insert(raw_path.to_string(), r.to_string_lossy().into_owned());
+                (r, m)
+            }
+        } else {
+            let Ok(r) = fs::canonicalize(raw_path) else {
+                return;
+            };
+            let Ok(m) = fs::metadata(&r) else {
+                return;
+            };
+            canon_cache.insert(raw_path.to_string(), r.to_string_lossy().into_owned());
+            (r, m)
         };
         let real_path = real_pb.to_string_lossy().into_owned();
-        let Ok(md) = fs::metadata(&real_pb) else {
-            return;
-        };
         let size = md.len();
 
         let Some((prev_path, mut prev_off, mut seen, prev_queue)) = chat.mirror_cursor(cid) else {
@@ -272,6 +317,10 @@ impl MirrorPoller {
         let read_from = (read_from.0.as_str(), read_from.1);
         let prev_real = if prev_path.is_empty() {
             String::new()
+        } else if prev_path == real_path || prev_path == raw_path {
+            real_path.clone()
+        } else if let Some(hit) = canon_cache.get(&prev_path) {
+            hit.clone()
         } else {
             fs::canonicalize(&prev_path)
                 .map(|x| x.to_string_lossy().into_owned())
@@ -434,5 +483,113 @@ impl Drop for MirrorPoller {
     fn drop(&mut self) {
         self.stop();
         let _ = (&self.bridge, &self.chat, &self.roster_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct BatchBridge {
+        share: PathBuf,
+        ops: Mutex<Vec<String>>,
+    }
+
+    impl TabitBridge for BatchBridge {
+        fn snapshot(&self) -> Result<Value, (u16, Value)> {
+            Ok(json!({ "tabs": [] }))
+        }
+        fn tab_screen(
+            &self,
+            _: &str,
+            _: bool,
+            _: usize,
+            _: Option<u16>,
+            _: Option<u16>,
+        ) -> (u16, Value) {
+            (404, json!({}))
+        }
+        fn tab_act(&self, _: &str, _: &str, _: &Value) -> (u16, Value) {
+            (200, json!({ "ok": true }))
+        }
+        fn tab_manage(&self, _: &str, _: Option<&str>, _: &Value) -> (u16, Value) {
+            (200, json!({ "ok": true }))
+        }
+        fn tab_ops(&self, op: &str, _target: Option<&str>, _body: &Value) -> (u16, Value) {
+            self.ops.lock().unwrap().push(op.to_string());
+            match op {
+                "list_ai" => (
+                    200,
+                    json!({
+                        "tabs": [
+                            { "id": "t1", "title": "A", "key": "k1", "cli": "claude", "account": "" },
+                            { "id": "t2", "title": "B", "key": "k2", "cli": "claude", "account": "" }
+                        ]
+                    }),
+                ),
+                "hooks_all" => (
+                    200,
+                    json!({
+                        "hooks": {
+                            "t1": { "id": "t1", "cli": "claude", "status": "idle", "asleep": false, "bg": [], "transcript": "" },
+                            "t2": { "id": "t2", "cli": "claude", "status": "working", "asleep": false, "bg": [], "transcript": "" }
+                        }
+                    }),
+                ),
+                _ => (404, json!({})),
+            }
+        }
+        fn admin(&self, _: &str, _: &Value) -> (u16, Value) {
+            (200, json!({}))
+        }
+        fn new_options(&self) -> Value {
+            json!({})
+        }
+        fn send_enabled(&self) -> bool {
+            true
+        }
+        fn files_enabled(&self) -> bool {
+            false
+        }
+        fn share_dir(&self) -> PathBuf {
+            self.share.clone()
+        }
+        fn upload_dir(&self) -> PathBuf {
+            self.share.join("uploads")
+        }
+        fn config_dir(&self) -> PathBuf {
+            self.share.join("config")
+        }
+        fn planner_file(&self) -> PathBuf {
+            self.share.join("planner.md")
+        }
+        fn planner_conf(&self) -> PathBuf {
+            self.share.join("planner.json")
+        }
+    }
+
+    #[test]
+    fn poll_all_once_prefers_single_hooks_all_batch_call() {
+        let root = std::env::temp_dir().join(format!("tabit-mirror-batch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("chats")).unwrap();
+        let b_impl = Arc::new(BatchBridge {
+            share: root.clone(),
+            ops: Mutex::new(Vec::new()),
+        });
+        let b: Arc<dyn TabitBridge> = b_impl.clone();
+        let chat = ChatService::new(Arc::clone(&b), root.join("remote.sock"), String::new());
+        MirrorPoller::tick_once(
+            &b,
+            &chat,
+            None,
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashSet::new(),
+        );
+        let ops = b_impl.ops.lock().unwrap().clone();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(ops, vec!["list_ai", "hooks_all"]);
     }
 }

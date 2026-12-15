@@ -1,7 +1,7 @@
 //! `TabitBridge` implementation dispatching requests safely onto the GTK
 //! main thread via zero-RWX `tabit_vte::events::idle_add` + `sync_channel(1)`.
 
-use crate::ai_monitor::{agent_hook_bg_stop, bg_env, bg_items, bg_lines, hooks_dir, tmux_pane_pid};
+use crate::ai_monitor::{agent_hook_bg_stop, bg_env, bg_items, bg_lines_cached, hooks_dir, tmux_pane_pid};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -151,6 +151,46 @@ impl GtkTabitBridge {
             info.get("can_ui").and_then(|v| v.as_bool()).unwrap_or(false),
             root,
         )
+    }
+
+    /// Resolve transcript path and background lines off the GTK main thread.
+    fn enrich_hook_info(obj: &mut serde_json::Map<String, Value>) {
+        let hook_key = obj
+            .remove("_hook_key")
+            .and_then(|v| v.as_str().map(str::to_string));
+        let bg_key = obj
+            .remove("_bg_key")
+            .and_then(|v| v.as_str().map(str::to_string));
+        let argv: Vec<String> = obj
+            .remove("_argv")
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cli = obj
+            .get("cli")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dir = hooks_dir();
+        if let Some(ref key) = hook_key {
+            let transcript = crate::session::resolve_tab_transcript(&dir, key, &cli, &argv);
+            obj.insert("transcript".into(), json!(transcript));
+        }
+        let key_for_bg = bg_key
+            .as_deref()
+            .or_else(|| (status == "background").then_some(hook_key.as_deref()).flatten());
+        if let Some(key) = key_for_bg.filter(|k| !k.is_empty()) {
+            obj.insert("bg".into(), json!(bg_lines_cached(&dir, key, &bg_env())));
+        }
     }
 
     /// The chat list's usage meters, logins and model lists: Python's
@@ -409,8 +449,14 @@ impl TabitBridge for GtkTabitBridge {
         });
         if op == "hook" && code == 200 {
             if let Some(obj) = out.as_object_mut() {
-                if let Some(key) = obj.remove("_bg_key").and_then(|v| v.as_str().map(str::to_string)) {
-                    obj.insert("bg".into(), json!(bg_lines(&hooks_dir(), &key, &bg_env())));
+                Self::enrich_hook_info(obj);
+            }
+        } else if op == "hooks_all" && code == 200 {
+            if let Some(hooks) = out.get_mut("hooks").and_then(|v| v.as_object_mut()) {
+                for val in hooks.values_mut() {
+                    if let Some(obj) = val.as_object_mut() {
+                        Self::enrich_hook_info(obj);
+                    }
                 }
             }
         }
@@ -519,5 +565,43 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
         b.tab_ops("list_ai", None, &json!({}));
         assert_eq!(seen.lock().unwrap().as_slice(), ["list_ai"]);
+    }
+
+    #[test]
+    fn hooks_all_enriches_transcript_and_strips_internal_fields() {
+        let dir = hooks_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let key = format!("tabit-bridge-hookall-{}", crate::session::generate_tab_id());
+        let tx = std::env::temp_dir().join(format!("{key}.jsonl"));
+        std::fs::write(&tx, "{}\n").unwrap();
+        std::fs::write(dir.join(format!("{key}.tx")), format!("{}\n", tx.display())).unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reply = json!({
+            "hooks": {
+                "t1": {
+                    "id": "t1",
+                    "title": "Tab 1",
+                    "cli": "claude",
+                    "status": "idle",
+                    "asleep": false,
+                    "exited": false,
+                    "bg": [],
+                    "_hook_key": key,
+                    "_argv": ["claude"]
+                }
+            }
+        });
+        let b = bridge((200, reply), Arc::clone(&seen));
+        let (code, out) = b.tab_ops("hooks_all", None, &json!({}));
+        let _ = std::fs::remove_file(dir.join(format!("{key}.tx")));
+        let _ = std::fs::remove_file(&tx);
+
+        assert_eq!(code, 200);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["hooks_all"]);
+        let entry = &out["hooks"]["t1"];
+        assert!(entry.get("_hook_key").is_none());
+        assert!(entry.get("_argv").is_none());
+        assert_eq!(entry["transcript"], json!(tx.to_string_lossy()));
     }
 }

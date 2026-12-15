@@ -1098,19 +1098,18 @@ impl TabitApp {
             }
             let is_sel = selected_id.as_deref() == Some(t.id.as_str());
             let key = t.hook_key();
-            let lines = t
-                .vte()
-                .map(|v| v.bottom_lines(18))
-                .unwrap_or_default();
             let cli = t.cli_hint().to_string();
             let asleep = t.saved.asleep;
             let exited = t.exited;
             let prev_st = t.last_status.clone();
-            let st = t.ai_tracker.update(
+            let st = t.ai_tracker.update_lazy(
                 store,
                 &cli,
                 Some(key.as_str()),
-                &lines,
+                || match &t.content {
+                    Some(TabContent::Terminal(tp)) => tp.term.bottom_lines(18),
+                    _ => Vec::new(),
+                },
                 is_sel,
                 exited,
                 asleep,
@@ -1312,6 +1311,30 @@ impl TabitApp {
             && !matches!(t.last_status.as_str(), "working" | "blocked");
         let root = tmux.is_none().then_some(std::process::id() as i32);
         Some(BgInfo { key: t.hook_key(), tmux, can_ui, root })
+    }
+
+    /// Collect lightweight in-memory hook metadata on the GTK thread; transcript
+    /// resolution and `/proc` background task checks run off-thread in `bridge_impl.rs`.
+    fn tab_hook_facts(&self, t: &TabEntry) -> Value {
+        let cli = t.cli_hint();
+        let key = t.hook_key();
+        let waking = self.tab_waking(t);
+        let status = hook_status(t.exited, t.saved.asleep, waking, &t.last_status);
+        let mut info = json!({
+            "id": t.id,
+            "title": t.saved.label,
+            "cli": cli,
+            "status": status,
+            "asleep": t.saved.asleep,
+            "exited": t.exited,
+            "bg": [],
+            "_hook_key": key,
+            "_argv": t.saved.argv,
+        });
+        if waking {
+            info["waking"] = json!(true);
+        }
+        info
     }
 
     pub(crate) fn show_tab_context_menu(&self, id: &str, ev: *const c_void) {
@@ -3229,31 +3252,14 @@ impl TabitApp {
                     let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
                         return (404, json!({ "error": "no such tab" }));
                     };
-                    let cli = t.cli_hint();
-                    let key = t.hook_key();
-                    let transcript = resolve_tab_transcript(&hooks_dir(), &key, cli, &t.saved.argv);
-                    // Python `_chat_tab_hook`: an asleep tab reads "unknown"
-                    // with "asleep": true (a chat line wakes it); a tab woken a
-                    // moment ago reads "unknown" with "waking": true
-                    let waking = self.tab_waking(t);
-                    let status = hook_status(t.exited, t.saved.asleep, waking, &t.last_status);
-                    let mut info = json!({
-                        "id": t.id,
-                        "title": t.saved.label,
-                        "cli": cli,
-                        "status": status,
-                        "asleep": t.saved.asleep,
-                        "exited": t.exited,
-                        "bg": [],
-                        "transcript": transcript,
-                    });
-                    if status == "background" {
-                        info["_bg_key"] = json!(key);
+                    (200, self.tab_hook_facts(t))
+                }
+                "hooks_all" => {
+                    let mut hooks = serde_json::Map::new();
+                    for t in self.tabs.iter().filter(|t| t.saved.is_ai()) {
+                        hooks.insert(t.id.clone(), self.tab_hook_facts(t));
                     }
-                    if waking {
-                        info["waking"] = json!(true);
-                    }
-                    (200, info)
+                    (200, json!({ "hooks": hooks }))
                 }
                 "switch" => {
                     // Python `_chat_tab_ops` switch: another AI in the same tab

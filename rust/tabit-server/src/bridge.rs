@@ -308,7 +308,7 @@ pub mod mock {
                     .cloned()
                     .unwrap_or_else(|| (404, json!({ "error": "not here" })));
             }
-            if !matches!(op, "hook" | "list_ai" | "groups") {
+            if !matches!(op, "hook" | "hooks_all" | "list_ai" | "groups") {
                 self.ops.lock().unwrap().push((op.to_string(), target.unwrap_or("").to_string(), body.clone()));
             }
             match op {

@@ -1217,7 +1217,11 @@ pub fn short_cwd(cwd: &str) -> String {
 /// `_refresh_term_cwd` on output); the folder is saved for the restart.
 pub fn watch_cwd(id: &str, vte: *mut c_void) {
     let id = id.to_string();
+    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
     connect_void(vte, "contents-changed", move || {
+        if last.elapsed() < std::time::Duration::from_millis(500) {
+            return;
+        }
         let Some(app) = app_rc() else { return };
         let Ok(mut m) = app.try_borrow_mut() else { return };
         let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
@@ -1225,6 +1229,7 @@ pub fn watch_cwd(id: &str, vte: *mut c_void) {
             return;
         }
         let Some(crate::app::TabContent::Terminal(p)) = &t.content else { return };
+        last = std::time::Instant::now();
         let Some(cwd) = live_cwd(p.child_pid.get()) else { return };
         if cwd == t.saved.cwd {
             return;

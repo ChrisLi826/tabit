@@ -247,6 +247,28 @@ fn output_files(tasks: &[Value], session: &str, env: &BgEnv) -> HashMap<usize, S
     files
 }
 
+/// Whether any running task has a live shell `.output` file on disk.
+pub fn has_shell_output_files(tasks: Option<&Value>, session: &str, env: &BgEnv) -> bool {
+    let run = running_tasks(tasks);
+    !output_files(&run, session, env).is_empty()
+}
+
+/// Same as `alive_tasks`, using a precomputed `BgScan` when shell output files exist.
+pub fn alive_tasks_with_scan(
+    tasks: Option<&Value>,
+    session: &str,
+    include_servers: bool,
+    env: &BgEnv,
+    sc: &BgScan,
+) -> Vec<Value> {
+    let run = running_tasks(tasks);
+    let files = output_files(&run, session, env);
+    if files.is_empty() {
+        return run;
+    }
+    filter_alive(run, &files, sc, include_servers)
+}
+
 /// Python `_bg_tasks_alive`: the running tasks less the shells that have
 /// ended and, unless `include_servers`, the background servers listening
 /// on a TCP port. A task with no output file, or of another kind, is kept.
@@ -695,5 +717,30 @@ mod tests {
 
         let none = lines(&format!("{rule}\n❯\n{rule}\n  ? for shortcuts"));
         assert_eq!(panel_match(&none, &["x"]), PanelState::default());
+    }
+
+    #[test]
+    fn alive_tasks_with_scan_and_shell_check() {
+        let f = Fake::new("scan_cache");
+        let monitor_only = json!([
+            {"id": "mon1", "type": "monitor", "status": "running", "description": "watch"}
+        ]);
+        assert!(!has_shell_output_files(Some(&monitor_only), "s1", &f.env));
+        let kept = alive_tasks_with_scan(Some(&monitor_only), "s1", false, &f.env, &BgScan::default());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["id"], "mon1");
+
+        let job_out = f.output("s1", "job");
+        f.proc(200, 1, "sh", &[("1", &job_out, "0100001")]);
+        let shell_tasks = json!([
+            {"id": "job", "type": "shell", "status": "running", "description": "build"},
+            {"id": "gone", "type": "shell", "status": "running", "description": "ended"}
+        ]);
+        assert!(has_shell_output_files(Some(&shell_tasks), "s1", &f.env));
+        let sc = scan(&f.env);
+        assert_eq!(
+            alive_tasks_with_scan(Some(&shell_tasks), "s1", false, &f.env, &sc),
+            alive_tasks(Some(&shell_tasks), "s1", false, &f.env)
+        );
     }
 }

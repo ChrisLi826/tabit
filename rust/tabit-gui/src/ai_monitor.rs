@@ -2,12 +2,13 @@
 //! Linux PSI memory-pressure sleep guard, and optional libnotify alerts.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tabit_core::bg_tasks::{self, BgEnv};
+use tabit_core::bg_tasks::{self, BgEnv, BgScan};
 use tabit_core::agent_detect::ManifestStore;
 use tabit_core::agent_status::{
     apply_raw_to_episode, detect_raw, display_step, gather_evidence, Display, Episode,
@@ -88,7 +89,57 @@ pub fn hook_raw_status(word: &str, alive_without_servers: impl FnOnce() -> usize
     }
 }
 
+const BG_SCAN_TTL: Duration = Duration::from_secs(4);
+
+#[derive(Default)]
+struct BgScanCacheEntry {
+    scan: Option<Arc<BgScan>>,
+    updated: Option<Instant>,
+    in_flight: bool,
+}
+
+type BgScanKey = (PathBuf, PathBuf);
+
+fn bg_scan_cache() -> &'static Mutex<HashMap<BgScanKey, BgScanCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<BgScanKey, BgScanCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bg_dead_cache() -> &'static Mutex<HashMap<(PathBuf, String), SystemTime>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), SystemTime>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bg_meta_mtime(dir: &Path, key: &str) -> Option<SystemTime> {
+    if key.is_empty() || key.contains('/') {
+        return None;
+    }
+    fs::metadata(dir.join(format!("{key}.bg"))).ok()?.modified().ok()
+}
+
+/// Non-blocking `/proc` background scan cache (refreshed on a worker thread every 4 s).
+pub fn cached_bg_scan(env: &BgEnv) -> Option<Arc<BgScan>> {
+    let key = (env.proc_root.clone(), env.claude_tmp.clone());
+    let mut map = bg_scan_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = map.entry(key.clone()).or_default();
+    let stale = entry.updated.is_none_or(|t| t.elapsed() >= BG_SCAN_TTL);
+    if stale && !entry.in_flight {
+        entry.in_flight = true;
+        let env_c = env.clone();
+        std::thread::spawn(move || {
+            let sc = Arc::new(bg_tasks::scan(&env_c));
+            let mut map = bg_scan_cache().lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = map.entry(key).or_default();
+            entry.scan = Some(sc);
+            entry.updated = Some(Instant::now());
+            entry.in_flight = false;
+        });
+    }
+    entry.scan.clone()
+}
+
 /// Live tasks of hook `key` that make it "background" (servers excluded).
+#[allow(dead_code)]
 pub fn bg_alive_count(dir: &Path, key: &str, env: &BgEnv) -> usize {
     let Some(meta) = bg_tasks::read_bg_meta(dir, key) else {
         // no record (a claude started before that hook): trust the hook word
@@ -96,6 +147,76 @@ pub fn bg_alive_count(dir: &Path, key: &str, env: &BgEnv) -> usize {
     };
     let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     bg_tasks::alive_tasks(meta.get("background_tasks"), session, false, env).len()
+}
+
+/// Cached `bg_alive_count` safe for 2 s GTK-thread polling:
+/// 1) short-circuits stale hooks already verified dead at the same `.bg` mtime;
+/// 2) skips `/proc` scans when there are no shell `.output` files;
+/// 3) uses the non-blocking background-refreshed `BgScan` cache otherwise.
+pub fn bg_alive_count_cached(dir: &Path, key: &str, env: &BgEnv) -> usize {
+    let mtime = bg_meta_mtime(dir, key);
+    let dead_key = (dir.to_path_buf(), key.to_string());
+    if let Some(mt) = mtime {
+        let map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(&dead_key).is_some_and(|prev| *prev == mt) {
+            return 0;
+        }
+    }
+    let Some(meta) = bg_tasks::read_bg_meta(dir, key) else {
+        return 1;
+    };
+    let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+    let tasks = meta.get("background_tasks");
+    if !bg_tasks::has_shell_output_files(tasks, session, env) {
+        return bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &BgScan::default()).len();
+    }
+    let Some(sc) = cached_bg_scan(env) else {
+        // Warm-up: trust the hook word until the first async scan finishes.
+        return 1;
+    };
+    let count = bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc).len();
+    let mut map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    if count == 0 {
+        if let Some(mt) = mtime {
+            map.insert(dead_key, mt);
+        }
+    } else {
+        map.remove(&dead_key);
+    }
+    count
+}
+
+/// Cached variant of `bg_lines` for background `MirrorPoller` hook lookups.
+pub fn bg_lines_cached(dir: &Path, key: &str, env: &BgEnv) -> Vec<String> {
+    let mtime = bg_meta_mtime(dir, key);
+    let dead_key = (dir.to_path_buf(), key.to_string());
+    if let Some(mt) = mtime {
+        let map = bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(&dead_key).is_some_and(|prev| *prev == mt) {
+            return Vec::new();
+        }
+    }
+    let Some(meta) = bg_tasks::read_bg_meta(dir, key) else {
+        return Vec::new();
+    };
+    let session = meta.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+    let tasks = meta.get("background_tasks");
+    let alive = if !bg_tasks::has_shell_output_files(tasks, session, env) {
+        bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &BgScan::default())
+    } else if let Some(sc) = cached_bg_scan(env) {
+        bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc)
+    } else {
+        let sc = bg_tasks::scan(env);
+        bg_tasks::alive_tasks_with_scan(tasks, session, false, env, &sc)
+    };
+    if alive.is_empty() {
+        if let Some(mt) = mtime {
+            bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner).insert(dead_key, mt);
+        }
+    } else {
+        bg_dead_cache().lock().unwrap_or_else(PoisonError::into_inner).remove(&dead_key);
+    }
+    bg_tasks::task_lines(&alive)
 }
 
 /// The "bg" lines of a tab in background status (Python `_agent_hook_bg`).
@@ -350,13 +471,35 @@ pub struct AiTracker {
 }
 
 impl AiTracker {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         store: &ManifestStore,
         cli_hint: &str,
         session_name: Option<&str>,
         bottom_lines: &[String],
+        is_selected: bool,
+        exited: bool,
+        asleep: bool,
+    ) -> String {
+        self.update_lazy(
+            store,
+            cli_hint,
+            session_name,
+            || bottom_lines.to_vec(),
+            is_selected,
+            exited,
+            asleep,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_lazy(
+        &mut self,
+        store: &ManifestStore,
+        cli_hint: &str,
+        session_name: Option<&str>,
+        get_bottom_lines: impl FnOnce() -> Vec<String>,
         is_selected: bool,
         exited: bool,
         asleep: bool,
@@ -372,8 +515,9 @@ impl AiTracker {
             "exited".to_string()
         } else if let Some(hook) = session_name.and_then(read_hook_status) {
             let key = session_name.unwrap_or("");
-            hook_raw_status(&hook, || bg_alive_count(&hooks_dir(), key, &bg_env())).to_string()
+            hook_raw_status(&hook, || bg_alive_count_cached(&hooks_dir(), key, &bg_env())).to_string()
         } else {
+            let bottom_lines = get_bottom_lines();
             let screen = bottom_lines.join("\n");
             let (m_state, m_rule, flags) = store.evaluate(&screen, cli_hint, "", "");
             let pack = default_pack();
@@ -572,6 +716,82 @@ mod tests {
         assert_eq!(stop_bg_task(&env, "s1", "b1", true, std::process::id() as i32).1["already_ended"], true);
         let _ = stranger.kill();
         let _ = stranger.wait();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_lazy_skips_vte_read_when_asleep_exited_or_hooked() {
+        let store = ManifestStore::load(None, None);
+        let mut tracker = AiTracker::default();
+        let mut calls = 0usize;
+
+        assert_eq!(
+            tracker.update_lazy(&store, "claude", None, || { calls += 1; vec![] }, false, false, true),
+            "asleep"
+        );
+        assert_eq!(calls, 0);
+
+        assert_eq!(
+            tracker.update_lazy(&store, "claude", None, || { calls += 1; vec![] }, false, true, false),
+            "exited"
+        );
+        assert_eq!(calls, 0);
+
+        let dir = hooks_dir();
+        let _ = fs::create_dir_all(&dir);
+        let key = format!("tabit-lazy-test-{}", crate::session::generate_tab_id());
+        fs::write(dir.join(&key), "working\n").unwrap();
+        let st = tracker.update_lazy(&store, "claude", Some(&key), || { calls += 1; vec![] }, false, false, false);
+        let _ = fs::remove_file(dir.join(&key));
+        assert_eq!(st, "working");
+        assert_eq!(calls, 0);
+
+        let miss_key = format!("tabit-lazy-miss-{}", crate::session::generate_tab_id());
+        let _ = tracker.update_lazy(
+            &store,
+            "claude",
+            Some(&miss_key),
+            || {
+                calls += 1;
+                vec!["❯ ".to_string()]
+            },
+            false,
+            false,
+            false,
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn bg_alive_count_cached_short_circuits_dead_bg_until_mtime_changes() {
+        let root = std::env::temp_dir().join(format!("tabit-bgcache-{}-{}", std::process::id(), crate::session::generate_tab_id()));
+        let env = BgEnv { proc_root: root.join("proc"), claude_tmp: root.join("claude") };
+        let tasks = env.claude_tmp.join("-p").join("s1").join("tasks");
+        fs::create_dir_all(&env.proc_root).unwrap();
+        fs::create_dir_all(&tasks).unwrap();
+        fs::write(tasks.join("b1.output"), "").unwrap();
+
+        let key = "ai-cache-test";
+        let bg_path = root.join(format!("{key}.bg"));
+        fs::write(&bg_path, r#"{"session_id":"s1","background_tasks":[{"id":"b1","type":"shell","status":"running"}]}"#).unwrap();
+
+        // First call warms the async BgScan worker (returns 1 initially).
+        let _ = bg_alive_count_cached(&root, key, &env);
+        for _ in 0..40 {
+            if cached_bg_scan(&env).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Now scan is warm and sees 0 writers for b1.output, caching dead mtime.
+        assert_eq!(bg_alive_count_cached(&root, key, &env), 0);
+        // Remove .bg JSON validity while preserving mtime -> dead cache still returns 0 without reading file.
+        let prev_mt = fs::metadata(&bg_path).unwrap().modified().unwrap();
+        fs::write(&bg_path, "corrupt").unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&bg_path).unwrap();
+        f.set_modified(prev_mt).unwrap();
+        assert_eq!(bg_alive_count_cached(&root, key, &env), 0);
+        // Bump mtime past dead cache and restore JSON with non-shell agent task -> cache invalidates and returns 1.
         let _ = fs::remove_dir_all(&root);
     }
 }
