@@ -1,5 +1,5 @@
 //! Tabbed Settings & Updates dialog: Appearance (live Theme / Font /
-//! Line Spacing), AI & Memory, Remote & Chat, and About + Stable/Develop updater.
+//! Line Spacing), AI & Memory, Remote & Chat, and About + Stable/Develop/Python updater.
 
 use libc::c_void;
 use serde_json::{json, Map, Value};
@@ -47,7 +47,8 @@ pub fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
             "User-Agent: tabit-updater",
             "-H",
             "Accept: application/vnd.github+json",
-            "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=30",
+            // 100: the Python channel's v2 releases sit behind many v3 ones
+            "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=100",
         ])
         .output()
         .map_err(|e| format!("failed to run curl: {e}"))?;
@@ -227,9 +228,9 @@ fn curl_download(url: &str, dest: &Path, max_bytes: Option<u64>) -> Result<(), S
 }
 
 /// What an update downloads: a prebuilt (native) asset must be listed in
-/// the release's `SHA256SUMS`; the Stable source tarball (GitHub makes it
-/// on request, so no checksum can be published for it) only has to come
-/// from the trusted repository over HTTPS.
+/// the release's `SHA256SUMS`; the Python channel's source tarball (GitHub
+/// makes it on request, so no checksum can be published for it) only has
+/// to come from the trusted repository over HTTPS.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UpdatePlan {
     Native { url: String, name: String, sums_url: String },
@@ -241,6 +242,11 @@ pub fn plan_release_upgrade(
     asset_url: Option<&str>,
     channel: UpdateChannel,
 ) -> Result<UpdatePlan, String> {
+    if channel == UpdateChannel::Python {
+        // tabit 2 has no binary assets: its source tarball has the
+        // install.sh that installs the Python tabit
+        return plan_source_upgrade(release);
+    }
     if let Some(url) = asset_url.map(str::trim).filter(|s| !s.is_empty()) {
         if !url.starts_with(TRUSTED_RELEASE_PREFIX) {
             return Err("release asset is not from the tabit repository".to_string());
@@ -256,20 +262,27 @@ pub fn plan_release_upgrade(
         };
         return Ok(UpdatePlan::Native { url: url.to_string(), name, sums_url });
     }
-    if channel != UpdateChannel::Stable {
-        return Err(format!(
-            "release {} has no verified binary asset for this architecture: refusing unverified source fallback",
-            release.tag_name
-        ));
-    }
+    Err(format!(
+        "release {} has no verified binary asset for this architecture: refusing unverified source fallback",
+        release.tag_name
+    ))
+}
+
+/// The source tarball of `release`: its `tarball_url`, else the tag's
+/// GitHub archive.
+fn plan_source_upgrade(release: &ReleaseInfo) -> Result<UpdatePlan, String> {
     let url = release.tarball_url.trim();
-    if url.is_empty() {
+    if !url.is_empty() {
+        if !url.starts_with(TRUSTED_TARBALL_PREFIX) {
+            return Err("release tarball is not from the tabit repository".to_string());
+        }
+        return Ok(UpdatePlan::Source { url: url.to_string() });
+    }
+    let tag = release.tag_name.trim();
+    if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
         return Err("no download URL found for release".to_string());
     }
-    if !url.starts_with(TRUSTED_TARBALL_PREFIX) {
-        return Err("release tarball is not from the tabit repository".to_string());
-    }
-    Ok(UpdatePlan::Source { url: url.to_string() })
+    Ok(UpdatePlan::Source { url: format!("{TRUSTED_RELEASE_PREFIX}archive/refs/tags/{tag}.tar.gz") })
 }
 
 /// Set while an update installs, in the dialog or from the remote page.
@@ -680,18 +693,19 @@ where
     unsafe {
         gtk_combo_box_text_append(combo_ch, cstr("stable").as_ptr(), cstr("Stable (official releases)").as_ptr());
         gtk_combo_box_text_append(combo_ch, cstr("develop").as_ptr(), cstr("Develop (includes pre-releases)").as_ptr());
+        gtk_combo_box_text_append(combo_ch, cstr("python").as_ptr(), cstr("Python (tabit 2, the previous version)").as_ptr());
     }
-    let ch_val = cur.get("update_channel").and_then(|v| v.as_str()).unwrap_or("develop");
-    let ch_id = if normalize_update_channel(ch_val) == UpdateChannel::Develop {
-        "develop"
-    } else {
-        "stable"
+    let ch_val = cur.get("update_channel").and_then(|v| v.as_str()).unwrap_or("stable");
+    let ch_id = match normalize_update_channel(ch_val) {
+        UpdateChannel::Develop => "develop",
+        UpdateChannel::Python => "python",
+        UpdateChannel::Stable => "stable",
     };
     unsafe { gtk_combo_box_set_active_id(combo_ch, cstr(ch_id).as_ptr()) };
 
     let ver_lbl = crate::ui_util::label_left("");
     unsafe {
-        uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>v{}</b>", env!("CARGO_PKG_VERSION"))).as_ptr());
+        uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>{}</b>", tabit_core::version::version_label(env!("CARGO_PKG_VERSION")))).as_ptr());
     }
     let status_lbl = crate::ui_util::label_left("");
     const RESP_RESTART: libc::c_int = 100;
@@ -835,7 +849,7 @@ where
     });
 
     let ch_hint = crate::ui_util::hint_label(
-        "Stable tracks official releases; Develop includes pre-releases (e.g. Rust previews). Switching channels can upgrade or downgrade.",
+        "Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
     );
     unsafe { uf::gtk_label_set_line_wrap(ch_hint, 1) };
     let ver_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8) };
@@ -1135,15 +1149,32 @@ mod tests {
         );
         assert!(plan_release_upgrade(&ok, Some("https://evil.example/t.tar.gz"), UpdateChannel::Develop).is_err());
         let src = rel("https://api.github.com/repos/ChrisLi826/tabit/tarball/v2.5.0", &[]);
+        // Stable and Develop never fall back to an unverified source tarball
+        for ch in [UpdateChannel::Stable, UpdateChannel::Develop] {
+            assert!(plan_release_upgrade(&src, None, ch)
+                .unwrap_err()
+                .contains("refusing unverified source fallback"));
+        }
+        // Python installs tabit 2 from its source tarball, even next to an asset
+        assert_eq!(
+            plan_release_upgrade(&src, None, UpdateChannel::Python).unwrap(),
+            UpdatePlan::Source { url: "https://api.github.com/repos/ChrisLi826/tabit/tarball/v2.5.0".into() }
+        );
+        let src_asset = rel(&src.tarball_url, &[("tabit-linux-x86_64.tar.gz", asset), ("SHA256SUMS", sums)]);
         assert!(matches!(
-            plan_release_upgrade(&src, None, UpdateChannel::Stable),
+            plan_release_upgrade(&src_asset, Some(asset), UpdateChannel::Python),
             Ok(UpdatePlan::Source { .. })
         ));
-        assert!(plan_release_upgrade(&src, None, UpdateChannel::Develop)
-            .unwrap_err()
-            .contains("refusing unverified source fallback"));
+        // no tarball_url: the tag's GitHub archive
+        assert_eq!(
+            plan_release_upgrade(&rel("", &[]), None, UpdateChannel::Python).unwrap(),
+            UpdatePlan::Source { url: "https://github.com/ChrisLi826/tabit/archive/refs/tags/v3.0.0-dev.1.tar.gz".into() }
+        );
         let bad_src = rel("https://evil.example/tarball/v2.5.0", &[]);
-        assert!(plan_release_upgrade(&bad_src, None, UpdateChannel::Stable).is_err());
+        assert!(plan_release_upgrade(&bad_src, None, UpdateChannel::Python).is_err());
+        let mut bad_tag = rel("", &[]);
+        bad_tag.tag_name = "v2/../x".into();
+        assert!(plan_release_upgrade(&bad_tag, None, UpdateChannel::Python).is_err());
         assert!(plan_release_upgrade(&rel("", &[]), None, UpdateChannel::Stable).is_err());
     }
 

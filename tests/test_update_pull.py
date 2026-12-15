@@ -288,6 +288,22 @@ class TestReleaseChannels(unittest.TestCase):
         self.assertEqual(tabit._normalize_update_channel("Develop"), "develop")
         self.assertEqual(tabit._normalize_update_channel("weird"), "stable")
 
+    def test_select_channel_releases_python_channel(self):
+        releases = [
+            {"tag_name": "v2.5.0.2", "draft": False, "prerelease": False},
+            {"tag_name": "v3.0.3-dev.1", "draft": False, "prerelease": True},
+            {"tag_name": "v3.0.3", "draft": False, "prerelease": False},
+            {"tag_name": "v3.0.4", "draft": True, "prerelease": False},
+            {"tag_name": "v2.5.0.1", "draft": False, "prerelease": False},
+        ]
+        pick = lambda ch: [r["tag_name"] for r in tabit._select_channel_releases(releases, ch)]
+        # a v2 user on Stable moves up to Rust v3
+        self.assertEqual(pick("stable"), ["v3.0.3", "v2.5.0.2", "v2.5.0.1"])
+        self.assertEqual(pick("develop"), ["v3.0.3", "v3.0.3-dev.1", "v2.5.0.2", "v2.5.0.1"])
+        self.assertEqual(pick("python"), ["v2.5.0.2", "v2.5.0.1"])
+        self.assertEqual(tabit._normalize_update_channel(" Python "), "python")
+        self.assertIn("python", tabit.UPDATE_CHANNELS)
+
     def test_pick_release_asset_matches_linux_arch_and_trusted_host(self):
         rel = {
             "tag_name": "v3.0.0-dev.1",

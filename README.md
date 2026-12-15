@@ -21,6 +21,22 @@ into any tab.
 
 Native GTK + VTE. No Electron, no pip. One install script.
 
+### New in tabit 3
+
+- **Rewritten in Rust.** tabit is now one native program: GTK + VTE through
+  Rust, with no Python at run time. It uses much less memory than v2, and
+  the in-app update checks each download with `SHA256SUMS`.
+- **Live tiles.** Tabit Chat has a new look, built from tiles in the style of
+  Windows Phone's Metro: every chat is a coloured tile that shows its state
+  and its latest line, and a chat's bubbles take its tile's colour. The
+  classic look is one tap away (⊞).
+- **Planner sub-items**: tick off the steps of a card one by one.
+- Left out on purpose: the two-pane split view, and Telegram (Tabit Chat over
+  Tailscale does that job better).
+
+tabit 3 is the **Stable** release. tabit 2 (Python) is still there as the
+**Python** release channel, for anyone who wants to go back.
+
 <p align="center">
   <img src="assets/hero.png" alt="tabit: colour groups of serial, SSH, AI, tmux, shell and note tabs; a serial console and an AI agent side by side" width="900">
 </p>
@@ -49,7 +65,7 @@ Then every tab works the same way:
   them. Before it gets there, tabit puts the idle AI tab used longest ago to
   sleep; open it, or send it a message from Tabit Chat, and it goes on with
   the same conversation.
-- **Two side by side**: pin any tab to a right pane.
+- **Two side by side** (tabit 2 only): pin any tab to a right pane.
 - **Remembered**: the next start brings back the same tabs. tmux-backed agents
   are reattached in the middle of what they were doing.
 
@@ -63,7 +79,17 @@ the AI agents on this computer (Claude, Codex, Grok or Antigravity) in chat bubb
 in a terminal.
 
 <p align="center">
-  <img src="assets/chat-hero.png" alt="Tabit Chat on a desktop browser and on a phone: Claude, Codex and Grok chats with their status, a reply with code, and the background work still running" width="900">
+  <img src="assets/chat-hero.png" alt="Tabit Chat in the live tiles look, on a desktop browser and on a phone: coloured chat tiles with their status, and an open chat whose bubbles take its tile's colour" width="900">
+</p>
+
+- **Live tiles**: the chat list is a wall of tiles, one colour per chat. A
+  tile shows the chat's state (working, needs you, done, asleep) and its
+  latest line; the Planner tile on top shows what is next today. Open a chat
+  and its bubbles and Send button wear the same colour, so you always know
+  where you are. ⊞ switches between the tiles and the classic look.
+
+<p align="center">
+  <img src="assets/chat-tiles.png" alt="The live tiles chat list on a phone" width="300">
 </p>
 
 - **Chats**: each chat is an AI tab (Claude, Codex, Grok or Antigravity) in a folder you
@@ -75,7 +101,8 @@ in a terminal.
 - **Questions**: Allow / Deny cards for commands and edits, choices as
   buttons, and **Stop** to end a turn.
 - **Planner**: your own to-dos and dates in one Markdown file, with its
-  own AI chat that keeps it and tells you what is coming up.
+  own AI chat that keeps it and tells you what is coming up. A card can
+  have sub-items to tick off one by one.
 - **Files and photos**: attach with 📎, paste or drag and drop; tap a path
   in a reply to open the file.
 - **Status**: see which chats work, need you, or still have background work
@@ -113,17 +140,41 @@ cd tabit
 ~/.local/bin/tabit &
 ```
 
+`install.sh` downloads the tabit 3 build that matches the checkout from the
+[releases page](https://github.com/ChrisLi826/tabit/releases) and checks it
+against `SHA256SUMS`. With no download for it (or no network), it builds the
+code with `cargo` instead (needs a Rust toolchain and
+`libgtk-3-dev libvte-2.91-dev`). A release tarball
+(`tabit-linux-x86_64.tar.gz`) installs the same way, with no download.
+
 To remove: `./install.sh --uninstall`
 
-In-app **Check for updates** reinstalls the latest release (git pull when a
-checkout exists; otherwise downloads the release tarball). May ask for your
-sudo password for apt.
+In-app **Check for updates** installs the newest release of your **Release
+channel**, set in tabit's settings:
+
+| Channel | What you get |
+|---|---|
+| **Stable** (default) | tabit 3 releases |
+| **Develop** | tabit 3 pre-releases too: new things first |
+| **Python** | tabit 2, the previous version |
+
+Coming from tabit 2: on Stable, **Check for updates** offers tabit 3. Your
+tabs, settings and chats carry over, and the Python tabit is kept as
+`~/.local/bin/tabit.python-bak`. To go back, pick the **Python** channel in
+tabit 3 and **Check for updates** (it runs apt with sudo, so do it at the
+desk, not from your phone). tabit 2.5 itself has no Python channel, so it
+will offer tabit 3 again; say no to stay. `./install.sh --python` installs
+the Python tabit from a checkout.
+
+May ask for your sudo password for apt.
 
 ## Requirements
 
-- Linux with GTK3 + VTE + GtkSourceView 4 (X11 or Wayland)
-- WebKit2 + `python3-markdown` for note Markdown preview
-- libnotify (`gir1.2-notify-0.7`) for AI status notifications
+- Linux with GTK3 + VTE + GtkSourceView 4 (X11 or Wayland). Ready-made
+  builds are x86_64 for Ubuntu 22.04 or newer; other machines build with
+  `cargo`
+- WebKit2 for the note Markdown preview (tabit 2 also needs `python3-markdown`)
+- libnotify for AI status notifications
 - `screen` and `picocom` for serial sessions
 - Tailscale for Remote (tabit can install it for you)
 - Tested on Ubuntu / Xubuntu
@@ -133,21 +184,20 @@ to install it when you turn Remote on.
 
 ## More
 
-- [Using tabit](docs/usage.md): every button, key and shortcut; restore, tmux, two panes
+- [Using tabit](docs/usage.md): every button, key and shortcut; restore, tmux, two panes (tabit 2)
 - [AI agent status](docs/ai-status.md): the popup and the count row
 - [Remote](docs/remote.md): setup, the three switches, what the page can do
 - [Tabit Chat](docs/chat.md): talk to Claude, Codex, Grok or Antigravity on this computer in chat bubbles, from any device
-- [Telegram](docs/telegram.md): pushes to your phone, and tasks sent back to an agent
+- [Telegram](docs/telegram.md) (tabit 2 only): pushes to your phone, and tasks sent back to an agent
 - [Releasing](docs/releasing.md): versions and codenames (for maintainers)
 
 ## Where tabit fits
 
 If you already use **tmux** or **Tilix**, keep them for session persistence
 inside a host and for many-way tiling. tabit is a **session dock**: many
-independent VTE terminals (and notes) as one tab list, with any two of them
-side by side when you need it — especially when you juggle **serial
-boards**, **SSH consoles**, and **several AI CLIs** and want at-a-glance
-status without tiling windows by hand. With Remote, that same tab list goes
+independent VTE terminals (and notes) as one tab list, especially when you
+juggle **serial boards**, **SSH consoles**, and **several AI CLIs** and want
+at-a-glance status without tiling windows by hand. With Remote, that same tab list goes
 with you.
 
 ## Roadmap

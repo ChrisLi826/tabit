@@ -1,4 +1,4 @@
-name: Release Develop Pre-release
+name: Release
 
 on:
   push:
@@ -7,10 +7,11 @@ on:
       - 'v*-alpha.*'
       - 'v*-beta.*'
       - 'v*-rc.*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Pre-release tag to build and attach'
+        description: 'Release tag to build and attach'
         required: true
         type: string
 
@@ -22,8 +23,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       # The tag comes in through env, never pasted into the script, and must
-      # look like a pre-release version (v3.0.0-dev.8, v2.4.3.1-rc.1) before
-      # it is used anywhere else.
+      # look like a release version (v3.0.3, v3.0.3.1) or a pre-release one
+      # (v3.0.0-dev.8, v2.4.3.1-rc.1) before it is used anywhere else.
       - name: Resolve tag
         id: meta
         shell: bash
@@ -31,9 +32,14 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          re='^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?-(dev|alpha|beta|rc)\.[0-9]+$'
-          if [[ ! "$TAG" =~ $re ]]; then
-            echo "::error::the tag is not a pre-release version like v3.0.0-dev.8"
+          pre='^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?-(dev|alpha|beta|rc)\.[0-9]+$'
+          rel='^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'
+          if [[ "$TAG" =~ $pre ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" =~ $rel ]]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::the tag is not a version like v3.0.3 or v3.0.0-dev.8"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -94,19 +100,36 @@ jobs:
           # the updater checks the download against this (sha256sum -c format)
           (cd dist && sha256sum tabit-linux-x86_64.tar.gz > SHA256SUMS)
 
-      - name: Upload assets to GitHub Pre-release
+      - name: Upload assets to the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           ASSET="dist/tabit-linux-x86_64.tar.gz"
           SUMS="dist/SHA256SUMS"
           NOTES=".release/${TAG}-notes.md"
+          if [ "$PRERELEASE" = "true" ]; then
+            KIND=(--prerelease)
+            TITLE="${TAG} · Develop Preview"
+          else
+            # a release: the Stable channel's newest, titled with its codename
+            KIND=(--latest)
+            TITLE="$(python3 scripts/release-codename.py title)"
+            case "$TITLE" in "${TAG} · Develop Preview") bad=1 ;; "${TAG} · "*) bad=0 ;; *) bad=1 ;; esac
+            if [ "$bad" = 1 ]; then
+              echo "tabit.py APP_VERSION/APP_CODENAME give '$TITLE', not ${TAG} · <codename>" >&2; exit 1
+            fi
+            # the Rust build shows its own copy of the codename
+            if ! grep -qF "APP_CODENAME: &str = \"${TITLE#"${TAG} · "}\";" rust/tabit-core/src/version.rs; then
+              echo "rust/tabit-core/src/version.rs APP_CODENAME differs from tabit.py" >&2; exit 1
+            fi
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             if [ -f "$NOTES" ]; then
-              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" -F "$NOTES" "$ASSET" "$SUMS"
+              gh release create "$TAG" "${KIND[@]}" -t "$TITLE" -F "$NOTES" "$ASSET" "$SUMS"
             else
-              gh release create "$TAG" --prerelease -t "${TAG} · Develop Preview" --generate-notes "$ASSET" "$SUMS"
+              gh release create "$TAG" "${KIND[@]}" -t "$TITLE" --generate-notes "$ASSET" "$SUMS"
             fi
           else
             gh release upload "$TAG" "$ASSET" "$SUMS" --clobber

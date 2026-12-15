@@ -48,10 +48,9 @@ pub fn default_settings() -> Map<String, Value> {
         "term_font": "Monospace",
         "term_font_size": 12,
         "term_line_spacing": 1.20,
-        // the native build is the Develop channel: a fresh install must not
-        // offer the Python Stable release first (Python's default is "stable";
-        // a settings.json that names a channel keeps it)
-        "update_channel": "develop",
+        // Stable is the Rust (v3+) releases; "python" rolls back to tabit 2
+        // (a settings.json that names a channel keeps it)
+        "update_channel": "stable",
     }) {
         Value::Object(m) => m,
         _ => unreachable!(),
@@ -243,7 +242,7 @@ mod tests {
     #[test]
     fn telegram_keys_are_not_defaults_but_survive_a_save() {
         assert!(default_settings().keys().all(|k| !k.starts_with("telegram")));
-        assert_eq!(default_settings()["update_channel"], "develop");
+        assert_eq!(default_settings()["update_channel"], "stable");
         let dir = temp_dir("telegram");
         let path = dir.join("settings.json");
         fs::write(&path, r#"{"telegram_enabled":true,"telegram_when":"always"}"#).unwrap();

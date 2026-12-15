@@ -665,15 +665,16 @@ APP_VERSION = "v3.0.3-dev.1"
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
 APP_CODENAME = "Develop Preview"
 _VERSION_CODENAME_SEP = " · "
-UPDATE_CHANNELS = ("stable", "develop")
+UPDATE_CHANNELS = ("stable", "develop", "python")
 _TRUSTED_RELEASE_PREFIX = "https://github.com/ChrisLi826/tabit/"
 PLAIN_SCROLLBACK_LINES = 10000
 TMUX_SCROLLBACK_LINES = 1000
 
 
 def _normalize_update_channel(val):
-    """Return 'develop' when selected, otherwise 'stable'."""
-    return "develop" if str(val or "").strip().lower() == "develop" else "stable"
+    """Return 'develop' or 'python' when selected, otherwise 'stable'."""
+    v = str(val or "").strip().lower()
+    return v if v in ("develop", "python") else "stable"
 
 
 def _parse_release_version(tag):
@@ -707,7 +708,9 @@ def _parse_release_version(tag):
 
 
 def _select_channel_releases(releases, channel="stable"):
-    """Filter non-draft GitHub releases for `channel` sorted newest first."""
+    """Filter non-draft GitHub releases for `channel` sorted newest first.
+
+    python is tabit 2: the non-prerelease v2.* releases."""
     ch = _normalize_update_channel(channel)
     kept = []
     for rel in releases or ():
@@ -716,7 +719,9 @@ def _select_channel_releases(releases, channel="stable"):
         tag = str(rel.get("tag_name") or "").strip()
         if not tag:
             continue
-        if ch == "stable" and rel.get("prerelease"):
+        if ch in ("stable", "python") and rel.get("prerelease"):
+            continue
+        if ch == "python" and _parse_release_version(tag)[0][0] != 2:
             continue
         kept.append(rel)
     kept.sort(key=lambda r: _parse_release_version(r.get("tag_name")), reverse=True)
@@ -14603,7 +14608,7 @@ if (data !== null) {{
                 return k == "uploads_keep_days" and _keep_days_ok(v)
             if not body or not all(fits(k, v) for k, v in body.items()):
                 return 400, {"error": "only the AI defaults (true or false), "
-                                      "release channel (stable or develop), and "
+                                      "release channel (stable, develop or python), and "
                                       "the upload cleaning (1..3650 days)"}
             self._save_settings(dict(body))
             if body.get("uploads_auto_clean") or "uploads_keep_days" in body:
@@ -19643,7 +19648,8 @@ if (data !== null) {{
             except Exception:
                 channel = "stable"
         ch = _normalize_update_channel(channel)
-        url = "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=30"
+        # 100: the python channel's v2 releases sit behind many v3 ones
+        url = "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=100"
         req = urllib.request.Request(url, headers={"User-Agent": "tabit-app"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             if resp.status == 200:
@@ -21182,11 +21188,12 @@ if (data !== null) {{
         ch_combo = Gtk.ComboBoxText()
         ch_combo.append("stable", "Stable (official releases)")
         ch_combo.append("develop", "Develop (includes pre-releases)")
+        ch_combo.append("python", "Python (tabit 2, the previous version)")
         ch_combo.set_active_id(_normalize_update_channel(s.get("update_channel")))
         ch_box.pack_start(ch_combo, False, False, 0)
 
         ch_hint = Gtk.Label(
-            label="Stable tracks official releases; Develop includes pre-releases (e.g. Rust previews). Switching channels can upgrade or downgrade.",
+            label="Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
             xalign=0)
         ch_hint.set_line_wrap(True)
         ch_hint.get_style_context().add_class("session-sub")

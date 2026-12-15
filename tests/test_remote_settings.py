@@ -54,7 +54,7 @@ class TestSettings(unittest.TestCase):
         a = app()
         self.assertEqual(T._remote_admin(a, "set", {"ai_use_tmux": False})[0], 200)
         a._save_settings.assert_called_once_with({"ai_use_tmux": False})
-        for ch in ("stable", "develop"):
+        for ch in ("stable", "develop", "python"):
             a = app()
             self.assertEqual(T._remote_admin(a, "set", {"update_channel": ch})[0], 200)
             a._save_settings.assert_called_once_with({"update_channel": ch})

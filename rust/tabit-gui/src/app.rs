@@ -264,8 +264,7 @@ impl TabitApp {
         let css_provider = tabit_vte::gtk::install_app_css_provider();
         let cfg_dir = config_dir();
         let data_dir = resolve_data_dir();
-        let mut settings = load_settings(&cfg_dir.join("settings.json"));
-        migrate_update_channel(&cfg_dir.join("settings.json"), &mut settings);
+        let settings = load_settings(&cfg_dir.join("settings.json"));
         let theme_key = settings
             .get("theme")
             .and_then(|v| v.as_str())
@@ -3381,8 +3380,8 @@ impl TabitApp {
                     (
                         200,
                         json!({
-                            "version": format!("v{} · Develop Preview", env!("CARGO_PKG_VERSION")),
-                            "update_channel": self.settings.get("update_channel").and_then(|v| v.as_str()).unwrap_or("develop"),
+                            "version": tabit_core::version::version_label(env!("CARGO_PKG_VERSION")),
+                            "update_channel": self.settings.get("update_channel").and_then(|v| v.as_str()).unwrap_or("stable"),
                             "settings": {
                                 "ai_use_tmux": self.settings.get("ai_use_tmux").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "ai_claude_bypass": self.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -3408,7 +3407,7 @@ impl TabitApp {
                         return (
                             400,
                             json!({
-                                "error": "only the AI defaults (true or false), release channel (stable or develop), and upload cleaning (1..3650 days)"
+                                "error": "only the AI defaults (true or false), release channel (stable, develop or python), and upload cleaning (1..3650 days)"
                             }),
                         );
                     }
@@ -3438,7 +3437,7 @@ impl TabitApp {
                                 .get("update_channel")
                                 .and_then(|v| v.as_str())
                         })
-                        .unwrap_or("develop")
+                        .unwrap_or("stable")
                         .to_string();
                     // the restart after it would drop an unsaved note, and the
                     // question is a dialog nobody at the phone can answer
@@ -3537,7 +3536,7 @@ fn remote_update_check(body: &Value) -> (u16, Value) {
                 .settings
                 .get("update_channel")
                 .and_then(|v| v.as_str())
-                .unwrap_or("develop")
+                .unwrap_or("stable")
                 .to_string();
             Some((send, ch))
         })
@@ -3574,6 +3573,7 @@ fn update_check_reply(
     let ch = match normalize_update_channel(channel) {
         UpdateChannel::Develop => "develop",
         UpdateChannel::Stable => "stable",
+        UpdateChannel::Python => "python",
     };
     let (tag, latest) = match &rel {
         Some(r) => {
@@ -3589,7 +3589,7 @@ fn update_check_reply(
     (
         200,
         json!({
-            "current": format!("v{version} · Develop Preview"),
+            "current": tabit_core::version::version_label(version),
             "latest": latest,
             "tag": tag,
             "channel": ch,
@@ -3964,7 +3964,7 @@ fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
         }
         "update_channel" => v
             .as_str()
-            .is_some_and(|s| s == "stable" || s == "develop"),
+            .is_some_and(|s| s == "stable" || s == "develop" || s == "python"),
         "uploads_keep_days" => v
             .as_u64()
             .is_some_and(|n| (1..=3650).contains(&n)),
@@ -4102,28 +4102,6 @@ fn restart_when_safe(state: &Arc<Mutex<Option<Value>>>) {
 }
 
 
-/// Python v2 saves every default, so its settings.json always says
-/// "update_channel": "stable", and on the Stable channel an update installs
-/// the Python release over this one. The first time the native tabit
-/// starts, a "stable" it finds becomes "develop", once; a channel the user
-/// picks after that is kept.
-fn migrate_update_channel(path: &std::path::Path, settings: &mut Map<String, Value>) {
-    if settings.get("update_channel_native").and_then(|v| v.as_bool()) == Some(true) {
-        return;
-    }
-    let mut patch = Map::new();
-    patch.insert("update_channel_native".into(), json!(true));
-    if settings.get("update_channel").and_then(|v| v.as_str()) == Some("stable") {
-        patch.insert("update_channel".into(), json!("develop"));
-    }
-    if path.exists() && save_settings(path, &patch).is_err() {
-        return;
-    }
-    for (k, v) in patch {
-        settings.insert(k, v);
-    }
-}
-
 pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>) -> Vec<SavedTab> {
     tabs.filter_map(|(saved, exited)| {
         if exited && !saved.asleep && !saved.is_ai() {
@@ -4139,33 +4117,6 @@ pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_python_stable_channel_becomes_develop_once() {
-        let dir = std::env::temp_dir().join(format!("tabit-chan-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, r#"{"update_channel": "stable", "theme": "x", "telegram_enabled": true}"#).unwrap();
-        let mut s = tabit_core::config::load_settings(&path);
-        migrate_update_channel(&path, &mut s);
-        assert_eq!(s["update_channel"], "develop");
-        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(disk["update_channel"], "develop");
-        assert_eq!(disk["telegram_enabled"], true); // the user's other keys stay
-        // the user picks Stable again later: kept
-        let mut p = Map::new();
-        p.insert("update_channel".into(), json!("stable"));
-        save_settings(&path, &p).unwrap();
-        let mut s = tabit_core::config::load_settings(&path);
-        migrate_update_channel(&path, &mut s);
-        assert_eq!(s["update_channel"], "stable");
-        // a fresh install writes no file just for this
-        let fresh = dir.join("none.json");
-        let mut s = tabit_core::config::load_settings(&fresh);
-        migrate_update_channel(&fresh, &mut s);
-        assert!(!fresh.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn ai_icons_and_path_lookup() {
@@ -4305,6 +4256,20 @@ mod tests {
     }
 
     #[test]
+    fn remote_settings_accept_the_three_channels() {
+        let one = |v: Value| {
+            let mut m = Map::new();
+            m.insert("update_channel".into(), v);
+            validate_remote_settings_patch(&m)
+        };
+        for ch in ["stable", "develop", "python"] {
+            assert!(one(json!(ch)), "{ch}");
+        }
+        assert!(!one(json!("nightly")));
+        assert!(!one(json!(true)));
+    }
+
+    #[test]
     fn update_check_reply_has_the_python_shape() {
         let rel = |tag: &str, name: &str| tabit_core::version::ReleaseInfo {
             tag_name: tag.into(),
@@ -4317,7 +4282,7 @@ mod tests {
         };
         let (code, v) = update_check_reply("2.5.0", "develop", Ok(Some((rel("v3.0.0-dev.1", "v3.0.0-dev.1 · Tofu"), None))));
         assert_eq!(code, 200);
-        assert_eq!(v["current"], "v2.5.0 · Develop Preview");
+        assert_eq!(v["current"], "v2.5.0 · Turkey Rice + Tangyuan");
         assert_eq!(v["latest"], "v3.0.0-dev.1 · Tofu");
         assert_eq!(v["tag"], "v3.0.0-dev.1");
         assert_eq!(v["channel"], "develop");
@@ -4329,6 +4294,10 @@ mod tests {
         // an older release on the other channel is a switch (downgrade)
         let (_, v) = update_check_reply("3.0.0-dev.1", "Stable", Ok(Some((rel("v2.5.0", ""), None))));
         assert_eq!(v["channel"], "stable");
+        assert_eq!((v["newer"].as_bool(), v["downgrade"].as_bool(), v["can_switch"].as_bool()), (Some(false), Some(true), Some(true)));
+        // the Python channel (tabit 2) is a switch back
+        let (_, v) = update_check_reply("3.0.3", "python", Ok(Some((rel("v2.5.0.2", ""), None))));
+        assert_eq!(v["channel"], "python");
         assert_eq!((v["newer"].as_bool(), v["downgrade"].as_bool(), v["can_switch"].as_bool()), (Some(false), Some(true), Some(true)));
         // no release at all
         let (code, v) = update_check_reply("2.5.0", "develop", Ok(None));

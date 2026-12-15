@@ -60,12 +60,15 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
 2. Bump `APP_VERSION` and set `APP_CODENAME` in `tabit.py` to that English name.
 3. Record history (no candidate pool):  
    `python3 scripts/release-codename.py record vX.Y.Z --name "English Name"`
-4. Commit, tag `vX.Y.Z`, and create the GitHub release **with the codename in the title**:
-
-```sh
-TITLE=$(python3 scripts/release-codename.py title)
-gh release create vX.Y.Z -t "$TITLE" -F .release/vX.Y.Z-notes.md
-```
+4. Set the same name as `APP_CODENAME` in `rust/tabit-core/src/version.rs`, and
+   the version in `rust/Cargo.toml` (then `Cargo.lock`), write
+   `.release/vX.Y.Z-notes.md`, commit, and push the tag `vX.Y.Z`. Do **not**
+   create the GitHub release by hand: the Release workflow
+   (`.github/workflows/release-develop.yml`) builds tabit, attaches
+   `tabit-linux-x86_64.tar.gz` and `SHA256SUMS`, and creates the release with
+   the codename title (marked latest). A release without those files would
+   send updating users down a path that fails. Pre-release tags
+   (`vX.Y.Z-dev.N`) become pre-releases titled `· Develop Preview`.
 
 5. Confirm four places spell the **same** `vX.Y.Z · Name` string:
    - `APP_CODENAME` in `tabit.py`

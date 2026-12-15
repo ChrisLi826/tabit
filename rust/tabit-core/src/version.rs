@@ -1,20 +1,36 @@
-//! Release version comparison, Stable/Develop channel filter, and asset picker.
+//! Release version comparison, Stable/Develop/Python channel filter, and asset picker.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 pub const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/ChrisLi826/tabit/";
 
+/// The release codename (docs/releasing.md). Keep it equal to APP_CODENAME
+/// in tabit.py when cutting a release.
+pub const APP_CODENAME: &str = "Turkey Rice + Tangyuan";
+
+/// "v3.0.3 · Turkey Rice + Tangyuan"; a pre-release says "Develop Preview".
+pub fn version_label(version: &str) -> String {
+    let name = if version.contains('-') { "Develop Preview" } else { APP_CODENAME };
+    format!("v{version} · {name}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateChannel {
     Stable,
     Develop,
+    /// The previous version, Python tabit 2 (a rollback).
+    Python,
 }
 
-/// Normalize channel strings (`"develop"` -> Develop, everything else -> Stable).
+/// Normalize channel strings (`"develop"` -> Develop, `"python"` -> Python,
+/// everything else -> Stable).
 pub fn normalize_update_channel(val: &str) -> UpdateChannel {
-    if val.trim().eq_ignore_ascii_case("develop") {
+    let v = val.trim();
+    if v.eq_ignore_ascii_case("develop") {
         UpdateChannel::Develop
+    } else if v.eq_ignore_ascii_case("python") {
+        UpdateChannel::Python
     } else {
         UpdateChannel::Stable
     }
@@ -168,7 +184,9 @@ pub struct ReleaseInfo {
     pub assets: Vec<ReleaseAsset>,
 }
 
-/// Filter non-draft releases for `channel` and sort newest first.
+/// Filter non-draft releases for `channel` and sort newest first. Stable is
+/// the Rust (v3+) releases, Develop adds their pre-releases, and Python is
+/// the v2 releases.
 pub fn select_channel_releases(
     releases: &[ReleaseInfo],
     channel: UpdateChannel,
@@ -179,10 +197,12 @@ pub fn select_channel_releases(
             if r.draft || r.tag_name.trim().is_empty() {
                 return false;
             }
-            if channel == UpdateChannel::Stable && r.prerelease {
-                return false;
+            let major = parse_release_version(&r.tag_name).core[0];
+            match channel {
+                UpdateChannel::Stable => !r.prerelease && major >= 3,
+                UpdateChannel::Develop => major >= 3,
+                UpdateChannel::Python => !r.prerelease && major == 2,
             }
-            true
         })
         .cloned()
         .collect();
@@ -362,13 +382,62 @@ mod tests {
             },
         ];
         let stable = select_channel_releases(&rels, UpdateChannel::Stable);
-        assert_eq!(stable.len(), 1);
-        assert_eq!(stable[0].tag_name, "v2.5.0");
+        assert!(stable.is_empty());
 
         let dev = select_channel_releases(&rels, UpdateChannel::Develop);
-        assert_eq!(dev.len(), 2);
+        assert_eq!(dev.len(), 1);
         assert_eq!(dev[0].tag_name, "v3.0.0-dev.2");
         assert!(pick_release_asset(&dev[0], "x86_64").is_some());
         assert!(pick_release_asset(&dev[0], "aarch64").is_none());
+    }
+
+    fn mixed_releases() -> Vec<ReleaseInfo> {
+        let rel = |tag: &str, draft: bool, prerelease: bool| ReleaseInfo {
+            tag_name: tag.into(),
+            name: tag.into(),
+            draft,
+            prerelease,
+            tarball_url: "".into(),
+            body: "".into(),
+            assets: vec![],
+        };
+        vec![
+            rel("v2.5.0.2", false, false),
+            rel("v3.0.3-dev.1", false, true),
+            rel("v3.0.3", false, false),
+            rel("v3.0.4", true, false),
+            rel("v2.5.0.1", false, false),
+        ]
+    }
+
+    fn tags(rels: Vec<ReleaseInfo>) -> Vec<String> {
+        rels.into_iter().map(|r| r.tag_name).collect()
+    }
+
+    #[test]
+    fn stable_channel_is_rust_releases_only() {
+        let got = tags(select_channel_releases(&mixed_releases(), UpdateChannel::Stable));
+        assert_eq!(got, ["v3.0.3"]);
+    }
+
+    #[test]
+    fn develop_channel_is_every_rust_release() {
+        let got = tags(select_channel_releases(&mixed_releases(), UpdateChannel::Develop));
+        assert_eq!(got, ["v3.0.3", "v3.0.3-dev.1"]);
+    }
+
+    #[test]
+    fn python_channel_is_v2_releases() {
+        let got = tags(select_channel_releases(&mixed_releases(), UpdateChannel::Python));
+        assert_eq!(got, ["v2.5.0.2", "v2.5.0.1"]);
+    }
+
+    #[test]
+    fn channel_names_normalize() {
+        assert_eq!(normalize_update_channel("develop"), UpdateChannel::Develop);
+        assert_eq!(normalize_update_channel(" Python "), UpdateChannel::Python);
+        assert_eq!(normalize_update_channel("stable"), UpdateChannel::Stable);
+        assert_eq!(normalize_update_channel(""), UpdateChannel::Stable);
+        assert_eq!(normalize_update_channel("weird"), UpdateChannel::Stable);
     }
 }

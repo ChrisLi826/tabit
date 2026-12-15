@@ -268,7 +268,7 @@ pub mod mock {
                     200,
                     json!({
                         "version": env!("CARGO_PKG_VERSION"),
-                        "update_channel": "develop",
+                        "update_channel": "stable",
                         "settings": {
                             "ai_use_tmux": true,
                             "ai_claude_bypass": false,

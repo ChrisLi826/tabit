@@ -103,10 +103,11 @@ async function drawSettings() {
   } else if (lg && lg.state === "failed") {
     login = `<div class="err">Login stopped: ${esc(lg.msg || "")}</div>`;
   }
-  const ch = st.update_channel === "develop" ? "develop" : "stable";
+  const ch = ["develop", "python"].includes(st.update_channel) ? st.update_channel : "stable";
   let upd = `<div class="pathline"><label for="supchan" style="margin:0;flex:none">Channel</label><select id="supchan">
       <option value="stable"${ch === "stable" ? " selected" : ""}>Stable (official releases)</option>
       <option value="develop"${ch === "develop" ? " selected" : ""}>Develop (includes pre-releases)</option>
+      <option value="python"${ch === "python" ? " selected" : ""}>Python (tabit 2, the previous version)</option>
     </select><button id="supcheck" style="flex:none">Check for updates</button></div><div id="supinfo"></div>`;
   if (up && up.state === "running") {
     upd = `<div class="dim">Updating to ${esc(up.latest)}… tabit restarts by itself when done.</div>
