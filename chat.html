@@ -794,7 +794,22 @@
   body.metro .card.mtile:active { transform: scale(.97); filter: brightness(1.1); background: var(--tc, #0078d7); }
   body.metro .card.mtile:hover { filter: brightness(1.06); background: var(--tc, #0078d7); }
   body.metro .card.mtile.wide { grid-column: span 2; }
-  body.metro .card.mtile.sel { outline: 2px solid #ffffff; outline-offset: -2px; background: var(--tc, #0078d7); }
+  body.metro .card.mtile.sel { outline: 3px solid #ffffff; outline-offset: -3px; background: var(--tc, #0078d7); }
+  body.metro .card.mtile.sel.st-working {
+    outline: none;
+    box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.24);
+  }
+  body.metro .card.mtile.sel.st-working::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    box-shadow: inset 3px 0 0 #ffffff, inset -3px 0 0 #ffffff, inset 0 -3px 0 #ffffff;
+    pointer-events: none;
+    z-index: 3;
+  }
   body.metro .card.mtile.st-asleep {
     background: #1c1c1c;
     color: #b8b8b8;
@@ -915,21 +930,16 @@
     top: 0;
     left: 0;
     right: 0;
-    height: 4px;
+    height: 3px;
     overflow: hidden;
     z-index: 3;
     pointer-events: none;
   }
-  body.metro .card.mtile.sel .wp-dots {
-    top: 3px;
-    left: 2px;
-    right: 2px;
-  }
   body.metro .wp-dots span {
     position: absolute;
     top: 0;
-    width: 22px;
-    height: 4px;
+    width: 26px;
+    height: 3px;
     background: #ffffff;
     animation: wpSweep 1.8s var(--wp-off, 0ms) infinite cubic-bezier(.4, 0, .2, 1);
   }
@@ -948,6 +958,9 @@
     body.metro .m-hav .m-hav-dots i,
     body.metro .m-hav .m-hav-spin,
     body.metro .m-hav .hav-sweep span { animation: none; }
+    body.metro .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #ffffff; }
+    body.metro .card.mtile.sel.st-working::after,
+    body.metro .card.mtile.sel.st-working .wp-dots { display: none; }
   }
 
   body.metro .t-body {
@@ -1442,6 +1455,169 @@
     body.metro #list { background: #000000; border-right-color: #202020; }
     body.metro #cards { padding: 8px 12px 20px; }
   }
+
+  /* Custom right-click context menu & toast */
+  #ctxmenu {
+    position: fixed;
+    z-index: 50;
+    display: none;
+    min-width: 210px;
+    max-width: 265px;
+    padding: 5px 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    user-select: none;
+  }
+  #ctxmenu.on { display: block; }
+  .ctx-hd {
+    padding: 6px 12px;
+    font-size: 11px;
+    color: var(--dim);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ctx-hd-t {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+  .ctx-hd-st {
+    text-transform: uppercase;
+    font-size: 9.5px;
+    letter-spacing: .06em;
+    flex: none;
+  }
+  .ctx-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--fg);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: none;
+  }
+  .ctx-item:active { transform: none; filter: none; }
+  .ctx-item:hover, .ctx-item.hi { background: rgba(255, 255, 255, 0.10); }
+  button.ctx-item.danger { background: transparent; color: var(--red); font-weight: inherit; }
+  button.ctx-item.danger:hover, button.ctx-item.danger.hi { background: rgba(247, 118, 142, 0.18); color: var(--red); }
+  .ctx-item:disabled { opacity: .55; cursor: default; background: transparent; }
+  .ctx-ic {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: .88;
+  }
+  .ctx-ic svg { width: 15px; height: 15px; display: block; }
+  .ctx-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx-arr, .ctx-chk { flex: none; font-size: 11px; opacity: .75; margin-left: auto; }
+  .ctx-sw {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex: none;
+    display: inline-block;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+  }
+  .ctx-sep { height: 1px; background: var(--line); margin: 4px 0; }
+  .ctx-wrap { position: relative; }
+  .ctx-sub {
+    position: absolute;
+    top: -5px;
+    left: 100%;
+    margin-left: -2px;
+    min-width: 185px;
+    max-width: 240px;
+    max-height: 70vh;
+    overflow-y: auto;
+    padding: 5px 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    display: none;
+    z-index: 51;
+  }
+  .ctx-wrap.open > .ctx-sub { display: block; }
+  .ctx-wrap.flip > .ctx-sub { left: auto; right: 100%; margin-left: 0; margin-right: -2px; }
+  @media (max-width: 540px) {
+    #ctxmenu {
+      max-height: 75vh;
+      overflow-y: auto;
+    }
+    .ctx-sub {
+      position: static;
+      margin: 0;
+      border: 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      box-shadow: none;
+      background: rgba(0, 0, 0, 0.22);
+      max-width: none;
+      padding-left: 12px;
+    }
+  }
+  .card, #usage .u, #pltoday, header, #sbhead, #tabs, #pick, #ctxmenu, .ctx-sub {
+    -webkit-touch-callout: none;
+  }
+  .card.ctx-open { background: rgba(255, 255, 255, 0.08); }
+  .b.ctx-open { outline: 1.5px solid rgba(255, 255, 255, 0.45); }
+  #usage .u.ctx-open { filter: brightness(1.15); }
+  body.metro #ctxmenu, body.metro .ctx-sub {
+    background: #141414;
+    border: 1px solid #383838;
+    border-radius: 0;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+  }
+  body.metro .ctx-hd { border-bottom-color: #262626; color: #a8a8a8; }
+  body.metro .ctx-sep { background: #262626; }
+  body.metro .ctx-item { color: #f2f2f2; }
+  body.metro .ctx-item:hover,
+  body.metro .ctx-item.hi,
+  body.metro .ctx-wrap.open > .ctx-item { background: #0078d7; color: #ffffff; }
+  body.metro button.ctx-item.danger { background: transparent; color: #ff7a7a; font-weight: inherit; }
+  body.metro button.ctx-item.danger:hover,
+  body.metro button.ctx-item.danger.hi { background: #e51400; color: #ffffff; }
+  body.metro .ctx-item:disabled:hover { background: transparent; color: #f2f2f2; }
+  body.metro .ctx-sw { border-radius: 0; }
+  body.metro .card.mtile.ctx-open { filter: brightness(1.12); }
+  #ctxtoast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%) translateY(10px);
+    z-index: 60;
+    padding: 8px 14px;
+    background: #1e2235;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--fg);
+    font-size: 13px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .15s, transform .15s;
+  }
+  #ctxtoast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #ctxtoast.err { border-color: var(--red); color: var(--red); }
+  body.metro #ctxtoast { background: #181818; border: 1px solid #444444; border-radius: 0; color: #ffffff; }
+  body.metro #ctxtoast.err { border-color: #e51400; background: #2a0a0a; color: #ffb3b3; }
 </style>
 </head>
 <body>
@@ -1510,6 +1686,8 @@
 </main>
 <div id="sheet"><div class="in" id="sheetin"></div></div>
 <div id="sheet2"><div class="in" id="sheet2in"></div></div>
+<div id="ctxmenu" role="menu" aria-hidden="true"></div>
+<div id="ctxtoast" role="status" aria-live="polite"></div>
 <dialog id="viewer"><div class="vbar"><span id="vname"></span><a id="vnew" target="_blank" rel="noopener" title="open in a new window">↗</a><button id="vclose" type="button" title="close (Esc)">✕</button></div><iframe id="vframe" title="file"></iframe><img id="vimg" alt=""></dialog>
 
 <script src="settings.js"></script>
@@ -2018,7 +2196,7 @@ function metroTileHtml(r) {
   const waitHtml = st === "waiting" ? `<div class="t-wait">Needs OK: ${esc(r.ask_text || "needs your OK")}</div>` : "";
   const footTag = { waiting: "ASK", working: "RUN", background: "BG", ready: "DONE", asleep: "WAKE", exited: "RESTORE" }[st]
     || (isGroup ? "GROUP" : (r.tab && r.tab.group) || "IDLE");
-  const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
+  const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "working" ? "st-working" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
     .filter(Boolean).join(" ");
   const style = (st === "asleep" || st === "exited") ? "" : `--tc:${wp8TileColor(r)}`;
   const logoSvg = isGroup ? "" : wp8LogoSvg(r.emoji);
@@ -3768,20 +3946,23 @@ async function newGroup() {
 
 // the profile: who this is, what it made (the library), and the way to settings
 const ago = (t) => { const d = Math.floor((Date.now() / 1000 - t) / 86400); return d < 1 ? "Today" : d < 7 ? "This week" : "Older"; };
-async function profile() {
-  if (!cur || !cur.meta) return;
-  const m = cur.meta;
+async function profile(t = cur) {
+  if (!t) return;
+  if (!t.meta) {
+    try { t = { kind: t.kind, id: t.id, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { return; }
+  }
+  const m = t.meta;
   const metro = document.body.classList.contains("metro");
   const av = metro
     ? (() => {
-        const logo = cur.kind === "groups" ? WP8_LOGOS["👥"] : wp8LogoSvg(m.emoji);
+        const logo = t.kind === "groups" ? WP8_LOGOS["👥"] : wp8LogoSvg(m.emoji);
         return `<div class="m-prof-tile" style="--tc:${wp8TileColor(m)}">${logo || esc(tileBadgeText(m.title))}</div>`;
       })()
     : (() => {
         const hv = avOf(m);
         return `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
       })();
-  if (cur.kind === "groups") {
+  if (t.kind === "groups") {
     sheet(`<div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div>
       <div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div>
       <div class="acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>`);
@@ -3793,16 +3974,16 @@ async function profile() {
       <div class="acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>`);
     try {
       const [lib, bg] = await Promise.all([
-        fetch(`api/chats/${cur.id}/library`).then((r) => r.json()),
-        m.tab ? fetch(`api/chats/${cur.id}/bg`).then((r) => r.ok ? r.json() : { tasks: [] }).catch(() => ({ tasks: [] }))
+        fetch(`api/chats/${t.id}/library`).then((r) => r.json()),
+        m.tab ? fetch(`api/chats/${t.id}/bg`).then((r) => r.ok ? r.json() : { tasks: [] }).catch(() => ({ tasks: [] }))
           : Promise.resolve({ tasks: [] }),
       ]);
       const tasks = bg.tasks || [];
       const bgHtml = tasks.length ? `<div class="lib"><h3>Background tasks</h3><div class="hint">${tasks.length} running</div>` +
-        tasks.map((t) => `<div class="bgrow"><div><span class="badge${t.server ? " srv" : ""}">${esc(t.server ? "server " + (t.ports || []).map((p) => ":" + p).join(",") : t.type)}</span>` +
-          `<b>${esc(t.description || t.command || t.label)}</b>` +
-          `${t.command && t.description ? `<div class="hint">${esc(t.command)}</div>` : ""}</div>` +
-          `${t.stoppable ? `<button type="button" data-tid="${esc(t.id)}">Stop</button>` : ""}</div>`).join("") +
+        tasks.map((task) => `<div class="bgrow"><div><span class="badge${task.server ? " srv" : ""}">${esc(task.server ? "server " + (task.ports || []).map((p) => ":" + p).join(",") : task.type)}</span>` +
+          `<b>${esc(task.description || task.command || task.label)}</b>` +
+          `${task.command && task.description ? `<div class="hint">${esc(task.command)}</div>` : ""}</div>` +
+          `${task.stoppable ? `<button type="button" data-tid="${esc(task.id)}">Stop</button>` : ""}</div>`).join("") +
         `</div>` : "";
       const groups = {};
       for (const f of lib.files || []) (groups[ago(f.ts)] ||= []).push(f);
@@ -3816,7 +3997,7 @@ async function profile() {
           b.onclick = async () => {
             b.disabled = true; b.textContent = "Stopping…";
             try {
-              await api(`api/chats/${cur.id}/bg-stop`, { task_id: b.dataset.tid });
+              await api(`api/chats/${t.id}/bg-stop`, { task_id: b.dataset.tid });
               b.closest(".bgrow").remove();
             } catch (err) { status(err.message, true); b.disabled = false; b.textContent = "Stop"; }
           };
@@ -3825,9 +4006,9 @@ async function profile() {
     } catch (_e) { const el = $("p-lib"); if (el) el.textContent = "Could not load the library."; }
   }
   $("p-close").onclick = closeSheet;
-  $("p-set").onclick = () => { closeSheet(); settings(); };
+  $("p-set").onclick = () => { closeSheet(); settings(t); };
 }
-$("hav").onclick = $("ttl").onclick = profile;
+$("hav").onclick = $("ttl").onclick = () => profile();
 
 // t is the open conversation, or a row of the list ({kind, id}); its meta is fetched when missing
 const settings = async (t = cur) => {
@@ -4049,6 +4230,552 @@ async function nearbySheet() {
 }
 $("nearby").onclick = $("sb-nearby").onclick = nearbySheet;
 nearbyCheck();
+
+// --- Custom right-click & mobile long-press context menu ------------------
+const CTX_ICONS = {
+  stop:     METRO_SVG('<rect x="6" y="6" width="12" height="12" fill="currentColor" stroke="none"/>'),
+  wake:     METRO_SVG('<polygon points="7,5 19,12 7,19" fill="currentColor" stroke="none"/>'),
+  rename:   METRO_SVG('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+  settings: METRO_ICONS.gear,
+  profile:  METRO_SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'),
+  ai:       METRO_SVG('<path d="M12 3v3M5.6 5.6l2.1 2.1M18.4 5.6l-2.1 2.1"/><rect x="5" y="8" width="14" height="11" rx="2"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none"/>'),
+  account:  METRO_SVG('<circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.5 3.6-6 8-6s8 2.5 8 6"/>'),
+  group:    METRO_SVG('<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>'),
+  copy:     METRO_SVG('<rect x="9" y="9" width="11" height="11"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),
+  trash:    METRO_SVG('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'),
+  reply:    METRO_SVG('<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'),
+  code:     METRO_SVG('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
+  link:     METRO_SVG('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
+  down:     METRO_SVG('<path d="M12 5v14M5 12l7 7 7-7"/>'),
+  refresh:  METRO_SVG('<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>'),
+  plus:     METRO_ICONS.add,
+  filter:   METRO_SVG('<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>'),
+  grid:     METRO_ICONS.grid,
+  term:     METRO_ICONS.term,
+  nearby:   METRO_SVG('<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.3 0 14.2M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>'),
+  plan:     METRO_SVG('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
+};
+let toastTimer = null;
+function toast(msg, bad = false) {
+  const el = $("ctxtoast");
+  if (!el) return;
+  clearTimeout(toastTimer);
+  el.textContent = msg || "";
+  el.className = bad ? "on err" : "on";
+  toastTimer = setTimeout(() => { el.classList.remove("on"); }, 2200);
+}
+async function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("Copy failed");
+}
+function quickRename(t) {
+  sheet(`<h2>Rename ${t.kind === "groups" ? "group" : "chat"}</h2>
+    <label>Name</label>
+    <input id="rn-title" maxlength="80" value="${esc(t.title || "")}">
+    <div class="hint" id="rn-err" style="color:var(--red)"></div>
+    <div class="acts"><button type="button" id="rn-cancel">Cancel</button><button type="button" class="primary" id="rn-save">Save</button></div>`);
+  const inp = $("rn-title"), save = $("rn-save");
+  inp.focus();
+  inp.select();
+  $("rn-cancel").onclick = closeSheet;
+  const submit = async () => {
+    const title = inp.value.trim();
+    if (!title) { $("rn-err").textContent = "Write a name first."; inp.focus(); return; }
+    save.disabled = true;
+    try {
+      await api(`${base(t.kind)}/${t.id}/edit`, { title });
+      closeSheet();
+      if (cur && cur.id === t.id && cur.meta) { cur.meta.title = title; header(cur); }
+      await loadList();
+      toast("Renamed");
+    } catch (e) {
+      if ($("rn-err")) $("rn-err").textContent = e.message;
+      if (save.isConnected) save.disabled = false;
+    }
+  };
+  save.onclick = submit;
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submit(); }
+    else if (e.key === "Escape") { e.preventDefault(); closeSheet(); }
+  };
+}
+const tileStateOf = (r) => (r.asks || r.state === "waiting")
+  ? "waiting"
+  : r.state === "exited"
+    ? "exited"
+    : r.asleep
+      ? "asleep"
+      : (r.state || "idle");
+const ctxBtnHtml = ({ act, label, icon = "", danger = false, val = "", sub = false, check = false, disabled = false, swatch = "" }) =>
+  `<button type="button" class="ctx-item${danger ? " danger" : ""}" role="menuitem"` +
+  `${act ? ` data-act="${esc(act)}"` : ""}${val !== "" ? ` data-val="${esc(val)}"` : ""}` +
+  `${sub ? ' aria-haspopup="true"' : ""}${disabled ? " disabled" : ""}>` +
+  (swatch ? `<i class="ctx-sw" style="background:${esc(swatch)}" aria-hidden="true"></i>` : icon ? `<span class="ctx-ic" aria-hidden="true">${icon}</span>` : '<span class="ctx-ic" aria-hidden="true"></span>') +
+  `<span class="ctx-lbl">${esc(label)}</span>` +
+  `${check ? '<span class="ctx-chk">✓</span>' : ""}${sub ? '<span class="ctx-arr">▸</span>' : ""}</button>`;
+
+function closeCtxMenu() {
+  const m = $("ctxmenu");
+  if (!m) return;
+  m.classList.remove("on");
+  m.setAttribute("aria-hidden", "true");
+  m.innerHTML = "";
+  m.onclick = null;
+  document.querySelectorAll(".ctx-open").forEach((el) => el.classList.remove("ctx-open"));
+}
+function positionSubmenu(wrap) {
+  const sub = wrap && wrap.querySelector(":scope > .ctx-sub");
+  if (!sub) return;
+  wrap.classList.remove("flip");
+  sub.style.top = "-5px";
+  if (matchMedia("(max-width: 540px)").matches) return;
+  const wr = wrap.getBoundingClientRect();
+  const sw = sub.offsetWidth || 195;
+  const sh = sub.offsetHeight || 160;
+  if (wr.right + sw > innerWidth - 8 && wr.left - sw >= 8) wrap.classList.add("flip");
+  const overBottom = wr.top - 5 + sh - (innerHeight - 8);
+  if (overBottom > 0) sub.style.top = Math.max(-5 - overBottom, -(wr.top - 8)) + "px";
+}
+function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clientY, onAction) {
+  const m = $("ctxmenu");
+  if (!m) return;
+  closeCtxMenu();
+  const hd = `<div class="ctx-hd"><span class="ctx-hd-t">${esc(title)}</span>` +
+    `${statusLabel ? `<span class="ctx-hd-st">${esc(statusLabel)}</span>` : ""}</div>`;
+  m.innerHTML = hd + bodyHtml;
+  m.classList.add("on");
+  m.setAttribute("aria-hidden", "false");
+  if (highlightEl) highlightEl.classList.add("ctx-open");
+
+  m.style.left = "0px";
+  m.style.top = "0px";
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  const x = Math.max(8, Math.min(clientX, innerWidth - mw - 8));
+  const y = Math.max(8, Math.min(clientY, innerHeight - mh - 8));
+  m.style.left = x + "px";
+  m.style.top = y + "px";
+
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  m.querySelectorAll(".ctx-wrap").forEach((wrap) => {
+    if (!coarse) {
+      wrap.addEventListener("mouseenter", () => {
+        m.querySelectorAll(".ctx-wrap.open").forEach((o) => { if (o !== wrap) o.classList.remove("open"); });
+        wrap.classList.add("open");
+        positionSubmenu(wrap);
+      });
+      wrap.addEventListener("mouseleave", () => wrap.classList.remove("open"));
+    }
+    const trigger = wrap.querySelector(":scope > .ctx-item");
+    if (trigger) trigger.onclick = (ev) => {
+      ev.stopPropagation();
+      const was = wrap.classList.contains("open");
+      m.querySelectorAll(".ctx-wrap.open").forEach((o) => o.classList.remove("open"));
+      if (!was) { wrap.classList.add("open"); positionSubmenu(wrap); }
+    };
+  });
+
+  m.onclick = async (ev) => {
+    const b = ev.target.closest(".ctx-item[data-act]");
+    if (!b || b.disabled) return;
+    const act = b.dataset.act, val = b.dataset.val;
+    closeCtxMenu();
+    try {
+      await onAction(act, val);
+    } catch (err) {
+      toast((err && err.message) || "Action failed", true);
+    }
+  };
+}
+function extractBubbleText(bubbleEl) {
+  const clone = bubbleEl.cloneNode(true);
+  clone.querySelectorAll(".ts, .rp, .qn, .who, .quote").forEach((el) => el.remove());
+  return (clone.innerText || clone.textContent || "").trim();
+}
+function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
+  const st = rowKind === "groups" ? (row.state || "idle") : tileStateOf(row);
+  const stLabel = rowKind === "groups"
+    ? (st === "working" ? "WORKING" : st === "waiting" ? "ASK" : "GROUP")
+    : ({ waiting: "ASK", working: "WORKING", background: "BG", asleep: "ASLEEP", exited: "EXITED", ready: "READY", idle: "IDLE" }[st] || "IDLE");
+  const parts = [];
+  if (rowKind === "chats") {
+    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: "Stop", icon: CTX_ICONS.stop }));
+    else if (st === "asleep" || st === "exited") parts.push(ctxBtnHtml({ act: "wake", label: st === "asleep" ? "Wake tab" : "Resume tab", icon: CTX_ICONS.wake }));
+    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: "Profile & Library…", icon: CTX_ICONS.profile }));
+
+    const clis = row.tab && Array.isArray(cfg?.clis) ? cfg.clis : [];
+    const cliNow = (row.tab && row.tab.cli) || "claude";
+    const accts = (row.tab && (cliNow === "codex" ? cfg?.codex_accounts : cliNow === "claude" ? cfg?.accounts : [])) || [];
+    const groups = (cfg?.tabgroups && cfg.tabgroups.groups) || [];
+    if (clis.length > 1 || accts.length >= 2 || row.tab) parts.push('<div class="ctx-sep"></div>');
+    if (clis.length > 1) {
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Switch AI", icon: CTX_ICONS.ai, sub: true })}<div class="ctx-sub" role="menu">` +
+        clis.map((c) => ctxBtnHtml({ act: "switch", val: c, label: AI_NAMES[c] || c, check: c === cliNow, disabled: c === cliNow })).join("") +
+        `</div></div>`);
+    }
+    if (accts.length >= 2) {
+      const acctNow = row.account || "";
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Account", icon: CTX_ICONS.account, sub: true })}<div class="ctx-sub" role="menu">` +
+        accts.map((a) => ctxBtnHtml({ act: "account", val: a.name, label: a.label || a.name || "Default", check: a.name === acctNow, disabled: a.name === acctNow })).join("") +
+        `</div></div>`);
+    }
+    if (row.tab) {
+      const gNow = row.tab.color || "";
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Group", icon: CTX_ICONS.group, sub: true })}<div class="ctx-sub" role="menu">` +
+        groups.map((g) => ctxBtnHtml({ act: "group", val: g.color, label: g.name, swatch: groupColorHex(g.color) || g.hex || "var(--dim)", check: g.color === gNow })).join("") +
+        (groups.length ? '<div class="ctx-sep"></div>' : "") +
+        ctxBtnHtml({ act: "group", val: "__none__", label: "No group", check: !gNow }) +
+        `</div></div>`);
+    }
+    if (row.cwd) {
+      parts.push('<div class="ctx-sep"></div>');
+      parts.push(ctxBtnHtml({ act: "copy-cwd", label: "Copy folder path", icon: CTX_ICONS.copy }));
+    }
+    const protect = row.default || (typeof plan !== "undefined" && plan?.manager?.id === row.id);
+    if (!protect) {
+      parts.push('<div class="ctx-sep"></div>');
+      parts.push(ctxBtnHtml({ act: "delete", label: row.tab ? "Close / Delete tab…" : "Delete chat…", icon: CTX_ICONS.trash, danger: true }));
+    }
+  } else {
+    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: "Stop group", icon: CTX_ICONS.stop }));
+    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: "Members…", icon: CTX_ICONS.profile }));
+    parts.push('<div class="ctx-sep"></div>');
+    parts.push(ctxBtnHtml({ act: "delete", label: "Delete group…", icon: CTX_ICONS.trash, danger: true }));
+  }
+
+  renderCtxMenu(row.title, stLabel, parts.join(""), cardEl, clientX, clientY, async (act, val) => {
+    if (act === "stop") {
+      await api(`${base(rowKind)}/${row.id}/stop`, {});
+      toast("Stopped");
+      await loadList();
+    } else if (act === "wake") {
+      await api(`api/chats/${row.id}/wake`, {});
+      toast(st === "asleep" ? "Waking tab…" : "Resuming tab…");
+      await loadList();
+    } else if (act === "rename") {
+      quickRename({ kind: rowKind, id: row.id, title: row.title });
+    } else if (act === "settings") {
+      settings({ kind: rowKind, id: row.id });
+    } else if (act === "profile") {
+      profile({ kind: rowKind, id: row.id });
+    } else if (act === "switch") {
+      await api(`api/chats/${row.id}/switch`, { cli: val });
+      toast(`Switched to ${AI_NAMES[val] || val}`);
+      await loadList();
+    } else if (act === "account") {
+      await api(`api/chats/${row.id}/edit`, { account: val });
+      toast("Switched account");
+      await loadList();
+    } else if (act === "group") {
+      const color = val === "__none__" ? "" : val;
+      await api(`api/tabs/${encodeURIComponent(row.tab.id)}/group`, { color });
+      const gObj = ((cfg?.tabgroups && cfg.tabgroups.groups) || []).find((g) => g.color === color);
+      toast(color ? `Moved to ${gObj ? gObj.name : color}` : "Removed from group");
+      await loadList();
+    } else if (act === "copy-cwd") {
+      await copyText(row.cwd);
+      toast("Copied folder path");
+    } else if (act === "delete") {
+      if (rowKind === "groups") {
+        if (!confirm("Delete this group? Its chats stay.")) return;
+        await api(`api/chat-groups/${row.id}/delete`, {});
+      } else {
+        if (!confirm(row.tab ? "Close and delete this AI tab?" : "Delete this chat and its history?")) return;
+        await api(`api/chats/${row.id}/delete`, {});
+      }
+      if (cur && cur.id === row.id) location.hash = "";
+      else await loadList();
+      toast("Deleted");
+    }
+  });
+}
+function openUsageCtxMenu(uEl, clientX, clientY) {
+  const k = uEl.dataset.use || "";
+  const label = acctLabels.get(k) || k || "Account";
+  const filtered = only.has(k);
+  const parts = [
+    ctxBtnHtml({ act: "toggle", label: filtered ? "Remove account filter" : "Filter by this account", icon: CTX_ICONS.filter }),
+  ];
+  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: "Show all accounts", icon: CTX_ICONS.grid }));
+  parts.push('<div class="ctx-sep"></div>');
+  parts.push(ctxBtnHtml({ act: "new-chat", label: "New chat…", icon: CTX_ICONS.plus }));
+  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
+  renderCtxMenu(label, "ACCOUNT", parts.join(""), uEl, clientX, clientY, async (act) => {
+    if (act === "toggle") {
+      if (!only.delete(k)) only.add(k);
+      await loadList();
+    } else if (act === "clear-filter") {
+      only.clear();
+      await loadList();
+    } else if (act === "new-chat") {
+      newChat();
+    } else if (act === "refresh") {
+      await loadList();
+      toast("Refreshed");
+    }
+  });
+}
+function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
+  const selText = (window.getSelection && window.getSelection().toString().trim()) || "";
+  const pre = targetEl.closest("pre");
+  const link = targetEl.closest("a[href]");
+  const unq = bubbleEl.querySelector(".unq[data-key]");
+  const sender = bubbleEl.dataset.who || (bubbleEl.classList.contains("me") ? "You" : "AI");
+  const parts = [];
+  if (selText) parts.push(ctxBtnHtml({ act: "copy-sel", label: "Copy selection", icon: CTX_ICONS.copy }));
+  parts.push(ctxBtnHtml({ act: "copy-msg", label: "Copy message", icon: CTX_ICONS.copy }));
+  if (pre) parts.push(ctxBtnHtml({ act: "copy-code", label: "Copy code block", icon: CTX_ICONS.code }));
+  if (link) {
+    parts.push(ctxBtnHtml({ act: "open-link", label: "Open link in new tab", icon: CTX_ICONS.link }));
+    parts.push(ctxBtnHtml({ act: "copy-link", label: "Copy link", icon: CTX_ICONS.copy }));
+  }
+  if (bubbleEl.dataset.seq) parts.push(ctxBtnHtml({ act: "reply", label: "Reply", icon: CTX_ICONS.reply }));
+  if (unq) parts.push(ctxBtnHtml({ act: "unqueue", label: "Take back (unqueue)", icon: CTX_ICONS.stop }));
+  parts.push('<div class="ctx-sep"></div>');
+  parts.push(ctxBtnHtml({ act: "bottom", label: "Scroll to bottom", icon: CTX_ICONS.down }));
+  if (cur) {
+    parts.push(ctxBtnHtml({ act: "settings", label: "Chat settings…", icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: "Profile & Library…", icon: CTX_ICONS.profile }));
+  }
+  renderCtxMenu(sender, "MESSAGE", parts.join(""), bubbleEl, clientX, clientY, async (act) => {
+    if (act === "copy-sel") {
+      await copyText(selText);
+      toast("Copied selection");
+    } else if (act === "copy-msg") {
+      const text = extractBubbleText(bubbleEl);
+      if (!text) return toast("Nothing to copy", true);
+      await copyText(text);
+      toast("Copied message");
+    } else if (act === "copy-code" && pre) {
+      await copyText(pre.innerText || pre.textContent || "");
+      toast("Copied code block");
+    } else if (act === "open-link" && link) {
+      window.open(link.href, "_blank", "noopener");
+    } else if (act === "copy-link" && link) {
+      await copyText(link.href);
+      toast("Copied link");
+    } else if (act === "reply") {
+      setReply({ seq: +bubbleEl.dataset.seq, who: bubbleEl.dataset.who, snip: bubbleEl.dataset.snip });
+      $("text").focus();
+    } else if (act === "unqueue" && unq) {
+      unq.click();
+    } else if (act === "bottom") {
+      const m = $("msgs");
+      m.scrollTop = m.scrollHeight;
+    } else if (act === "settings" && cur) {
+      settings(cur);
+    } else if (act === "profile" && cur) {
+      profile(cur);
+    }
+  });
+}
+function openTalkCtxMenu(clientX, clientY) {
+  const m = (cur && cur.meta) || {};
+  const title = m.title || "Chat";
+  const stLabel = (cur && cur.state ? String(cur.state).toUpperCase() : "CHAT");
+  const metro = document.body.classList.contains("metro");
+  const msgs = $("msgs");
+  const canScrollBottom = msgs && msgs.scrollHeight > msgs.clientHeight + 20;
+  const parts = [];
+  if (cur && (cur.state === "working" || cur.state === "waiting")) {
+    parts.push(ctxBtnHtml({ act: "stop", label: "Stop", icon: CTX_ICONS.stop }));
+  }
+  if (cur) {
+    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: cur.kind === "groups" ? "Members…" : "Profile & Library…", icon: CTX_ICONS.profile }));
+  }
+  if (canScrollBottom) parts.push(ctxBtnHtml({ act: "bottom", label: "Scroll to bottom", icon: CTX_ICONS.down }));
+  if (m.cwd) parts.push(ctxBtnHtml({ act: "copy-cwd", label: "Copy folder path", icon: CTX_ICONS.copy }));
+  parts.push('<div class="ctx-sep"></div>');
+  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  renderCtxMenu(title, stLabel, parts.join(""), null, clientX, clientY, async (act) => {
+    if (act === "stop" && cur) {
+      await api(`${base(cur.kind)}/${cur.id}/stop`, {});
+      toast("Stopped");
+    } else if (act === "rename" && cur) {
+      quickRename({ kind: cur.kind, id: cur.id, title });
+    } else if (act === "settings" && cur) {
+      settings(cur);
+    } else if (act === "profile" && cur) {
+      profile(cur);
+    } else if (act === "bottom" && msgs) {
+      msgs.scrollTop = msgs.scrollHeight;
+    } else if (act === "copy-cwd" && m.cwd) {
+      await copyText(m.cwd);
+      toast("Copied folder path");
+    } else if (act === "refresh") {
+      await loadList();
+      toast("Refreshed");
+    } else if (act === "style") {
+      $("stylebtn").onclick();
+    } else if (act === "tabit-settings") {
+      openTabitSettings(sheet, closeSheet);
+    }
+  });
+}
+function openPlannerCtxMenu(clientX, clientY) {
+  const metro = document.body.classList.contains("metro");
+  const inPlan = location.hash === "#p";
+  const parts = [];
+  if (!inPlan) parts.push(ctxBtnHtml({ act: "open-plan", label: "Open Planner", icon: CTX_ICONS.plan }));
+  parts.push(ctxBtnHtml({ act: "plan-chat", label: "Open Planner chat", icon: CTX_ICONS.ai }));
+  if (inPlan && $("pladd") && !$("pladd").hidden) parts.push(ctxBtnHtml({ act: "plan-add", label: "New to-do…", icon: CTX_ICONS.plus }));
+  if (typeof plan !== "undefined" && plan?.manager) parts.push(ctxBtnHtml({ act: "plan-set", label: "Planner settings…", icon: CTX_ICONS.settings }));
+  parts.push('<div class="ctx-sep"></div>');
+  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  renderCtxMenu("Planner", "PLAN", parts.join(""), null, clientX, clientY, async (act) => {
+    if (act === "open-plan") location.hash = "#p";
+    else if (act === "plan-chat") location.hash = "#p/c";
+    else if (act === "plan-add") $("pladd")?.click();
+    else if (act === "plan-set" && plan?.manager) settings({ kind: "chats", id: plan.manager.id, planner: true });
+    else if (act === "refresh") { await loadList(); toast("Refreshed"); }
+    else if (act === "style") $("stylebtn").onclick();
+    else if (act === "tabit-settings") openTabitSettings(sheet, closeSheet);
+  });
+}
+function openGeneralCtxMenu(clientX, clientY) {
+  const metro = document.body.classList.contains("metro");
+  const parts = [
+    ctxBtnHtml({ act: "new-chat", label: "New chat…", icon: CTX_ICONS.plus }),
+    ctxBtnHtml({ act: "new-group", label: "New group…", icon: CTX_ICONS.group }),
+    ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }),
+  ];
+  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: "Clear account filter", icon: CTX_ICONS.filter }));
+  parts.push('<div class="ctx-sep"></div>');
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "terminal", label: "Open Terminal view", icon: CTX_ICONS.term }));
+  if (NEARBY_SHOWN) parts.push(ctxBtnHtml({ act: "nearby", label: "Nearby…", icon: CTX_ICONS.nearby }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  renderCtxMenu("Tabit Chat", metro ? "METRO" : "CLASSIC", parts.join(""), null, clientX, clientY, async (act) => {
+    if (act === "new-chat") newChat();
+    else if (act === "new-group") newGroup();
+    else if (act === "refresh") { await loadList(); toast("Refreshed"); }
+    else if (act === "clear-filter") { only.clear(); await loadList(); }
+    else if (act === "style") $("stylebtn").onclick();
+    else if (act === "terminal") location.href = "terminal";
+    else if (act === "nearby") nearbySheet();
+    else if (act === "tabit-settings") openTabitSettings(sheet, closeSheet);
+  });
+}
+
+let lpTimer = null, lpActive = false, lpSuppressUntil = 0, lastLongPressTs = 0, lpStart = null;
+const isNativeEditable = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
+const isModalTarget = (el) => !!(el && el.closest && el.closest("#sheet, #sheet2, #viewer"));
+function cancelLongPress() {
+  clearTimeout(lpTimer);
+  lpTimer = null;
+  lpStart = null;
+}
+function openContextForTarget(targetEl, clientX, clientY) {
+  if (!targetEl || !targetEl.closest) return;
+  const card = targetEl.closest("#cards .card");
+  if (card) {
+    const list = (kind === "chats" ? cfg?.chats : cfg?.groups) || [];
+    const row = list.find((x) => x.id === card.dataset.id);
+    if (row) { openCardCtxMenu(row, kind, card, clientX, clientY); return; }
+  }
+  const u = targetEl.closest("#usage .u[data-use]");
+  if (u) { openUsageCtxMenu(u, clientX, clientY); return; }
+  const bubble = targetEl.closest("#msgs .b");
+  if (bubble) { openMessageCtxMenu(bubble, targetEl, clientX, clientY); return; }
+  if (targetEl.closest("#pltoday, #plan, #plfab")) { openPlannerCtxMenu(clientX, clientY); return; }
+  if (cur && targetEl.closest("#talk, header, #dlgbar")) { openTalkCtxMenu(clientX, clientY); return; }
+  openGeneralCtxMenu(clientX, clientY);
+}
+
+document.addEventListener("contextmenu", (e) => {
+  if (e.shiftKey) { closeCtxMenu(); return; }
+  if (e.target.closest && e.target.closest("#ctxmenu")) { e.preventDefault(); return; }
+  if (isNativeEditable(e.target) || isModalTarget(e.target)) { closeCtxMenu(); return; }
+  e.preventDefault();
+  if (lpActive || Date.now() - lastLongPressTs < 250) return;
+  openContextForTarget(e.target, e.clientX, e.clientY);
+});
+document.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 1) { cancelLongPress(); return; }
+  if ((e.target.closest && e.target.closest("#ctxmenu")) || isNativeEditable(e.target) || isModalTarget(e.target)) {
+    cancelLongPress();
+    return;
+  }
+  const t = e.touches[0];
+  lpStart = { x: t.clientX, y: t.clientY, target: e.target };
+  clearTimeout(lpTimer);
+  lpTimer = setTimeout(() => {
+    const start = lpStart;
+    lpTimer = null;
+    lpStart = null;
+    if (!start || !start.target.isConnected) return;
+    lpActive = true;
+    lastLongPressTs = Date.now();
+    lpSuppressUntil = lastLongPressTs + 650;
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
+    openContextForTarget(start.target, start.x, start.y);
+  }, 500);
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!lpStart || !lpTimer) return;
+  const t = e.touches[0];
+  if (!t || Math.hypot(t.clientX - lpStart.x, t.clientY - lpStart.y) > 10) cancelLongPress();
+}, { passive: true });
+document.addEventListener("touchend", () => {
+  cancelLongPress();
+  setTimeout(() => { lpActive = false; }, 50);
+  setTimeout(() => { lastLongPressTs = 0; }, 150);
+}, { passive: true });
+document.addEventListener("touchcancel", () => {
+  cancelLongPress();
+  lpActive = false;
+  lastLongPressTs = 0;
+}, { passive: true });
+document.addEventListener("click", (e) => {
+  if (Date.now() < lpSuppressUntil && !(e.target.closest && e.target.closest("#ctxmenu"))) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+document.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") lastLongPressTs = 0;
+  if (lpActive) return;
+  if ($("ctxmenu")?.classList.contains("on") && !(e.target.closest && e.target.closest("#ctxmenu"))) closeCtxMenu();
+});
+document.addEventListener("keydown", (e) => {
+  const m = $("ctxmenu");
+  if (!m || !m.classList.contains("on")) return;
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeCtxMenu(); return; }
+  const items = [...m.querySelectorAll(":scope > .ctx-item:not(:disabled), :scope > .ctx-wrap > .ctx-item:not(:disabled)")];
+  if (!items.length) return;
+  const idx = items.findIndex((x) => x.classList.contains("hi"));
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const next = e.key === "ArrowDown" ? (idx + 1) % items.length : (idx <= 0 ? items.length - 1 : idx - 1);
+    items.forEach((x, i) => x.classList.toggle("hi", i === next));
+  } else if (e.key === "Enter" && idx >= 0) {
+    e.preventDefault();
+    items[idx].click();
+  }
+});
+window.addEventListener("resize", closeCtxMenu);
+$("cards").addEventListener("scroll", () => { cancelLongPress(); closeCtxMenu(); }, { passive: true });
+$("scroller").addEventListener("scroll", () => { cancelLongPress(); closeCtxMenu(); }, { passive: true });
+$("msgs").addEventListener("scroll", () => { cancelLongPress(); closeCtxMenu(); }, { passive: true });
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !cur) loadList(); });
 route();
