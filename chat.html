@@ -472,6 +472,24 @@
   .badge.srv { background: #7dcfff1f; color: var(--cyan); }
   .bgrow button { flex: none; padding: 4px 12px; font-size: calc(12.5px * var(--fs, 1)); border-color: var(--red); color: var(--red); background: #f7768e1a; }
   .prow { display: flex; align-items: center; gap: 8px; background: var(--panel); border-radius: 14px; padding: 11px 13px; margin-bottom: 6px; cursor: pointer; }
+  #sheet .in.sheet-flex { display: flex; flex-direction: column; overflow: hidden; }
+  .prof-top { flex: none; }
+  .prof-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 8px; padding-right: 4px; scrollbar-width: thin; }
+  .prof-acts { flex: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  #sheet .in:not(.sheet-flex) > .acts:last-child,
+  #sheet .in:not(.sheet-flex) > .row:last-child {
+    position: sticky;
+    bottom: -16px;
+    z-index: 2;
+    margin: 14px -16px -16px;
+    padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+  }
+  @media (min-width: 900px) {
+    #sheet .in:not(.sheet-flex) > .acts:last-child,
+    #sheet .in:not(.sheet-flex) > .row:last-child { padding-bottom: 14px; }
+  }
   .hint { color: var(--dim); font-size: calc(12.5px * var(--fs, 1)); margin-top: 4px; }
   .hint.warn { color: var(--red); }
   .ask pre.prompt { margin: 0 0 8px; max-height: 16em; overflow: auto; white-space: pre-wrap; word-break: break-word;
@@ -971,14 +989,6 @@
     justify-content: center;
     overflow: hidden;
   }
-  body.metro .t-big-stat {
-    font-size: calc(10px * var(--fs, 1));
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: .08em;
-    opacity: .84;
-    margin-bottom: 2px;
-  }
   body.metro .t-q {
     font-size: calc(12px * var(--fs, 1));
     line-height: 1.26;
@@ -990,7 +1000,6 @@
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  body.metro .t-big-stat + .t-q,
   body.metro .card.mtile.wide .t-q { -webkit-line-clamp: 2; }
   body.metro .st-asleep .t-q,
   body.metro .st-exited .t-q { color: inherit; }
@@ -1337,12 +1346,186 @@
     letter-spacing: .04em;
   }
   body.metro .m-prof-tile svg { width: 40px; height: 40px; display: block; }
-  body.metro .sheet {
+  body.metro #sheet, body.metro #sheet2 { background: rgba(0, 0, 0, 0.72); }
+  body.metro #sheet .in, body.metro #sheet2 .in {
     border-radius: 0;
     background: #0c0c0c;
-    border: 1px solid #2a2a2a;
+    border: 1px solid #303030;
+    border-bottom: 0;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78);
   }
-  body.metro .sheet button { border-radius: 0; }
+  @media (min-width: 900px) {
+    body.metro #sheet .in, body.metro #sheet2 .in { border-bottom: 1px solid #303030; border-radius: 0; }
+  }
+  body.metro #sheet .in > :is(h2, h3):first-child,
+  body.metro #sheet2 .in > :is(h2, h3):first-child {
+    background: #141414;
+    border-bottom: 1px solid #2a2a2a;
+    color: #ffffff;
+    font-weight: 700;
+    letter-spacing: .02em;
+  }
+  body.metro #sheet .in:not(.sheet-flex) > .acts:last-child,
+  body.metro #sheet .in:not(.sheet-flex) > .row:last-child {
+    background: #0c0c0c;
+    border-top-color: #262626;
+  }
+  body.metro #sheet input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  body.metro #sheet select,
+  body.metro #sheet textarea,
+  body.metro #sheet2 input,
+  body.metro #sheet2 select {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #333333;
+    color: #f2f2f2;
+  }
+  body.metro #sheet input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):focus,
+  body.metro #sheet select:focus,
+  body.metro #sheet textarea:focus,
+  body.metro #sheet2 input:focus,
+  body.metro #sheet2 select:focus {
+    border-color: #0078d7;
+    outline: none;
+  }
+  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])) {
+    border-radius: 0;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    color: #e8e8e8;
+  }
+  body.metro :where(#sheet, #sheet2) :where(button:not(.ac-sw):not([data-gc]):not([data-h]):not([data-e])):hover {
+    background: #2c2c2c;
+    border-color: #525252;
+  }
+  body.metro #sheet button.primary,
+  body.metro #sheet2 button.primary,
+  body.metro #sheet .go,
+  body.metro #sheet .btnlink,
+  body.metro #sheet .tsize button.sel {
+    background: #0078d7;
+    border-color: #0078d7;
+    color: #ffffff;
+    border-radius: 0;
+    font-weight: 600;
+  }
+  body.metro #sheet button.primary:hover,
+  body.metro #sheet2 button.primary:hover,
+  body.metro #sheet .go:hover,
+  body.metro #sheet .btnlink:hover {
+    background: #1084e0;
+    border-color: #1084e0;
+  }
+  body.metro #sheet button.danger,
+  body.metro #sheet2 button.danger,
+  body.metro #sheet #supclean,
+  body.metro #sheet .bgrow button {
+    background: #c50f1f;
+    border-color: #c50f1f;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  body.metro #sheet button.danger:hover,
+  body.metro #sheet2 button.danger:hover,
+  body.metro #sheet #supclean:hover,
+  body.metro #sheet .bgrow button:hover {
+    background: #e51400;
+    border-color: #e51400;
+  }
+  body.metro #sheet #srestart,
+  body.metro #sheet #ac-reset {
+    background: #c75300;
+    border-color: #c75300;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  body.metro #sheet #srestart:hover,
+  body.metro #sheet #ac-reset:hover {
+    background: #dc6200;
+    border-color: #dc6200;
+  }
+  body.metro #sheet #e-switch {
+    background: #13283d;
+    border-color: #0078d7;
+    color: #e8f4ff;
+    font-weight: 600;
+  }
+  body.metro #sheet #e-switch:hover {
+    background: #0078d7;
+    border-color: #0078d7;
+    color: #ffffff;
+  }
+  body.metro .prof-acts { border-top-color: #262626; }
+  body.metro .prof-scroll { scrollbar-color: #3a3a3a #0c0c0c; }
+  body.metro .prof-scroll::-webkit-scrollbar { width: 6px; }
+  body.metro .prof-scroll::-webkit-scrollbar-track { background: #0c0c0c; }
+  body.metro .prof-scroll::-webkit-scrollbar-thumb { background: #3a3a3a; }
+  body.metro .prof-scroll::-webkit-scrollbar-thumb:hover { background: #525252; }
+  body.metro .prof .badge,
+  body.metro #sheet .badge {
+    border-radius: 0;
+    background: #181818;
+    border: 1px solid #303030;
+    color: #e2e2e2;
+    font-weight: 600;
+  }
+  body.metro .stats { margin: 10px 0 4px; gap: 6px; }
+  body.metro .stats div {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #262626;
+    border-top: 2px solid var(--tc, #0078d7);
+    padding: 7px 6px;
+  }
+  body.metro .lib h3 {
+    margin: 4px 0 6px;
+    font-size: calc(12px * var(--fs, 1));
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: #a8a8a8;
+  }
+  body.metro .lh {
+    margin: 10px 0 5px;
+    font-size: calc(10.5px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: .08em;
+    color: #8c8c8c;
+  }
+  body.metro .file,
+  body.metro .bgrow,
+  body.metro .prow {
+    border-radius: 0;
+    background: #141414;
+    border: 1px solid #242424;
+    padding: 8px 10px;
+    margin-bottom: 5px;
+  }
+  body.metro .file:hover,
+  body.metro .prow:hover {
+    background: #1d1d1d;
+    border-color: #3a3a3a;
+  }
+  body.metro .file .f-ic {
+    width: 26px;
+    height: 26px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #202020;
+    color: #d8d8d8;
+    border-left: 2px solid var(--tc, #0078d7);
+  }
+  body.metro .file .f-ic svg { width: 14px; height: 14px; display: block; }
+  body.metro #sheet .box,
+  body.metro #sheet .slog,
+  body.metro .dirs,
+  body.metro .chips button,
+  body.metro .gswatches button,
+  body.metro .nb-text,
+  body.metro .pk-tabs button { border-radius: 0; }
+  body.metro #sheet .box,
+  body.metro .dirs { background: #141414; border-color: #2a2a2a; }
   body.metro .pk { --tc: #0078d7; }
   body.metro #pk-prev.m-pk-prev {
     width: 76px;
@@ -1596,6 +1779,68 @@
   body.metro button.ctx-item.danger.hi { background: #e51400; color: #ffffff; }
   body.metro .ctx-item:disabled:hover { background: transparent; color: #f2f2f2; }
   body.metro .ctx-sw { border-radius: 0; }
+  .ac-prev {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    margin: 8px 0 12px;
+    background: #141414;
+    border-top: 3px solid var(--ac, #0078d7);
+    border-radius: 10px;
+  }
+  .ac-prev-who {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: calc(13px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.9);
+  }
+  .ac-prev-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ac-prev-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ac, #0078d7); flex: none; }
+  .ac-prev-badge {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    color: #fff;
+    background: var(--ac, #0078d7);
+  }
+  .ac-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .ac-sw {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.18);
+    flex: none;
+    cursor: pointer;
+  }
+  .ac-sw.on { border-color: #ffffff; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35); }
+  .ac-custom-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  #sheet input[type="color"].ac-native {
+    width: 44px;
+    height: 36px;
+    padding: 2px;
+    flex: none;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .ac-hex { flex: 1; font-family: ui-monospace, Menlo, monospace; text-transform: uppercase; }
+  body.metro .ac-prev,
+  body.metro .ac-prev-dot,
+  body.metro .ac-prev-badge,
+  body.metro .ac-sw,
+  body.metro #sheet input[type="color"].ac-native { border-radius: 0; }
   body.metro .card.mtile.ctx-open { filter: brightness(1.12); }
   #ctxtoast {
     position: fixed;
@@ -2011,6 +2256,65 @@ const useCount = (chats) => (chats || []).filter((r) => !r.default).reduce((n, r
 const TILE_CLI = { codex: "CODEX", grok: "GROK", agy: "AGY" };
 // Distinct high-contrast colors per account (non-blue hues first so they stand out on blue tiles).
 const ACCOUNT_COLORS = ["#d83b01", "#008272", "#744da9", "#c30052", "#0078d7", "#107c10", "#9a6700", "#c50f1f", "#4f6bed", "#4c4a48"];
+const ACCOUNT_COLOR_PRESETS = [
+  { hex: "#d83b01", name: "Vermilion" },
+  { hex: "#008272", name: "Teal" },
+  { hex: "#744da9", name: "Violet" },
+  { hex: "#c30052", name: "Magenta" },
+  { hex: "#0078d7", name: "Cobalt" },
+  { hex: "#107c10", name: "Emerald" },
+  { hex: "#9a6700", name: "Amber" },
+  { hex: "#c50f1f", name: "Crimson" },
+  { hex: "#4f6bed", name: "Indigo" },
+  { hex: "#0099bc", name: "Cyan" },
+  { hex: "#e3008c", name: "Rose" },
+  { hex: "#4c4a48", name: "Slate" },
+];
+const ACCT_COLOR_KEY = "tabit-acct-colors";
+const HEX6_RE = /^#[0-9a-f]{6}$/i;
+function normalizeHex6(v) {
+  const s = String(v || "").trim().toLowerCase();
+  return HEX6_RE.test(s) ? s : "";
+}
+function loadCustomAcctColors() {
+  const out = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(ACCT_COLOR_KEY) || "{}");
+    if (raw && typeof raw === "object") {
+      for (const [k, v] of Object.entries(raw)) {
+        const norm = normalizeHex6(v);
+        if (k && norm) out[k] = norm;
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+const customAcctColors = loadCustomAcctColors();
+let acctColorSeq = 0, acctColorPending = 0;
+function saveCustomAcctColors() {
+  try {
+    if (Object.keys(customAcctColors).length) localStorage.setItem(ACCT_COLOR_KEY, JSON.stringify(customAcctColors));
+    else localStorage.removeItem(ACCT_COLOR_KEY);
+  } catch (_) {}
+}
+function syncAccountColors(map) {
+  if (!map || typeof map !== "object") return false;
+  const next = {};
+  for (const [k, v] of Object.entries(map)) {
+    const norm = normalizeHex6(v);
+    if (k && norm) next[k] = norm;
+  }
+  const curKeys = Object.keys(customAcctColors);
+  const nextKeys = Object.keys(next);
+  const same = curKeys.length === nextKeys.length && nextKeys.every((k) => customAcctColors[k] === next[k]);
+  if (same) return false;
+  for (const k of curKeys) delete customAcctColors[k];
+  Object.assign(customAcctColors, next);
+  saveCustomAcctColors();
+  lastUsageHtml = "";
+  lastCardsKey = "";
+  return true;
+}
 const acctColors = new Map();
 const acctLabels = new Map();
 function buildAccountColors(data) {
@@ -2043,11 +2347,45 @@ function buildAccountColors(data) {
   }
   [...keys].sort().forEach((k, i) => acctColors.set(k, ACCOUNT_COLORS[i % ACCOUNT_COLORS.length]));
 }
-function accountColor(k) {
+function defaultAccountColor(k) {
   if (acctColors.has(k)) return acctColors.get(k);
   let h = 0;
   for (const c of String(k || "")) h = (h * 31 + c.charCodeAt(0)) | 0;
   return ACCOUNT_COLORS[Math.abs(h) % ACCOUNT_COLORS.length];
+}
+function hasCustomAccountColor(k) {
+  return Boolean(k && customAcctColors[k]);
+}
+function accountColor(k) {
+  return (k && customAcctColors[k]) || defaultAccountColor(k);
+}
+async function setAccountColor(k, hex, silent = false) {
+  if (!k) return;
+  const norm = normalizeHex6(hex);
+  acctColorSeq++;
+  acctColorPending++;
+  if (norm) customAcctColors[k] = norm;
+  else delete customAcctColors[k];
+  saveCustomAcctColors();
+  lastUsageHtml = "";
+  lastCardsKey = "";
+  if (cfg) renderList(cfg);
+  else loadList();
+  try {
+    const res = await api("api/chats/account-colors", { account: k, color: norm || null });
+    if (res && res.account_colors && acctColorPending === 1) {
+      if (syncAccountColors(res.account_colors) && cfg) renderList(cfg);
+    }
+    if (!silent) toast(norm ? "Account color synced" : "Account color reset");
+  } catch (e) {
+    if (e && e.status === 404) {
+      if (!silent) toast(norm ? "Saved locally (restart Tabit to sync)" : "Reset locally (restart Tabit to sync)");
+    } else if (!silent) {
+      toast((e && e.message) || "Could not sync account color", true);
+    }
+  } finally {
+    acctColorPending = Math.max(0, acctColorPending - 1);
+  }
 }
 const WP8_PALETTE = ["#0078d7", "#008a8e", "#6a00ff", "#107c10", "#d86c00", "#b4009e", "#0063b1"];
 const WP8_GROUP_COLOR = {
@@ -2186,7 +2524,6 @@ function metroTileHtml(r) {
             ? '<span class="t-time">0 MB</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
   const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
-  const stat = st === "working" ? '<div class="t-big-stat">WORKING</div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
   const qHtml = qRaw
     ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
@@ -2207,7 +2544,7 @@ function metroTileHtml(r) {
   const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac}" title="${esc(acTitle)}"`}>${cli}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
-    `<div class="t-body">${stat}${qHtml}${waitHtml}</div>` +
+    `<div class="t-body">${qHtml}${waitHtml}</div>` +
     `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings">⋯</button></div></div>` +
     `</div>`;
 }
@@ -2229,23 +2566,12 @@ function usageHtml(list, counts) {
     }).join("");
     // the limits the row leaves out, in its tooltip
     const more = (u.more || []).map((w) => `\n${w.name}: ${Math.max(0, Math.min(100, w.pct))}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`).join("");
-    return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") : ""}${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
+    return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") + ". " : ""}Right-click or hold to change color.${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
   }).join("");
 }
 let lastCardsKey = "", lastUsageHtml = "";
-async function loadList() {
-  let data;
-  const keep = listScroll().scrollTop;
-  try { data = await api("api/chats"); }
-  catch (e) {
-    if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs
-    lastCardsKey = "";
-    $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
-  }
-  cfg = data;
-  buildAccountColors(data);
-  planToday();
-  nearbyWatch(data.nearby);          // another page may have turned receiving on
+function renderList(data, keep = listScroll().scrollTop) {
+  if (!data) return;
   const shown = new Set((data.usage || []).map((u) => useKey(u.cli, u.account)));
   only.forEach((k) => { if (!shown.has(k)) only.delete(k); });
   const uHtml = usageHtml(data.usage, useCount(data.chats));
@@ -2287,6 +2613,25 @@ async function loadList() {
     $("cards").innerHTML = cardsHtml;
     listScroll().scrollTop = keep;
   }
+}
+async function loadList() {
+  let data;
+  const keep = listScroll().scrollTop;
+  const colorSeqBefore = acctColorSeq;
+  try { data = await api("api/chats"); }
+  catch (e) {
+    if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs
+    lastCardsKey = "";
+    $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
+  }
+  cfg = data;
+  if (data.account_colors && typeof data.account_colors === "object" && acctColorSeq === colorSeqBefore && acctColorPending === 0) {
+    syncAccountColors(data.account_colors);
+  }
+  buildAccountColors(data);
+  planToday();
+  nearbyWatch(data.nearby);          // another page may have turned receiving on
+  renderList(data, keep);
 }
 // what scrolls the list: the cards alone on a wide screen, all of it on a phone
 const listScroll = () => (getComputedStyle($("scroller")).display === "contents" ? $("cards") : $("scroller"));
@@ -3760,9 +4105,34 @@ $("notify").onclick = async () => {
 };
 
 // --- sheets -----------------------------------------------------------------
-function sheet(html) { $("sheetin").innerHTML = html; $("sheet").classList.add("on"); }
-function closeSheet() { $("sheet").classList.remove("on"); $("sheetin").innerHTML = ""; }
+function sheet(html, cls = "") {
+  const box = $("sheetin");
+  box.className = cls ? "in " + cls : "in";
+  box.innerHTML = html;
+  $("sheet").classList.add("on");
+}
+function closeSheet() {
+  $("sheet").classList.remove("on");
+  const box = $("sheetin");
+  box.className = "in";
+  box.innerHTML = "";
+}
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+  if ($("ctxmenu")?.classList.contains("on") || $("viewer")?.open) return;
+  if ($("sheet2")?.classList.contains("on")) {
+    e.preventDefault();
+    $("sheet2").classList.remove("on");
+    $("sheet2in").innerHTML = "";
+    return;
+  }
+  if ($("sheet")?.classList.contains("on")) {
+    e.preventDefault();
+    if ($("sclose")) $("sclose").click();
+    else closeSheet();
+  }
+});
 const opts = (list, pick, label) => list.map((v) => `<option value="${esc(v)}"${v === pick ? " selected" : ""}>${esc(label ? label(v) : v)}</option>`).join("");
 
 $("add").onclick = () => (kind === "chats" ? newChat() : newGroup());
@@ -3953,25 +4323,29 @@ async function profile(t = cur) {
   }
   const m = t.meta;
   const metro = document.body.classList.contains("metro");
+  const tc = wp8TileColor(m);
   const av = metro
     ? (() => {
         const logo = t.kind === "groups" ? WP8_LOGOS["👥"] : wp8LogoSvg(m.emoji);
-        return `<div class="m-prof-tile" style="--tc:${wp8TileColor(m)}">${logo || esc(tileBadgeText(m.title))}</div>`;
+        return `<div class="m-prof-tile" style="--tc:${tc}">${logo || esc(tileBadgeText(m.title))}</div>`;
       })()
     : (() => {
         const hv = avOf(m);
         return `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
       })();
   if (t.kind === "groups") {
-    sheet(`<div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div>
-      <div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div>
-      <div class="acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>`);
+    sheet(`<div class="prof-top"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div></div>
+      <div class="prof-scroll"><div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div></div>
+      <div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>`, "sheet-flex");
     document.querySelectorAll(".prow").forEach((r) => { r.onclick = () => { closeSheet(); kind = "chats"; location.hash = "#c/" + r.dataset.go; }; });
   } else {
-    sheet(`<div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${esc(tilde(m.cwd))}</div>
+    sheet(`<div class="prof-top" style="--tc:${tc}"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${esc(tilde(m.cwd))}</div>
       <div class="meta">${m.tab ? groupBadge(m.tab) : `<span class="badge m-${esc(m.mode)}">${esc(MODE_NAME[m.mode] || m.mode)}</span><span class="badge">${esc(m.model || "default model")}</span>`}</div></div>
-      <div id="p-lib" class="hint">Loading…</div>
-      <div class="acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>`);
+      <div id="p-stats"></div></div>
+      <div id="p-lib" class="prof-scroll" style="--tc:${tc}"><div class="hint">Loading…</div></div>
+      <div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>`, "sheet-flex");
+    const fileWriteIcon = METRO_SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>');
+    const fileEditIcon = METRO_SVG('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>');
     try {
       const [lib, bg] = await Promise.all([
         fetch(`api/chats/${t.id}/library`).then((r) => r.json()),
@@ -3988,11 +4362,18 @@ async function profile(t = cur) {
       const groups = {};
       for (const f of lib.files || []) (groups[ago(f.ts)] ||= []).push(f);
       const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${k}</div>` +
-        groups[k].map((f) => `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1"><span>${f.action === "Write" ? "📝" : "✏️"}</span><div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`).join("")).join("");
-      const el = $("p-lib");
+        groups[k].map((f) => {
+          const ic = metro
+            ? `<span class="f-ic" aria-hidden="true">${f.action === "Write" ? fileWriteIcon : fileEditIcon}</span>`
+            : `<span>${f.action === "Write" ? "📝" : "✏️"}</span>`;
+          return `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1">${ic}<div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`;
+        }).join("")).join("");
+      const stEl = $("p-stats"), el = $("p-lib");
+      if (stEl) {
+        stEl.innerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
+      }
       if (el) {
-        el.outerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>` +
-          bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
+        el.innerHTML = bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
         $("sheetin").querySelectorAll(".bgrow button[data-tid]").forEach((b) => {
           b.onclick = async () => {
             b.disabled = true; b.textContent = "Stopping…";
@@ -4254,6 +4635,7 @@ const CTX_ICONS = {
   term:     METRO_ICONS.term,
   nearby:   METRO_SVG('<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.3 0 14.2M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>'),
   plan:     METRO_SVG('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
+  palette:  METRO_SVG('<path d="M12 3a9 9 0 0 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A4.7 4.7 0 0 0 22 10.7C22 6.4 17.5 3 12 3Z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="10" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="17" cy="11.5" r="1" fill="currentColor" stroke="none"/>'),
 };
 let toastTimer = null;
 function toast(msg, bad = false) {
@@ -4502,19 +4884,108 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     }
   });
 }
+function openAccountColorSheet(k) {
+  const label = acctLabels.get(k) || k || "Account";
+  const cliPart = String(k || "").split("/")[0];
+  const cliBadge = TILE_CLI[cliPart] || (cliPart ? cliPart.toUpperCase() : "CLAUDE");
+  const defHex = defaultAccountColor(k);
+  let pickedHex = normalizeHex6(accountColor(k)) || defHex;
+  const presetsHtml = ACCOUNT_COLOR_PRESETS.map((p) =>
+    `<button type="button" class="ac-sw" data-hex="${esc(p.hex)}" title="${esc(p.name)}" aria-label="${esc(p.name)}" style="background:${esc(p.hex)}"></button>`
+  ).join("");
+  sheet(`<h2>Account color</h2>
+    <div id="ac-prev" class="ac-prev" style="--ac:${esc(pickedHex)}">
+      <div class="ac-prev-who"><i class="ac-prev-dot" aria-hidden="true"></i><span>${esc(label)}</span></div>
+      <span class="ac-prev-badge">${esc(cliBadge)}</span>
+    </div>
+    <label>Presets</label>
+    <div id="ac-grid" class="ac-grid">${presetsHtml}</div>
+    <label>Custom color</label>
+    <div class="ac-custom-row">
+      <input id="ac-pick" class="ac-native" type="color" value="${esc(pickedHex)}" aria-label="Pick custom color">
+      <input id="ac-hex" class="ac-hex" maxlength="7" value="${esc(pickedHex.toUpperCase())}" placeholder="#0078D7" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="hint" id="ac-err" style="color:var(--red)"></div>
+    <div class="acts">
+      <button type="button" id="ac-reset">Reset to default</button>
+      <button type="button" id="ac-cancel">Cancel</button>
+      <button type="button" class="primary" id="ac-save">Apply</button>
+    </div>`);
+  const prev = $("ac-prev"), grid = $("ac-grid"), pick = $("ac-pick"), hexInp = $("ac-hex"), err = $("ac-err");
+  const paint = (hex, fromText = false) => {
+    pickedHex = hex;
+    prev.style.setProperty("--ac", hex);
+    pick.value = hex;
+    if (!fromText) hexInp.value = hex.toUpperCase();
+    grid.querySelectorAll(".ac-sw").forEach((b) => b.classList.toggle("on", b.dataset.hex.toLowerCase() === hex));
+    err.textContent = "";
+  };
+  paint(pickedHex);
+  grid.onclick = (e) => {
+    const b = e.target.closest("[data-hex]");
+    if (b) paint(b.dataset.hex.toLowerCase());
+  };
+  pick.oninput = () => paint(pick.value.toLowerCase());
+  hexInp.oninput = () => {
+    let raw = hexInp.value.trim();
+    if (raw && !raw.startsWith("#")) raw = "#" + raw;
+    const norm = normalizeHex6(raw);
+    if (norm) paint(norm, true);
+  };
+  $("ac-cancel").onclick = closeSheet;
+  $("ac-reset").onclick = () => {
+    setAccountColor(k, null);
+    closeSheet();
+  };
+  const apply = () => {
+    let raw = hexInp.value.trim();
+    if (raw && !raw.startsWith("#")) raw = "#" + raw;
+    const norm = normalizeHex6(raw) || pickedHex;
+    if (!normalizeHex6(raw)) {
+      err.textContent = "Enter a 6-digit hex color like #0078D7.";
+      hexInp.focus();
+      return;
+    }
+    setAccountColor(k, norm);
+    closeSheet();
+  };
+  $("ac-save").onclick = apply;
+  hexInp.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); apply(); }
+    else if (e.key === "Escape") { e.preventDefault(); closeSheet(); }
+  };
+}
 function openUsageCtxMenu(uEl, clientX, clientY) {
   const k = uEl.dataset.use || "";
   const label = acctLabels.get(k) || k || "Account";
   const filtered = only.has(k);
+  const curColor = accountColor(k).toLowerCase();
+  const defColor = defaultAccountColor(k).toLowerCase();
+  const isCustom = hasCustomAccountColor(k);
+  const isPreset = ACCOUNT_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === curColor);
+  const colorSub = ACCOUNT_COLOR_PRESETS.map((p) =>
+    ctxBtnHtml({ act: "color", val: p.hex, label: p.name, swatch: p.hex, check: curColor === p.hex.toLowerCase() })
+  ).join("") +
+    '<div class="ctx-sep"></div>' +
+    ctxBtnHtml({ act: "color-custom", label: "Custom color…", icon: isPreset ? CTX_ICONS.palette : "", swatch: isPreset ? "" : curColor, check: !isPreset }) +
+    (isCustom ? ctxBtnHtml({ act: "color-reset", label: "Reset to default", swatch: defColor }) : "");
   const parts = [
+    `<div class="ctx-wrap">${ctxBtnHtml({ label: "Change color", swatch: curColor, sub: true })}<div class="ctx-sub" role="menu">${colorSub}</div></div>`,
+    '<div class="ctx-sep"></div>',
     ctxBtnHtml({ act: "toggle", label: filtered ? "Remove account filter" : "Filter by this account", icon: CTX_ICONS.filter }),
   ];
   if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: "Show all accounts", icon: CTX_ICONS.grid }));
   parts.push('<div class="ctx-sep"></div>');
   parts.push(ctxBtnHtml({ act: "new-chat", label: "New chat…", icon: CTX_ICONS.plus }));
   parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
-  renderCtxMenu(label, "ACCOUNT", parts.join(""), uEl, clientX, clientY, async (act) => {
-    if (act === "toggle") {
+  renderCtxMenu(label, "ACCOUNT", parts.join(""), uEl, clientX, clientY, async (act, val) => {
+    if (act === "color") {
+      await setAccountColor(k, val);
+    } else if (act === "color-custom") {
+      openAccountColorSheet(k);
+    } else if (act === "color-reset") {
+      await setAccountColor(k, null);
+    } else if (act === "toggle") {
       if (!only.delete(k)) only.add(k);
       await loadList();
     } else if (act === "clear-filter") {

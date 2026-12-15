@@ -3,7 +3,7 @@
 
 use crate::bridge::TabitBridge;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::usage::{InUse, UsageBook};
+use tabit_core::config::write_json_atomic;
 use tabit_chat::log::{EventLog, MEM_EVENTS};
 use tabit_chat::manager::{
     answers_group, brief, clean_snip, from_group, leading_name, paused_notice, ChatRecord,
@@ -174,6 +175,40 @@ fn validate_look(body: &Value) -> Result<Map<String, Value>, String> {
     Ok(out)
 }
 
+fn normalize_hex6(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn valid_account_key(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_control()) {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+fn load_account_colors(path: &Path) -> BTreeMap<String, String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in map {
+        if let (Some(key), Some(hex)) = (valid_account_key(&k), v.as_str().and_then(normalize_hex6)) {
+            out.insert(key, hex);
+        }
+    }
+    out
+}
+
 fn find_executable(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         let p = PathBuf::from(name);
@@ -260,6 +295,7 @@ struct ChatState {
     rt: HashMap<String, ChatRuntime>,
     tab_hops: HashMap<String, (usize, Instant)>,
     tab_keys: HashMap<String, String>, // tab id -> its hook key, where its usage file is
+    account_colors: BTreeMap<String, String>,
 }
 
 pub struct ChatService {
@@ -293,6 +329,7 @@ impl ChatService {
         let chats_dir = bridge.share_dir().join("chats");
         let _ = fs::create_dir_all(&chats_dir);
         let store = ChatStore::load(&chats_dir);
+        let account_colors = load_account_colors(&chats_dir.join("account-colors.json"));
         let usage = UsageBook::new(chats_dir.clone(), Arc::clone(&bridge));
         let mut rt = HashMap::new();
         for id in store.chats.keys() {
@@ -307,6 +344,7 @@ impl ChatService {
                 rt,
                 tab_hops: HashMap::new(),
                 tab_keys: HashMap::new(),
+                account_colors,
             }),
             cond: Condvar::new(),
             planner_io_lock: Mutex::new(()),
@@ -1416,6 +1454,17 @@ impl ChatService {
             );
         }
 
+        if parts == ["account-colors"] {
+            return match method {
+                "GET" => (
+                    200,
+                    json!({ "account_colors": self.inner.lock().unwrap().account_colors.clone() }),
+                ),
+                "POST" => self.set_account_color(body),
+                _ => (405, json!({ "error": "GET or POST" })),
+            };
+        }
+
         if parts.first() == Some(&"nearby") {
             // Nearby (send to a tabit on this LAN) is not ported yet: say it is
             // off, so the page stops asking and shows nothing
@@ -2246,6 +2295,60 @@ when you have read it.",
         fs::rename(&tmp, path)
     }
 
+    fn account_colors_path(&self) -> PathBuf {
+        self.bridge
+            .share_dir()
+            .join("chats")
+            .join("account-colors.json")
+    }
+
+    fn set_account_color(&self, body: &Value) -> (u16, Value) {
+        let Some(key) = body
+            .get("account")
+            .and_then(|v| v.as_str())
+            .and_then(valid_account_key)
+        else {
+            return (400, json!({ "error": "invalid account key" }));
+        };
+        let color = match body.get("color") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            Some(Value::String(s)) => match normalize_hex6(s) {
+                Some(hex) => Some(hex),
+                None => {
+                    return (
+                        400,
+                        json!({ "error": "color must be a 6-digit hex value like #0078d7" }),
+                    );
+                }
+            },
+            Some(_) => return (400, json!({ "error": "color must be a string or null" })),
+        };
+        let mut st = self.inner.lock().unwrap();
+        let mut next = st.account_colors.clone();
+        match color {
+            Some(hex) => {
+                next.insert(key, hex);
+            }
+            None => {
+                next.remove(&key);
+            }
+        }
+        let val = Value::Object(
+            next.iter()
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect(),
+        );
+        if let Err(e) = write_json_atomic(&self.account_colors_path(), &val, None) {
+            return (
+                500,
+                json!({ "error": format!("could not save account colors: {e}") }),
+            );
+        }
+        st.account_colors = next.clone();
+        (200, json!({ "ok": true, "account_colors": next }))
+    }
+
     fn save_meta(dir: &Path, meta: &Map<String, Value>) -> std::io::Result<()> {
         Self::save_json_file(&dir.join("meta.json"), &Value::Object(meta.clone()))
     }
@@ -2336,6 +2439,7 @@ when you have read it.",
             }
         }
         let groups = Self::group_listing_locked(&st);
+        let account_colors = st.account_colors.clone();
         // file reads, bridge asks and the ask threads: not under the chat lock
         drop(st);
         let hook_dir = self.hook_dir.lock().unwrap().clone();
@@ -2345,6 +2449,7 @@ when you have read it.",
             "tabgroups": tabgroups,
             "accounts": self.usage.account_choices("claude", &claude_logins),
             "account": account,
+            "account_colors": account_colors,
             "modes": MODES,
             "models": MODELS,
             "efforts": EFFORTS,
@@ -4722,5 +4827,75 @@ mod leading_name_tests {
         assert_eq!((c.len(), r.as_str()), (1, ". hi"));
         let (c, r) = leading_tab_names("@ben @ben hi", &names);
         assert_eq!((c.len(), r.as_str()), (1, "hi"));
+    }
+
+    #[test]
+    fn account_colors_persist_and_validate() {
+        assert_eq!(normalize_hex6(" #AbC123 ").as_deref(), Some("#abc123"));
+        assert_eq!(normalize_hex6("#12345"), None);
+        assert_eq!(normalize_hex6("red"), None);
+        assert_eq!(valid_account_key(" claude/Personal ").as_deref(), Some("claude/Personal"));
+        assert_eq!(valid_account_key("  "), None);
+        assert_eq!(valid_account_key("bad\nkey"), None);
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "tabit-acct-colors-{}-{nanos}",
+            std::process::id()
+        ));
+        let bridge = crate::bridge::mock::MockBridge::new(base.clone());
+        let b: Arc<dyn TabitBridge> = bridge;
+        let svc = ChatService::new(Arc::clone(&b), base.join("s.sock"), String::new());
+
+        let (code, body) = svc.handle_chats_api("GET", &[], &json!({}));
+        assert_eq!(code, 200);
+        assert_eq!(body["account_colors"], json!({}));
+
+        let (code, _) = svc.handle_chats_api(
+            "POST",
+            &["account-colors"],
+            &json!({ "account": "claude/Personal", "color": "not-a-color" }),
+        );
+        assert_eq!(code, 400);
+
+        let (code, _) = svc.handle_chats_api(
+            "POST",
+            &["account-colors"],
+            &json!({ "account": "", "color": "#e3008c" }),
+        );
+        assert_eq!(code, 400);
+
+        let (code, res) = svc.handle_chats_api(
+            "POST",
+            &["account-colors"],
+            &json!({ "account": "claude/Personal", "color": "#E3008C" }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(res["account_colors"], json!({ "claude/Personal": "#e3008c" }));
+
+        let (code, listing) = svc.handle_chats_api("GET", &[], &json!({}));
+        assert_eq!(code, 200);
+        assert_eq!(
+            listing["account_colors"],
+            json!({ "claude/Personal": "#e3008c" })
+        );
+
+        let svc2 = ChatService::new(Arc::clone(&b), base.join("s.sock"), String::new());
+        let (code, got) = svc2.handle_chats_api("GET", &["account-colors"], &json!({}));
+        assert_eq!(code, 200);
+        assert_eq!(got["account_colors"], json!({ "claude/Personal": "#e3008c" }));
+
+        let (code, res) = svc2.handle_chats_api(
+            "POST",
+            &["account-colors"],
+            &json!({ "account": "claude/Personal", "color": Value::Null }),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(res["account_colors"], json!({}));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
