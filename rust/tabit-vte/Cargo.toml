@@ -1,0 +1,9 @@
+[package]
+name = "tabit-vte"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Direct GTK3 + VTE 2.91 FFI bindings and console output layout checks"
+
+[dependencies]
+libc.workspace = true

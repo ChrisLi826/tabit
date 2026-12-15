@@ -26,10 +26,10 @@ Back to the [README](../README.md).
 | `Ctrl+Shift+W` | Close current session |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next session |
 | `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move current tab up / down |
-| `Ctrl+Alt+R` | Toggle the right content pane (two sessions side by side) |
-| `Ctrl+Alt+P` | Pin the selected session to the right pane |
+| `Ctrl+Alt+R` | Toggle the right content pane (two sessions side by side; tabit 2) |
+| `Ctrl+Alt+P` | Pin the selected session to the right pane (tabit 2) |
 | `Ctrl+Tab` | Move focus between the left and right pane; with no right pane open, jump back to the last tab you stayed on (press again to come back). Tabs you only passed through do not count: a tab is "stayed on" once it has been selected for 0.8s **and** the modifier is released, so holding Ctrl through a run of `Ctrl+PageUp`/`PageDown` is one move however long it pauses |
-| `Ctrl+Alt+W` | Swap what the left and right panes show |
+| `Ctrl+Alt+W` | Swap what the left and right panes show (tabit 2) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 | `Ctrl`+click a URL in a terminal | Open it in the browser. Hover underlines the match; right-click a link adds **Open Link** / **Copy Link**. Works on plain `http(s)://` / `ftp://` text and on OSC 8 hyperlinks (tmux hides OSC 8 unless `allow-passthrough` is on; plain URLs still match) |
 | `Ctrl`+click a file path in a terminal | Open it. A text file (decided by reading it, not by its suffix — `Makefile` counts) opens as a note tab; a `path:line` lands on that line; an `.html` page, an image (`.png` `.jpg` `.gif` `.webp` `.bmp` `.ico` `.svg`) or a `.pdf` opens rendered and full width, and so does a `.md`, which is written to be read even though it is also text. `Ctrl+Alt+M` swaps to the source where there is any, and right-click → **Open in Browser** hands a page over. A path an app wrapped onto a second line is put back together, as long as the result is a real file. A text file too big or too long-lined for the editor asks what to do — `$EDITOR` in a tab, or Base64 decode — rather than going to the desktop, which freezes on it just the same. Anything else goes to the desktop's handler. Absolute or `~/` paths only — a relative one would resolve against tabit's directory, not the terminal's. Paths with spaces or non-ASCII characters match up to the first such character, deliberately: a wider pattern underlines half of every JSON dump and serial log. Right-click adds **Open Path** / **Copy Path**, which is what a `.bin` usually wants |
@@ -91,6 +91,8 @@ Closing a tab ends the tmux session only when tabit made it for that tab
 is only detached: it keeps running, and you can attach to it again.
 
 ## Two panes
+
+tabit 2 only: tabit 3 has no split view and no pane shortcuts.
 
 Two sessions can share the window: `Ctrl+Alt+R` opens a **right content
 pane**, `Ctrl+Alt+P` pins the selected tab there. Drag the divider to

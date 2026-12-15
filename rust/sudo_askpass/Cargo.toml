@@ -1,0 +1,9 @@
+[package]
+name = "sudo_askpass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native GTK3 SUDO_ASKPASS password dialog for tabit"
+
+[dependencies]
+libc.workspace = true

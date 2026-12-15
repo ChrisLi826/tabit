@@ -1,0 +1,9 @@
+[package]
+name = "tabit-tabs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Unix-socket CLI bridge allowing Tabit Chat to inspect and send to AI tabs"
+
+[dependencies]
+serde_json.workspace = true

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "tty_shim",
+    "tabit-core",
+    "tabit-tabs",
+    "grok_status_hook",
+    "tabit-chat",
+    "tabit-vte",
+    "tabit-server",
+    "tabit-gui",
+    "sudo_askpass",
+]
+
+[workspace.package]
+version = "3.0.3"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+regex = "1"
+base64 = "0.22"
+libc = "0.2"
+flate2 = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

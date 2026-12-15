@@ -15,9 +15,11 @@ Keyboard shortcuts are user-editable (sidebar → Shortcuts…, stored in
 """
 
 import base64
+import collections
 import datetime
 import fcntl
 import hashlib
+import heapq
 import glob
 import html as html_module
 import json
@@ -100,6 +102,222 @@ try:
 except ImportError:
     markdown_lib = None
     HAS_MARKDOWN = False
+
+
+# Pipe-backed GLib main-loop dispatcher replacing per-call GLib.idle_add /
+# GLib.timeout_add closures. PyGObject 3.42 leaks an ~80-byte RWX libffi
+# closure trampoline on every idle_add/timeout_add call (~14 MB/hr in long runs);
+# registering one persistent io_add_watch and scheduling Python tasks over a
+# pipe + timer heap eliminates the leak completely.
+_DISPATCH_ID_BASE = 1_000_000_000
+
+
+class _GlibDispatcher:
+    """Single-watch pipe + min-heap dispatcher for GLib idle/timeout callbacks."""
+
+    def __init__(self, glib_mod=None):
+        self._glib = glib_mod or GLib
+        if hasattr(os, "pipe2"):
+            self._rfd, self._wfd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        else:
+            self._rfd, self._wfd = os.pipe()
+            os.set_blocking(self._rfd, False)
+            os.set_blocking(self._wfd, False)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._next_id = _DISPATCH_ID_BASE
+        self._tasks = {}
+        self._ready = collections.deque()
+        self._timers = []
+        self._signaled = False
+        self._stopped = False
+        self._orig_idle_add = None
+        self._orig_timeout_add = None
+        self._orig_timeout_add_seconds = None
+        self._orig_source_remove = None
+        self._watch_id = self._glib.io_add_watch(
+            self._rfd, self._glib.PRIORITY_DEFAULT, self._glib.IO_IN,
+            self._drain)
+        self._thread = threading.Thread(
+            target=self._timer_loop, name="tabit-glib-timer", daemon=True)
+        self._thread.start()
+
+    def _wake_locked(self):
+        if not self._signaled and not self._stopped:
+            self._signaled = True
+            try:
+                os.write(self._wfd, b"\x01")
+            except OSError:
+                pass
+
+    def _timer_loop(self):
+        with self._cond:
+            while not self._stopped:
+                while self._timers and self._timers[0][1] not in self._tasks:
+                    heapq.heappop(self._timers)
+                if not self._timers:
+                    self._cond.wait()
+                    continue
+                wait = self._timers[0][0] - time.monotonic()
+                if wait > 0:
+                    self._cond.wait(timeout=wait)
+                    continue
+                now = time.monotonic()
+                due = False
+                while self._timers and self._timers[0][0] <= now:
+                    _deadline, sid = heapq.heappop(self._timers)
+                    if sid in self._tasks:
+                        self._ready.append(sid)
+                        due = True
+                if due:
+                    self._wake_locked()
+
+    def idle_add(self, fn, *args, **_kwargs):
+        """Schedule fn(*args) on the GLib main loop without allocating a closure."""
+        with self._lock:
+            if self._stopped:
+                return 0
+            sid = self._next_id
+            self._next_id += 1
+            self._tasks[sid] = [fn, args, None]
+            self._ready.append(sid)
+            self._wake_locked()
+            return sid
+
+    def timeout_add(self, interval_ms, fn, *args, **_kwargs):
+        """Schedule fn(*args) after interval_ms milliseconds."""
+        interval_s = max(0.0, float(interval_ms) / 1000.0)
+        with self._cond:
+            if self._stopped:
+                return 0
+            sid = self._next_id
+            self._next_id += 1
+            self._tasks[sid] = [fn, args, interval_s]
+            heapq.heappush(self._timers, (time.monotonic() + interval_s, sid))
+            self._cond.notify()
+            return sid
+
+    def timeout_add_seconds(self, interval_s, fn, *args, **_kwargs):
+        """Schedule fn(*args) after interval_s seconds."""
+        interval = max(0.0, float(interval_s))
+        with self._cond:
+            if self._stopped:
+                return 0
+            sid = self._next_id
+            self._next_id += 1
+            self._tasks[sid] = [fn, args, interval]
+            heapq.heappush(self._timers, (time.monotonic() + interval, sid))
+            self._cond.notify()
+            return sid
+
+    def source_remove(self, sid):
+        """Cancel a dispatched task ID or delegate native GLib source IDs."""
+        if isinstance(sid, int) and sid >= _DISPATCH_ID_BASE:
+            with self._lock:
+                return self._tasks.pop(sid, None) is not None
+        if self._orig_source_remove is not None:
+            return self._orig_source_remove(sid)
+        return self._glib.source_remove(sid)
+
+    def _drain(self, _fd, _cond):
+        with self._lock:
+            while True:
+                try:
+                    data = os.read(self._rfd, 4096)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+                if not data:
+                    break
+            self._signaled = False
+            batch = list(self._ready)
+            self._ready.clear()
+        for sid in batch:
+            with self._lock:
+                task = self._tasks.get(sid)
+                if task is None or self._stopped:
+                    continue
+                fn, args, interval_s = task
+            try:
+                keep = fn(*args)
+            except Exception:
+                sys.excepthook(*sys.exc_info())
+                keep = False
+            with self._cond:
+                if keep and sid in self._tasks and not self._stopped:
+                    if interval_s is None:
+                        self._ready.append(sid)
+                        self._wake_locked()
+                    else:
+                        heapq.heappush(
+                            self._timers, (time.monotonic() + interval_s, sid))
+                        self._cond.notify()
+                else:
+                    self._tasks.pop(sid, None)
+        return not self._stopped
+
+    def install(self):
+        """Patch GLib.idle_add / timeout_add / timeout_add_seconds / source_remove."""
+        self._orig_idle_add = self._glib.idle_add
+        self._orig_timeout_add = self._glib.timeout_add
+        self._orig_timeout_add_seconds = self._glib.timeout_add_seconds
+        self._orig_source_remove = self._glib.source_remove
+        self._glib.idle_add = self.idle_add
+        self._glib.timeout_add = self.timeout_add
+        self._glib.timeout_add_seconds = self.timeout_add_seconds
+        self._glib.source_remove = self.source_remove
+
+    def shutdown(self):
+        """Restore GLib methods, stop the timer thread, and close the pipe."""
+        if self._orig_idle_add is not None:
+            self._glib.idle_add = self._orig_idle_add
+            self._glib.timeout_add = self._orig_timeout_add
+            self._glib.timeout_add_seconds = self._orig_timeout_add_seconds
+            self._glib.source_remove = self._orig_source_remove
+        with self._cond:
+            self._stopped = True
+            self._tasks.clear()
+            self._ready.clear()
+            self._timers.clear()
+            self._cond.notify_all()
+        if self._watch_id is not None:
+            remover = self._orig_source_remove or self._glib.source_remove
+            try:
+                remover(self._watch_id)
+            except Exception:
+                pass
+            self._watch_id = None
+        for attr in ("_rfd", "_wfd"):
+            fd = getattr(self, attr, None)
+            if fd is not None:
+                setattr(self, attr, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+_GLIB_DISPATCHER = None
+
+
+def install_glib_dispatcher():
+    """Install the process-wide pipe-backed GLib dispatcher if not active."""
+    global _GLIB_DISPATCHER
+    if _GLIB_DISPATCHER is None:
+        disp = _GlibDispatcher()
+        disp.install()
+        _GLIB_DISPATCHER = disp
+    return _GLIB_DISPATCHER
+
+
+def uninstall_glib_dispatcher():
+    """Shut down the pipe-backed GLib dispatcher and restore GLib hooks."""
+    global _GLIB_DISPATCHER
+    disp = _GLIB_DISPATCHER
+    _GLIB_DISPATCHER = None
+    if disp is not None:
+        disp.shutdown()
 
 
 def _vte_text_range(term, start_row, start_col, end_row, end_col):
@@ -442,18 +660,21 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v2.5.0.2"
+APP_VERSION = "v3.0.3"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
-APP_CODENAME = "Stinky Tofu + Pig's Blood Cake"
+APP_CODENAME = "Turkey Rice + Tangyuan"
 _VERSION_CODENAME_SEP = " · "
-UPDATE_CHANNELS = ("stable", "develop")
+UPDATE_CHANNELS = ("stable", "develop", "python")
 _TRUSTED_RELEASE_PREFIX = "https://github.com/ChrisLi826/tabit/"
+PLAIN_SCROLLBACK_LINES = 10000
+TMUX_SCROLLBACK_LINES = 1000
 
 
 def _normalize_update_channel(val):
-    """Return 'develop' when selected, otherwise 'stable'."""
-    return "develop" if str(val or "").strip().lower() == "develop" else "stable"
+    """Return 'develop' or 'python' when selected, otherwise 'stable'."""
+    v = str(val or "").strip().lower()
+    return v if v in ("develop", "python") else "stable"
 
 
 def _parse_release_version(tag):
@@ -487,7 +708,9 @@ def _parse_release_version(tag):
 
 
 def _select_channel_releases(releases, channel="stable"):
-    """Filter non-draft GitHub releases for `channel` sorted newest first."""
+    """Filter non-draft GitHub releases for `channel` sorted newest first.
+
+    python is tabit 2: the non-prerelease v2.* releases."""
     ch = _normalize_update_channel(channel)
     kept = []
     for rel in releases or ():
@@ -496,7 +719,9 @@ def _select_channel_releases(releases, channel="stable"):
         tag = str(rel.get("tag_name") or "").strip()
         if not tag:
             continue
-        if ch == "stable" and rel.get("prerelease"):
+        if ch in ("stable", "python") and rel.get("prerelease"):
+            continue
+        if ch == "python" and _parse_release_version(tag)[0][0] != 2:
             continue
         kept.append(rel)
     kept.sort(key=lambda r: _parse_release_version(r.get("tag_name")), reverse=True)
@@ -789,10 +1014,26 @@ AI_TMUX_OPTS = (
 USER_TMUX_CONF = os.path.expanduser("~/.tmux.conf")
 
 
+def _tty_shim_cmd():
+    """Command prefix for the filter dropping tmux's terminal-id query.
+
+    Prefers a compiled native `tty_shim` binary next to this file (much
+    smaller memory footprint than per-tab Python), falling back to tty_shim.py.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    native = os.path.join(here, "tty_shim")
+    if os.path.isfile(native) and os.access(native, os.X_OK):
+        return [native]
+    py = os.path.join(here, "tty_shim.py")
+    if os.path.isfile(py):
+        return [sys.executable, py]
+    return []
+
+
 def _tty_shim_path():
-    """Filter that drops tmux's terminal-id question. Next to this file."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tty_shim.py")
-    return path if os.path.isfile(path) else ""
+    """Filter path that drops tmux's terminal-id question. Next to this file."""
+    cmd = _tty_shim_cmd()
+    return cmd[-1] if cmd else ""
 
 
 def _guard_tmux_client(argv):
@@ -802,11 +1043,11 @@ def _guard_tmux_client(argv):
     set-option do not, so they stay as they are. A missing filter changes
     nothing: the tab starts the way it did before.
     """
-    shim = _tty_shim_path()
-    if not shim or not argv:
+    cmd = _tty_shim_cmd()
+    if not cmd or not argv:
         return argv
     if os.path.basename(argv[0]) == "tmux":
-        return [sys.executable, shim, *argv]
+        return [*cmd, *argv]
     if (len(argv) == 3 and argv[0] == "/bin/sh" and argv[1] == "-c"
             and isinstance(argv[2], str)):
         needle = "exec tmux attach-session "
@@ -816,10 +1057,10 @@ def _guard_tmux_client(argv):
         at = script.rfind(needle)
         if at == -1:
             return argv
-        if shim in script:
+        if any(c in script for c in cmd if os.path.basename(c).startswith("tty_shim")):
             return argv
-        wrapped = (f"exec {shlex.quote(sys.executable)} {shlex.quote(shim)} "
-                   f"tmux attach-session ")
+        prefix = " ".join(shlex.quote(c) for c in cmd)
+        wrapped = f"exec {prefix} tmux attach-session "
         return ["/bin/sh", "-c", script[:at] + wrapped + script[at + len(needle):]]
     return argv
 
@@ -2739,10 +2980,22 @@ def _ensure_claude_hooks():
         print(f"[tabit] cannot write {CLAUDE_HOOKS_FILE}: {e}", file=sys.stderr)
 
 
+def _grok_hook_script():
+    """Prefer native Rust grok_status_hook when installed beside the script."""
+    default = os.path.expanduser("~/.local/share/tabit/grok_status_hook.py")
+    if GROK_HOOK_SCRIPT == default:
+        native = os.path.join(os.path.dirname(GROK_HOOK_SCRIPT), "grok_status_hook")
+        if os.path.isfile(native) and os.access(native, os.X_OK):
+            return native
+    return GROK_HOOK_SCRIPT
+
+
 def _grok_hook_command(hook_dir, script):
     """One shell command for every Grok status event. Exit 0 if it cannot
     run: a Stop hook that exits 2 keeps the agent working."""
-    return "python3 %s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
+    if script.endswith(".py"):
+        return "python3 %s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
+    return "%s %s || exit 0" % (shlex.quote(script), shlex.quote(hook_dir))
 
 
 def _grok_hooks_settings(hook_dir, script):
@@ -2775,7 +3028,7 @@ def _ensure_grok_hooks():
     """Write the hooks file Grok reads the next time it starts. A Grok
     that is already running keeps the copy it loaded. Only rewrite when
     the text changed, so a running Grok is not told the file moved."""
-    want = _grok_hooks_settings(AGENT_HOOK_DIR, GROK_HOOK_SCRIPT)
+    want = _grok_hooks_settings(AGENT_HOOK_DIR, _grok_hook_script())
     try:
         os.makedirs(AGENT_HOOK_DIR, mode=0o700, exist_ok=True)
         with open(GROK_HOOKS_FILE) as f:
@@ -4271,6 +4524,14 @@ class Tabit(Gtk.Window):
                 self._apply_term_font(row.term)
         self._apply_editor_font()
 
+    def _scrollback_lines_for_argv(self, argv):
+        """Return bounded VTE scrollback when tmux already buffers history."""
+        if self._ai_tmux_unwrap(argv)[1] is not None:
+            return TMUX_SCROLLBACK_LINES
+        if self._tmux_session_from_argv(argv) is not None:
+            return TMUX_SCROLLBACK_LINES
+        return PLAIN_SCROLLBACK_LINES
+
     def _add_session(self, label, argv, icon_name, sub=None, cwd=None,
                      track_cwd=False, launch_argv=None, asleep=False,
                      exited=False):
@@ -4283,7 +4544,6 @@ class Tabit(Gtk.Window):
         term.set_vexpand(True)
         # Allow paned to shrink below geometry-hints width (else left half clips)
         term.set_size_request(1, 1)
-        term.set_scrollback_lines(10000)
         # Links: OSC 8 hyperlinks from the child, plus plain URLs in the text.
         # The pointer cursor is VTE's own hover feedback for a match.
         term.set_allow_hyperlink(True)
@@ -4314,6 +4574,7 @@ class Tabit(Gtk.Window):
         # M2: plain +tmux attach of ai-* / conn-* → proper sidebar chrome
         label, argv, icon_name, sub = self._normalize_tmux_hosted_tab(
             label, argv, icon_name, sub)
+        term.set_scrollback_lines(self._scrollback_lines_for_argv(argv))
         row = self._make_sidebar_row(label, sub, icon_name, " ".join(argv))
         row.argv = argv
         if _is_ai_icon(icon_name):
@@ -4680,19 +4941,13 @@ class Tabit(Gtk.Window):
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroll.add(view)
 
-        # editor on the left; when preview is on, the reader shows on the
-        # right of a draggable split (Gtk.Paned). No webkit → just the editor.
+        # editor on the left; when preview or YAML browser is on, the reader
+        # WebView is created lazily while the tab is visible so background note
+        # tabs do not keep WebKitWebProcess helpers resident.
         webview = None
         if HAS_WEBKIT:
-            webview = WebKit2.WebView()
-            wset = webview.get_settings()
-            self._set_page_scripts(wset, True)
-            wset.set_allow_file_access_from_file_urls(True)
-            webview.connect("decide-policy", self._on_preview_policy)
             content = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
             content.pack1(scroll, resize=True, shrink=False)
-            content.pack2(webview, resize=True, shrink=False)
-            webview.set_no_show_all(True)  # hidden until preview toggled on
         else:
             content = scroll
 
@@ -4889,7 +5144,85 @@ class Tabit(Gtk.Window):
   img {{ max-width:100%; }}
 </style></head><body>{body}</body></html>"""
 
+    def _is_row_visible(self, row):
+        """True when row is currently displayed in either the left or right pane."""
+        if row is None:
+            return False
+        if row is getattr(self, "_left_row", None):
+            return True
+        return bool(getattr(self, "_split_on", False)
+                    and row is getattr(self, "_right_row", None))
+
+    def _ensure_note_webview(self, row):
+        """Lazily create and attach row.webview when preview/YAML is active."""
+        if not HAS_WEBKIT or getattr(row, "content_paned", None) is None:
+            return None
+        wv = getattr(row, "webview", None)
+        if wv is None:
+            wv = WebKit2.WebView()
+            wset = wv.get_settings()
+            self._set_page_scripts(wset, True)
+            wset.set_allow_file_access_from_file_urls(True)
+            wv.connect("decide-policy", self._on_preview_policy)
+            row.content_paned.pack2(wv, resize=True, shrink=False)
+            wv.set_no_show_all(True)
+            row.webview = wv
+        return wv
+
+    def _destroy_note_webview(self, row):
+        """Destroy row.webview so its WebKitWebProcess exits when unused/hidden."""
+        wv = getattr(row, "webview", None)
+        if wv is None:
+            return
+        parent = wv.get_parent()
+        if parent is not None:
+            parent.remove(wv)
+        wv.destroy()
+        row.webview = None
+
+    def _sync_note_webviews(self):
+        """Keep WebKit2 WebViews alive only for currently visible preview/YAML tabs."""
+        if not HAS_WEBKIT:
+            return
+        for r in self._session_rows():
+            if getattr(r, "kind", None) != "note":
+                continue
+            want = bool(getattr(r, "preview_on", False)
+                        or getattr(r, "yaml_on", False))
+            if want and self._is_row_visible(r):
+                if getattr(r, "webview", None) is None:
+                    wv = self._ensure_note_webview(r)
+                    if wv is None:
+                        continue
+                    if getattr(r, "preview_on", False):
+                        self._note_render_preview(r)
+                        wv.set_no_show_all(False)
+                        wv.show_all()
+                        rendered = self._opens_full_width(r.file_path or "")
+                        if not rendered and not getattr(r, "_preview_pos_set", False):
+                            w = r.content_paned.get_allocated_width()
+                            if w > 0:
+                                r.content_paned.set_position(w // 2)
+                                r._preview_pos_set = True
+                    else:
+                        wset = wv.get_settings()
+                        self._set_page_scripts(wset, True)
+                        wv.set_settings(wset)
+                        self._note_render_yaml(r)
+                        wv.set_no_show_all(False)
+                        wv.show_all()
+                        if not getattr(r, "_preview_pos_set", False):
+                            w = r.content_paned.get_allocated_width()
+                            if w > 0:
+                                r.content_paned.set_position(w // 2)
+                                r._preview_pos_set = True
+            else:
+                if getattr(r, "webview", None) is not None:
+                    self._destroy_note_webview(r)
+
     def _note_render_preview(self, row):
+        if getattr(row, "webview", None) is None:
+            return
         path = row.file_path or ""
         page = self._is_browser_page(path)
         wset = row.webview.get_settings()
@@ -4934,6 +5267,8 @@ class Tabit(Gtk.Window):
             "(or rerun ./install.sh)")
 
     def _note_render_yaml(self, row):
+        if getattr(row, "webview", None) is None:
+            return
         yaml = self._yaml_mod()
         if yaml is None:
             return
@@ -5263,7 +5598,7 @@ if (data !== null) {{
             row._yaml_src = GLib.timeout_add(300, run_y)
 
     def _note_set_preview(self, row, on):
-        if not HAS_WEBKIT or getattr(row, "webview", None) is None:
+        if not HAS_WEBKIT or getattr(row, "content_paned", None) is None:
             return
         on = bool(on)
         row.preview_on = on
@@ -5277,9 +5612,6 @@ if (data !== null) {{
         rendered = self._opens_full_width(row.file_path or "")
         source = row.content_paned.get_child1()
         if on:
-            self._note_render_preview(row)
-            row.webview.set_no_show_all(False)
-            row.webview.show_all()
             if rendered:
                 # A page opens as a page. Toggling off brings the markup back
                 # where there is any; an image has none to bring back.
@@ -5287,30 +5619,42 @@ if (data !== null) {{
                 # on the page, which would otherwise put the source back.
                 source.set_no_show_all(True)
                 source.hide()
-            elif not row._preview_pos_set:
-                # place the divider in the middle the first time only, so a
-                # user's later drag is kept across toggles
-                w = row.content_paned.get_allocated_width()
-                if w > 0:
-                    row.content_paned.set_position(w // 2)
-                    row._preview_pos_set = True
+            if not getattr(self, "_restoring_sessions", False) or self._is_row_visible(row):
+                wv = getattr(row, "webview", None)
+                if wv is None and hasattr(self, "_ensure_note_webview"):
+                    wv = self._ensure_note_webview(row)
+                if wv is None:
+                    return
+                self._note_render_preview(row)
+                wv.set_no_show_all(False)
+                wv.show_all()
+                if not rendered and not row._preview_pos_set:
+                    # place the divider in the middle the first time only, so a
+                    # user's later drag is kept across toggles
+                    w = row.content_paned.get_allocated_width()
+                    if w > 0:
+                        row.content_paned.set_position(w // 2)
+                        row._preview_pos_set = True
         else:
-            # no_show_all as well as hide, or the next show_all on this page
-            # brings the preview back after it was switched off.
-            row.webview.set_no_show_all(True)
-            row.webview.hide()
+            if not getattr(row, "yaml_on", False) and hasattr(self, "_destroy_note_webview"):
+                self._destroy_note_webview(row)
+            elif getattr(row, "webview", None) is not None:
+                # no_show_all as well as hide, or the next show_all on this page
+                # brings the preview back after it was switched off.
+                row.webview.set_no_show_all(True)
+                row.webview.hide()
             source.set_no_show_all(False)
             # show_all, not show: while no_show_all was set the editor
             # inside was never shown, so showing only the scroller would
             # bring back an empty pane.
             source.show_all()
-        if on and rendered:
+        if on and rendered and getattr(row, "webview", None) is not None:
             row.webview.grab_focus()
         else:
             row.view.grab_focus()
 
     def _note_set_yaml_browser(self, row, on):
-        if not HAS_WEBKIT or getattr(row, "webview", None) is None:
+        if not HAS_WEBKIT or getattr(row, "content_paned", None) is None:
             return
         on = bool(on)
         # The tools-bar toggle reaches this directly, not only via the shortcut
@@ -5337,22 +5681,29 @@ if (data !== null) {{
                 row._yaml_syncing = False
 
         if on:
-            wset = row.webview.get_settings()
-            self._set_page_scripts(wset, True)
-            row.webview.set_settings(wset)
-            self._note_render_yaml(row)
-            row.webview.set_no_show_all(False)
-            row.webview.show_all()
-            if not row._preview_pos_set:
-                w = row.content_paned.get_allocated_width()
-                if w > 0:
-                    row.content_paned.set_position(w // 2)
-                    row._preview_pos_set = True
+            if not getattr(self, "_restoring_sessions", False) or self._is_row_visible(row):
+                wv = self._ensure_note_webview(row)
+                if wv is None:
+                    return
+                wset = wv.get_settings()
+                self._set_page_scripts(wset, True)
+                wv.set_settings(wset)
+                self._note_render_yaml(row)
+                wv.set_no_show_all(False)
+                wv.show_all()
+                if not row._preview_pos_set:
+                    w = row.content_paned.get_allocated_width()
+                    if w > 0:
+                        row.content_paned.set_position(w // 2)
+                        row._preview_pos_set = True
         else:
-            # no_show_all as well as hide, or the next show_all on this page
-            # brings the browser back after it was switched off.
-            row.webview.set_no_show_all(True)
-            row.webview.hide()
+            if not getattr(row, "preview_on", False):
+                self._destroy_note_webview(row)
+            elif getattr(row, "webview", None) is not None:
+                # no_show_all as well as hide, or the next show_all on this page
+                # brings the browser back after it was switched off.
+                row.webview.set_no_show_all(True)
+                row.webview.hide()
         row.view.grab_focus()
 
     def _note_toggle_preview(self, row=None):
@@ -10781,6 +11132,8 @@ if (data !== null) {{
                 pass
             row._agent_note = None
         row.preview_on = False
+        row.yaml_on = False
+        self._destroy_note_webview(row)
         self._marked.discard(row)
         self.listbox.remove(row)
         page = getattr(row, "page", None)
@@ -11076,6 +11429,7 @@ if (data !== null) {{
             self._update_pane_headers()
             self._refresh_pane_badges()
             self._schedule_term_resize()
+            self._sync_note_webviews()
             return
         if parent is not None:
             parent.remove(page)
@@ -11095,6 +11449,7 @@ if (data !== null) {{
         self._update_pane_headers()
         self._refresh_pane_badges()
         self._schedule_term_resize()
+        self._sync_note_webviews()
 
     def _swap_panes(self):
         """Exchange the sessions shown in left and right panes."""
@@ -11229,6 +11584,7 @@ if (data !== null) {{
         self._update_pane_headers()
         self._refresh_pane_badges()
         self._schedule_term_resize()
+        self._sync_note_webviews()
 
     def _unsplit(self, focus_row=None):
         """Drop right pane; show focus_row (or current left/selection) on left."""
@@ -14252,7 +14608,7 @@ if (data !== null) {{
                 return k == "uploads_keep_days" and _keep_days_ok(v)
             if not body or not all(fits(k, v) for k, v in body.items()):
                 return 400, {"error": "only the AI defaults (true or false), "
-                                      "release channel (stable or develop), and "
+                                      "release channel (stable, develop or python), and "
                                       "the upload cleaning (1..3650 days)"}
             self._save_settings(dict(body))
             if body.get("uploads_auto_clean") or "uploads_keep_days" in body:
@@ -19292,7 +19648,8 @@ if (data !== null) {{
             except Exception:
                 channel = "stable"
         ch = _normalize_update_channel(channel)
-        url = "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=30"
+        # 100: the python channel's v2 releases sit behind many v3 ones
+        url = "https://api.github.com/repos/ChrisLi826/tabit/releases?per_page=100"
         req = urllib.request.Request(url, headers={"User-Agent": "tabit-app"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             if resp.status == 200:
@@ -19515,17 +19872,28 @@ if (data !== null) {{
     def _sudo_askpass_path(tabit_dir=None):
         """Locate an executable SUDO_ASKPASS helper (GUI password dialog).
 
-        sudo -A requires an executable path. Prefer sudo_askpass.py with +x;
-        otherwise write a tiny wrapper that runs it via python3.
+        Prefer the native Rust `sudo_askpass` binary when installed, falling
+        back to `sudo_askpass.py` (chmod +x or via a small python3 wrapper).
         """
+        here = os.path.dirname(os.path.abspath(__file__))
+        native_candidates = []
+        if tabit_dir:
+            native_candidates.append(os.path.join(tabit_dir, "sudo_askpass"))
+        native_candidates.extend([
+            os.path.expanduser("~/.local/share/tabit/sudo_askpass"),
+            os.path.join(here, "sudo_askpass"),
+            os.path.join(here, "rust", "target", "release", "sudo_askpass"),
+        ])
+        for npath in native_candidates:
+            if npath and os.path.isfile(npath) and os.access(npath, os.X_OK):
+                return npath
+
         candidates = []
         if tabit_dir:
             candidates.append(os.path.join(tabit_dir, "sudo_askpass.py"))
         candidates.extend([
             os.path.expanduser("~/.local/share/tabit/sudo_askpass.py"),
-            os.path.expanduser("~/.local/share/tabit/sudo_askpass.py"),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "sudo_askpass.py"),
+            os.path.join(here, "sudo_askpass.py"),
             os.path.expanduser("~/tabit/sudo_askpass.py"),
         ])
         py = None
@@ -20820,11 +21188,12 @@ if (data !== null) {{
         ch_combo = Gtk.ComboBoxText()
         ch_combo.append("stable", "Stable (official releases)")
         ch_combo.append("develop", "Develop (includes pre-releases)")
+        ch_combo.append("python", "Python (tabit 2, the previous version)")
         ch_combo.set_active_id(_normalize_update_channel(s.get("update_channel")))
         ch_box.pack_start(ch_combo, False, False, 0)
 
         ch_hint = Gtk.Label(
-            label="Stable tracks official releases; Develop includes pre-releases (e.g. Rust previews). Switching channels can upgrade or downgrade.",
+            label="Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
             xalign=0)
         ch_hint.set_line_wrap(True)
         ch_hint.get_style_context().add_class("session-sub")
@@ -21380,28 +21749,32 @@ def main():
         Gdk.Screen.get_default(), CSS_PROVIDER,
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
+    install_glib_dispatcher()
     try:
-        win = Tabit()
-        win.show_all()
         try:
-            win.present()
-        except Exception:
-            pass
-    except Exception as ex:
-        try:
-            d = Gtk.MessageDialog(
-                message_type=Gtk.MessageType.ERROR,
-                buttons=Gtk.ButtonsType.OK,
-                text="tabit failed to start",
-            )
-            d.format_secondary_text(f"{type(ex).__name__}: {ex}")
-            d.run()
-            d.destroy()
-        except Exception:
-            pass
-        raise
+            win = Tabit()
+            win.show_all()
+            try:
+                win.present()
+            except Exception:
+                pass
+        except Exception as ex:
+            try:
+                d = Gtk.MessageDialog(
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.OK,
+                    text="tabit failed to start",
+                )
+                d.format_secondary_text(f"{type(ex).__name__}: {ex}")
+                d.run()
+                d.destroy()
+            except Exception:
+                pass
+            raise
 
-    Gtk.main()
+        Gtk.main()
+    finally:
+        uninstall_glib_dispatcher()
 
 
 if __name__ == "__main__":

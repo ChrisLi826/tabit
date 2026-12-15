@@ -1,0 +1,991 @@
+//! HTTP route dispatch for static assets, tabs, files, uploads, admin,
+//! chats, groups, planner, and SSE event streams.
+
+use crate::bridge::TabitBridge;
+use crate::chat_service::ChatService;
+use crate::http::{
+    parse_query, pct_decode, split_target, HttpRequest, ResponseMeta, StreamRegistry,
+    StreamWriter, REMOTE_ICONS,
+};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const REMOTE_FILE_MAX: usize = 8 * 1024 * 1024;
+pub const REMOTE_UPLOAD_MAX: usize = 25 * 1024 * 1024;
+const REMOTE_PUSH_EVERY: Duration = Duration::from_secs(10);
+
+const DENY_DIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".password-store",
+    ".aws",
+    ".codex",
+    ".kube",
+    ".docker",
+    ".mozilla",
+    ".thunderbird",
+    "keyrings",
+    ".pki",
+];
+
+const DENY_CONFIG: &[&str] = &[
+    "gh",
+    "rclone",
+    "gcloud",
+    "hub",
+    "op",
+    "doctl",
+    "github-copilot",
+    "Bitwarden CLI",
+];
+
+const TEXT_EXTS: &[&str] = &[
+    ".md", ".markdown", ".txt", ".log", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+    ".csv", ".xml", ".diff", ".patch", ".sql", ".py", ".sh", ".c", ".h", ".cc", ".cpp", ".hpp",
+    ".js", ".ts", ".go", ".rs", ".java", ".lua", ".mk", ".cmake", ".html", ".htm",
+];
+
+const IMAGE_EXTS: &[(&str, &str)] = &[
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".webp", "image/webp"),
+    (".svg", "image/svg+xml"),
+];
+
+const DOC_CSS: &str = ":root{color-scheme:dark}body{background:#1a1b26;color:#c0caf5;font:15px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;margin:0;padding:14px 16px 40px;word-wrap:break-word}a{color:#7aa2f7}h1,h2,h3{line-height:1.25}h1{font-size:22px}h2{font-size:19px}h3{font-size:16px}code,pre{font:12.5px/1.45 ui-monospace,Menlo,monospace;background:#24283b;border-radius:6px}code{padding:1px 4px}pre{padding:10px;overflow:auto;white-space:pre}pre code{padding:0;background:none}table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid #2f3549;padding:4px 8px}blockquote{border-left:3px solid #414868;margin:0;padding-left:12px;color:#a9b1d6}img{max-width:100%}";
+
+pub struct AppRouter {
+    pub bridge: Arc<dyn TabitBridge>,
+    pub chat: Arc<ChatService>,
+    pub status_streams: Arc<StreamRegistry>,
+    pub chat_streams: Arc<StreamRegistry>,
+}
+
+impl AppRouter {
+    pub fn new(bridge: Arc<dyn TabitBridge>, chat: Arc<ChatService>) -> Self {
+        Self {
+            bridge,
+            chat,
+            status_streams: Arc::new(StreamRegistry::new()),
+            chat_streams: Arc::new(StreamRegistry::new()),
+        }
+    }
+
+    pub fn handle(&self, req: &HttpRequest, mut writer: StreamWriter, stop: &AtomicBool) {
+        let (path, query) = split_target(&req.target);
+        let q = parse_query(query);
+        let trimmed = path.trim_matches('/');
+        let parts: Vec<&str> = if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            trimmed.split('/').collect()
+        };
+
+        if req.method == "POST" {
+            self.handle_post(req, &path, &q, &parts, &mut writer);
+            return;
+        }
+        if req.method != "GET" {
+            writer.send_json(405, &json!({ "error": "method not allowed" }));
+            return;
+        }
+
+        // 1. Tab screen capture
+        if parts.len() == 4 && parts[0] == "api" && parts[1] == "tabs" && parts[3] == "screen" {
+            // what a tab shows is as private as typing into it (Python: 403)
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
+            let tab_id = pct_decode(parts[2]);
+            let color = q.get("color").is_some_and(|v| v == "1");
+            let back: usize = q
+                .get("back")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(3000);
+            let cols = q
+                .get("cols")
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&c| (20..=300).contains(&c));
+            let rows = q
+                .get("rows")
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&r| (5..=120).contains(&r));
+            let (code, body) = self.bridge.tab_screen(&tab_id, color, back, cols, rows);
+            writer.send_json(code, &body);
+            return;
+        }
+
+        // 2. Chats / Groups / Planner API & SSE
+        if matches!(
+            parts.get(..2),
+            Some(["api", "chats" | "chat-groups" | "planner"])
+        ) {
+            self.handle_chat_get(req, &q, &parts, writer, stop);
+            return;
+        }
+
+        // 3. Static HTML / JS / Manifests / Icons
+        match path.as_str() {
+            "/" | "/index.html" | "/chat" => {
+                match self.read_asset("chat.html") {
+                    Some(b) => writer.send_bytes(200, "text/html; charset=utf-8", &b),
+                    None => writer.send_bytes(404, "text/plain", b"chat.html not installed"),
+                }
+            }
+            "/settings.js" => match self.read_asset("settings.js") {
+                Some(b) => writer.send_bytes(200, "text/javascript; charset=utf-8", &b),
+                None => writer.send_bytes(404, "text/plain", b"settings.js not installed"),
+            },
+            "/terminal" => match self.read_asset("remote.html") {
+                Some(b) => writer.send_bytes(200, "text/html; charset=utf-8", &b),
+                None => writer.send_bytes(404, "text/plain", b"remote.html not installed"),
+            },
+            "/manifest.webmanifest" => {
+                let m = json!({
+                    "name": "tabit",
+                    "short_name": "tabit",
+                    "start_url": "terminal",
+                    "scope": "./",
+                    "display": "standalone",
+                    "background_color": "#1a1b26",
+                    "theme_color": "#1a1b26",
+                    "icons": [
+                        { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+                        { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+                        { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+                    ]
+                });
+                writer.send_bytes(
+                    200,
+                    "application/manifest+json",
+                    serde_json::to_string(&m).unwrap().as_bytes(),
+                );
+            }
+            "/chat.webmanifest" => {
+                let m = json!({
+                    "name": "tabit chat",
+                    "short_name": "chat",
+                    "start_url": "./",
+                    "scope": "./",
+                    "display": "standalone",
+                    "background_color": "#1a1b26",
+                    "theme_color": "#1a1b26",
+                    "icons": [
+                        { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+                        { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+                    ]
+                });
+                writer.send_bytes(
+                    200,
+                    "application/manifest+json",
+                    serde_json::to_string(&m).unwrap().as_bytes(),
+                );
+            }
+            p if REMOTE_ICONS.contains(&p) => {
+                self.serve_icon(p, &mut writer);
+            }
+            "/api/status" => match self.bridge.snapshot() {
+                Ok(snap) => writer.send_json(200, &snap),
+                Err((code, body)) => writer.send_json(code, &body),
+            },
+            "/api/events" => {
+                self.stream_status(writer, stop);
+            }
+            "/api/admin/state" => {
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                } else {
+                    let (code, body) = self.bridge.admin("state", &json!({}));
+                    writer.send_json(code, &body);
+                }
+            }
+            "/api/file" => {
+                self.serve_file(&q, &mut writer);
+            }
+            "/api/dirs" => {
+                self.serve_dirs(&q, &mut writer);
+            }
+            "/api/new-options" => {
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                    );
+                } else {
+                    writer.send_json(200, &self.bridge.new_options());
+                }
+            }
+            _ => writer.send_bytes(404, "text/plain", b"not found"),
+        }
+    }
+
+    fn handle_post(
+        &self,
+        req: &HttpRequest,
+        path: &str,
+        q: &std::collections::HashMap<String, String>,
+        parts: &[&str],
+        writer: &mut StreamWriter,
+    ) {
+        if path == "/api/upload" {
+            self.handle_upload(req, q, writer);
+            return;
+        }
+        let body: Value = match serde_json::from_slice::<Value>(&req.body) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                writer.send_json(400, &json!({ "error": "body must be a JSON object" }));
+                return;
+            }
+        };
+
+        if matches!(
+            parts.get(..2),
+            Some(["api", "chats" | "chat-groups" | "planner"])
+        ) {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "chat is off (Settings > Remote > Allow typing into tabs)" }),
+                );
+                return;
+            }
+            let decoded: Vec<String> = parts[2..].iter().map(|s| pct_decode(s)).collect();
+            let refs: Vec<&str> = decoded.iter().map(String::as_str).collect();
+            let (code, res) = match parts[1] {
+                "chat-groups" => self.chat.handle_groups_api("POST", &refs, &body),
+                "planner" => self.chat.handle_planner_api("POST", &refs, &body),
+                _ => self.chat.handle_chats_api("POST", &refs, &body),
+            };
+            writer.send_json(code, &res);
+            return;
+        }
+
+        if parts == ["api", "dirs", "new"] {
+            let (code, res) = self.mkdir(&body);
+            writer.send_json(code, &res);
+            return;
+        }
+        if parts == ["api", "new"] {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
+            let (code, res) = self.bridge.tab_manage("new", None, &body);
+            writer.send_json(code, &res);
+            return;
+        }
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "admin" && parts[2] != "state" {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
+            let op = pct_decode(parts[2]);
+            let (code, res) = self.bridge.admin(&op, &body);
+            writer.send_json(code, &res);
+            return;
+        }
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "groups" {
+            if !self.bridge.send_enabled() {
+                writer.send_json(
+                    403,
+                    &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                );
+                return;
+            }
+            let color = pct_decode(parts[2]);
+            let (code, res) = self.bridge.tab_manage("groupop", Some(&color), &body);
+            writer.send_json(code, &res);
+            return;
+        }
+        if parts.len() == 4 && parts[0] == "api" && parts[1] == "tabs" {
+            let tid = pct_decode(parts[2]);
+            let op = parts[3];
+            if matches!(op, "close" | "group" | "move" | "rename" | "account") {
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+                    );
+                    return;
+                }
+                let (code, res) = self.bridge.tab_manage(op, Some(&tid), &body);
+                writer.send_json(code, &res);
+                return;
+            }
+            if matches!(op, "send" | "key" | "type" | "ack") {
+                if !self.bridge.send_enabled() {
+                    writer.send_json(
+                        403,
+                        &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
+                    );
+                    return;
+                }
+                let (code, res) = self.bridge.tab_act(&tid, op, &body);
+                writer.send_json(code, &res);
+                return;
+            }
+        }
+        writer.send_json(404, &json!({ "error": "not found" }));
+    }
+
+    fn handle_chat_get(
+        &self,
+        req: &HttpRequest,
+        q: &std::collections::HashMap<String, String>,
+        parts: &[&str],
+        mut writer: StreamWriter,
+        stop: &AtomicBool,
+    ) {
+        if !self.bridge.send_enabled() {
+            writer.send_json(
+                403,
+                &json!({ "error": "chat is off (Settings > Remote > Allow typing into tabs)" }),
+            );
+            return;
+        }
+        let op = parts.get(3).copied().unwrap_or("");
+        if op != "events" && op != "history" {
+            let decoded: Vec<String> = parts[2..].iter().map(|s| pct_decode(s)).collect();
+            let refs: Vec<&str> = decoded.iter().map(String::as_str).collect();
+            let (code, res) = match parts[1] {
+                "chat-groups" => self.chat.handle_groups_api("GET", &refs, &json!({})),
+                "planner" => self.chat.handle_planner_api("GET", &refs, &json!({})),
+                _ => self.chat.handle_chats_api("GET", &refs, &json!({})),
+            };
+            writer.send_json(code, &res);
+            return;
+        }
+
+        let is_group = parts[1] == "chat-groups";
+        let id = pct_decode(parts[2]);
+        if !self.chat.exists(is_group, &id) {
+            writer.send_json(
+                404,
+                &json!({ "error": if is_group { "no such group" } else { "no such chat" } }),
+            );
+            return;
+        }
+
+        if op == "history" {
+            let before = q
+                .get("before")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let (code, res) = self.chat.chat_history(is_group, &id, before);
+            writer.send_json(code, &res);
+            return;
+        }
+
+        let since = req
+            .header("Last-Event-ID")
+            .or_else(|| q.get("since").map(String::as_str))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let tail = if since == 0 {
+            q.get("tail")
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+        } else {
+            None
+        };
+        let kicked = self.chat_streams.register();
+        if !writer.start_sse() {
+            self.chat_streams.unregister(&kicked);
+            return;
+        }
+        self.chat
+            .stream_events(is_group, &id, since, tail, stop, &kicked, |bytes| {
+                writer.write_sse_chunk(bytes)
+            });
+        // a chat stream pushed out by a newer one just ends, as in Python:
+        // the browser comes back in a few seconds (only the status stream
+        // asks it to wait 30 s)
+        self.chat_streams.unregister(&kicked);
+    }
+
+    fn stream_status(&self, mut writer: StreamWriter, stop: &AtomicBool) {
+        let kicked = self.status_streams.register();
+        if !writer.start_sse() {
+            self.status_streams.unregister(&kicked);
+            return;
+        }
+        let mut last_key: Option<String> = None;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed)
+            && !kicked.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Ok(snap) = self.bridge.snapshot() {
+                let mut key_obj = snap.clone();
+                if let Some(m) = key_obj.as_object_mut() {
+                    m.remove("time");
+                }
+                let key = serde_json::to_string(&key_obj).unwrap_or_default();
+                let frame = if last_key.as_ref() != Some(&key) {
+                    last_key = Some(key);
+                    format!("event: status\ndata: {snap}\n\n")
+                } else {
+                    "event: alive\ndata: {}\n\n".to_string()
+                };
+                if !writer.write_sse_chunk(frame.as_bytes()) {
+                    break;
+                }
+            }
+            let deadline = Instant::now() + REMOTE_PUSH_EVERY;
+            while Instant::now() < deadline {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.status_streams.unregister(&kicked);
+                    return;
+                }
+                if kicked.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = writer.write_sse_chunk(b"retry: 30000\n\n");
+                    self.status_streams.unregister(&kicked);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.status_streams.unregister(&kicked);
+    }
+
+    fn read_asset(&self, name: &str) -> Option<Vec<u8>> {
+        let assets = self.bridge.asset_dir();
+        let share = self.bridge.share_dir();
+        fs::read(assets.join(name))
+            .ok()
+            .or_else(|| fs::read(share.join(name)).ok())
+            .or_else(|| assets.parent().and_then(|p| fs::read(p.join(name)).ok()))
+    }
+
+    fn serve_icon(&self, path: &str, writer: &mut StreamWriter) {
+        let (file, size) = match path {
+            "/icon.svg" => ("tabit-remote.svg", None),
+            "/favicon.png" => ("tabit-remote.svg", Some(32)),
+            "/apple-touch-icon.png" => ("tabit-remote-app.svg", Some(180)),
+            "/icon-192.png" => ("tabit-remote.svg", Some(192)),
+            "/icon-512.png" => ("tabit-remote.svg", Some(512)),
+            "/icon-maskable.png" => ("tabit-remote-app.svg", Some(512)),
+            _ => {
+                writer.send_bytes(404, "text/plain", b"icon not installed");
+                return;
+            }
+        };
+        let Some(svg) = self.read_asset(file) else {
+            writer.send_bytes(404, "text/plain", b"icon not installed");
+            return;
+        };
+        if let Some(sz) = size {
+            if let Some(png) = self.bridge.render_svg_png(&svg, sz) {
+                writer.send_bytes(200, "image/png", &png);
+                return;
+            }
+        }
+        writer.send_bytes(200, "image/svg+xml", &svg);
+    }
+
+    fn upload_name(raw: &str) -> String {
+        let base = raw.replace('\\', "/");
+        let leaf = base.rsplit('/').next().unwrap_or("").trim();
+        let cleaned: String = leaf
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_start_matches(['.', '_']);
+        let capped: String = trimmed.chars().take(100).collect();
+        if capped.is_empty() {
+            "upload".to_string()
+        } else {
+            capped
+        }
+    }
+
+    fn handle_upload(
+        &self,
+        req: &HttpRequest,
+        q: &std::collections::HashMap<String, String>,
+        writer: &mut StreamWriter,
+    ) {
+        if !self.bridge.send_enabled() {
+            writer.send_json(
+                403,
+                &json!({ "error": "uploads come with typing (Settings > Remote)" }),
+            );
+            return;
+        }
+        if req.body.is_empty() {
+            writer.send_json(400, &json!({ "error": "empty upload" }));
+            return;
+        }
+        if req.body.len() > REMOTE_UPLOAD_MAX {
+            writer.send_json(413, &json!({ "error": "bigger than 25 MB" }));
+            return;
+        }
+        let name = Self::upload_name(q.get("name").map(String::as_str).unwrap_or(""));
+        let folder = self.bridge.upload_dir().join(today_ymd());
+        if let Err(e) = fs::create_dir_all(&folder) {
+            writer.send_json(500, &json!({ "error": e.to_string() }));
+            return;
+        }
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name.as_str(), ""),
+        };
+        let mut chosen: Option<(PathBuf, fs::File)> = None;
+        for n in 0..1000 {
+            let fname = if n == 0 {
+                name.clone()
+            } else {
+                format!("{stem}-{n}{ext}")
+            };
+            let cand = folder.join(fname);
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&cand)
+            {
+                Ok(f) => {
+                    chosen = Some((cand, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    writer.send_json(500, &json!({ "error": e.to_string() }));
+                    return;
+                }
+            }
+        }
+        let Some((path, mut file)) = chosen else {
+            writer.send_json(409, &json!({ "error": "too many files with that name" }));
+            return;
+        };
+        if let Err(e) = std::io::Write::write_all(&mut file, &req.body) {
+            let _ = fs::remove_file(&path);
+            writer.send_json(400, &json!({ "error": e.to_string() }));
+            return;
+        }
+        writer.send_json(200, &json!({ "path": path, "size": req.body.len() }));
+    }
+
+    fn deny_name_re() -> &'static regex::Regex {
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        RE.get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)(^\.env(\..*)?$|^id_(rsa|dsa|ecdsa|ed25519)|\.(key|pem|p12|pfx|kdbx|keystore|jks)$|^\.netrc$|^\.git-credentials$|^\.pgpass$|^telegram\.json$|credentials|secret|passw|tokens?\b|\bauth\b)",
+            )
+            .unwrap()
+        })
+    }
+
+    fn file_problem(&self, real: &Path) -> Option<String> {
+        let home = expand_tilde("~");
+        let home_real = fs::canonicalize(&home).unwrap_or(home);
+        let tmp_real = fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+        if !real.starts_with(&home_real) && !real.starts_with(&tmp_real) {
+            return Some("only files under your home or /tmp".to_string());
+        }
+        let conf_real = fs::canonicalize(self.bridge.config_dir())
+            .unwrap_or_else(|_| self.bridge.config_dir());
+        if real.starts_with(&conf_real) {
+            return Some("that folder holds keys or passwords".to_string());
+        }
+        let components: Vec<String> = real
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if components.iter().any(|c| DENY_DIRS.contains(&c.as_str()))
+            || components
+                .windows(2)
+                .any(|w| w[0] == ".config" && DENY_CONFIG.contains(&w[1].as_str()))
+        {
+            return Some("that folder holds keys or passwords".to_string());
+        }
+        let base = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if Self::deny_name_re().is_match(base) {
+            return Some("that file looks like a key or a password".to_string());
+        }
+        let ext = real
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{}", e.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let allowed_img = IMAGE_EXTS.iter().any(|(k, _)| *k == ext);
+        let allowed_txt = TEXT_EXTS.contains(&ext.as_str());
+        if !allowed_img && !allowed_txt {
+            return Some(format!(
+                "{} files are not opened from the phone",
+                if ext.is_empty() { "that" } else { &ext }
+            ));
+        }
+        None
+    }
+
+    fn serve_file(&self, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
+        let raw = q.get("path").map(String::as_str).unwrap_or("");
+        let render = q.get("render").is_some_and(|v| v == "1");
+        if !self.bridge.files_enabled() {
+            Self::send_file_err(
+                writer,
+                403,
+                "opening files from the phone is off (Settings > Remote)",
+            );
+            return;
+        }
+        if !raw.starts_with('/') && !raw.starts_with("~/") {
+            Self::send_file_err(writer, 400, "give a full path");
+            return;
+        }
+        let expanded = expand_tilde(raw);
+        let Ok(real) = fs::canonicalize(&expanded) else {
+            Self::send_file_err(writer, 404, "cannot read it");
+            return;
+        };
+        if let Some(why) = self.file_problem(&real) {
+            Self::send_file_err(writer, 403, &why);
+            return;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&real)
+        else {
+            Self::send_file_err(writer, 404, "cannot read it");
+            return;
+        };
+        let Ok(md) = file.metadata() else {
+            Self::send_file_err(writer, 404, "cannot read it");
+            return;
+        };
+        if !md.is_file() || md.file_type().is_fifo() {
+            Self::send_file_err(writer, 403, "only plain files");
+            return;
+        }
+        if md.len() > REMOTE_FILE_MAX as u64 {
+            Self::send_file_err(
+                writer,
+                413,
+                &format!("bigger than {} MB", REMOTE_FILE_MAX / (1024 * 1024)),
+            );
+            return;
+        }
+        let mut data = Vec::new();
+        if file
+            .take((REMOTE_FILE_MAX + 1) as u64)
+            .read_to_end(&mut data)
+            .is_err()
+        {
+            Self::send_file_err(writer, 404, "cannot read it");
+            return;
+        }
+        let ext = real
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{}", e.to_ascii_lowercase()))
+            .unwrap_or_default();
+        if let Some((_, mime)) = IMAGE_EXTS.iter().find(|(k, _)| *k == ext) {
+            if render || ext != ".svg" {
+                Self::send_file_ok(writer, mime, &data);
+                return;
+            }
+        }
+        let text = String::from_utf8_lossy(&data);
+        if render && matches!(ext.as_str(), ".md" | ".markdown") {
+            let page = format!(
+                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style>{}",
+                markdown_body(&text)
+            );
+            Self::send_file_ok(writer, "text/html; charset=utf-8", page.as_bytes());
+            return;
+        }
+        if render && matches!(ext.as_str(), ".html" | ".htm") {
+            Self::send_file_ok(writer, "text/html; charset=utf-8", &data);
+            return;
+        }
+        if render {
+            let body = format!("<pre>{}</pre>", html_escape(&text));
+            let page = format!(
+                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style>{body}"
+            );
+            Self::send_file_ok(writer, "text/html; charset=utf-8", page.as_bytes());
+        } else {
+            Self::send_file_ok(writer, "text/plain; charset=utf-8", &data);
+        }
+    }
+
+    fn send_file_ok(writer: &mut StreamWriter, ctype: &str, data: &[u8]) {
+        writer.send_with_meta(ResponseMeta {
+            status: 200,
+            ctype: ctype.to_string(),
+            extra_headers: vec![
+                ("Cache-Control".into(), "no-store".into()),
+                ("X-Content-Type-Options".into(), "nosniff".into()),
+                ("X-Frame-Options".into(), "SAMEORIGIN".into()),
+                (
+                    "Content-Security-Policy".into(),
+                    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'".into(),
+                ),
+            ],
+            body: data.to_vec(),
+        });
+    }
+
+    fn send_file_err(writer: &mut StreamWriter, code: u16, msg: &str) {
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style><p style='color:#f7768e'>{}</p>",
+            html_escape(msg)
+        );
+        writer.send_with_meta(ResponseMeta {
+            status: code,
+            ctype: "text/html; charset=utf-8".to_string(),
+            extra_headers: vec![(
+                "Content-Security-Policy".into(),
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'".into(),
+            )],
+            body: html.into_bytes(),
+        });
+    }
+
+    fn serve_dirs(&self, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
+        if !self.bridge.send_enabled() {
+            writer.send_json(
+                403,
+                &json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+            );
+            return;
+        }
+        let raw = q
+            .get("path")
+            .map(String::as_str)
+            .unwrap_or("~")
+            .trim();
+        let raw = if raw.is_empty() { "~" } else { raw };
+        let show_hidden = q.get("hidden").is_some_and(|v| v == "1");
+        let real = fs::canonicalize(expand_tilde(raw)).unwrap_or_else(|_| expand_tilde(raw));
+        if !real.is_dir() {
+            writer.send_json(400, &json!({ "error": format!("no such folder: {raw}") }));
+            return;
+        }
+        let Ok(rd) = fs::read_dir(&real) else {
+            writer.send_json(403, &json!({ "error": "cannot read it" }));
+            return;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort_by_key(|s| s.to_ascii_lowercase());
+        let mut dirs = Vec::new();
+        let mut more = false;
+        let mut seen = HashSet::new();
+        for name in names {
+            if !seen.insert(name.clone()) || name == "." || name == ".." {
+                continue;
+            }
+            if name.starts_with('.') && !show_hidden {
+                continue;
+            }
+            let full = real.join(&name);
+            if !full.is_dir() {
+                continue;
+            }
+            if dirs.len() >= 400 {
+                more = true;
+                break;
+            }
+            dirs.push(json!({ "name": name, "path": full }));
+        }
+        let home = expand_tilde("~");
+        let home_real = fs::canonicalize(&home).unwrap_or(home);
+        let show = if real == home_real {
+            "~".to_string()
+        } else if let Ok(rel) = real.strip_prefix(&home_real) {
+            format!("~/{}", rel.display())
+        } else {
+            real.to_string_lossy().into_owned()
+        };
+        let parent = real
+            .parent()
+            .filter(|p| *p != real.as_path())
+            .map(|p| json!(p));
+        writer.send_json(
+            200,
+            &json!({
+                "path": real,
+                "show": show,
+                "parent": parent,
+                "dirs": dirs,
+                "more": more,
+            }),
+        );
+    }
+
+    fn mkdir(&self, body: &Value) -> (u16, Value) {
+        if !self.bridge.send_enabled() {
+            return (
+                403,
+                json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
+            );
+        }
+        let parent_raw = body.get("parent").and_then(|v| v.as_str()).unwrap_or("~");
+        let parent = fs::canonicalize(expand_tilde(parent_raw))
+            .unwrap_or_else(|_| expand_tilde(parent_raw));
+        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if name.is_empty()
+            || name.len() > 200
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\0')
+        {
+            return (
+                400,
+                json!({ "error": "a folder name of one plain word or phrase, no /" }),
+            );
+        }
+        if !parent.is_dir() {
+            return (
+                400,
+                json!({ "error": format!("no such folder: {}", parent.display()) }),
+            );
+        }
+        let target = parent.join(name);
+        match fs::create_dir(&target) {
+            Ok(()) => (200, json!({ "path": target })),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                (409, json!({ "error": format!("{name} is already there") }))
+            }
+            Err(e) => (403, json!({ "error": e.to_string() })),
+        }
+    }
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    if raw == "~" {
+        PathBuf::from(home)
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        PathBuf::from(home).join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+/// A Markdown file as the body of /api/file?render=1 (Python renders with
+/// python-markdown and fenced_code, tables, nl2br, sane_lists). YAML front
+/// matter shows as the block it is. Raw HTML in the file is shown as text,
+/// never passed on: the page's sandbox CSP stays the second guard, not the only one.
+pub fn markdown_body(text: &str) -> String {
+    use pulldown_cmark::{html, Event, Options, Parser};
+    let mut front = String::new();
+    let mut rest = text;
+    // Python: re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if let Some(after) = text.strip_prefix("---\n") {
+        if let Some(end) = after.find("\n---\n") {
+            front = format!("<pre>{}</pre>", html_escape(&after[..end]));
+            rest = &after[end + "\n---\n".len()..];
+        }
+    }
+    let events = Parser::new_ext(rest, Options::ENABLE_TABLES).map(|ev| match ev {
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        Event::SoftBreak => Event::HardBreak, // nl2br: a line break in the file is one on the page
+        other => other,
+    });
+    let mut out = front;
+    html::push_html(&mut out, events);
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn today_ymd() -> String {
+    let mut t: libc::time_t = 0;
+    unsafe {
+        libc::time(&mut t);
+    }
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&t, &mut tm);
+    }
+    format!(
+        "{:04}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_body;
+
+    #[test]
+    fn markdown_renders_tables_fences_and_line_breaks() {
+        let html = markdown_body("# Title\n\none\ntwo\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1 < 2;\n```\n");
+        assert!(html.contains("<h1>Title</h1>"), "{html}");
+        assert!(html.contains("one<br />\ntwo"), "{html}");
+        assert!(html.contains("<table>") && html.contains("<td>1</td>"), "{html}");
+        assert!(html.contains("<pre><code class=\"language-rust\">let x = 1 &lt; 2;"), "{html}");
+    }
+
+    #[test]
+    fn raw_html_is_shown_as_text_never_run() {
+        let html = markdown_body("<script>alert(1)</script>\n\nhi <img src=x onerror=alert(2)> there\n\n<div onclick=\"x()\">box</div>\n");
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("<div"), "{html}");
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{html}");
+        assert!(html.contains("&lt;img src=x onerror=alert(2)&gt;"), "{html}");
+    }
+
+    #[test]
+    fn front_matter_is_a_block_of_its_own() {
+        let html = markdown_body("---\ntitle: <b>x</b>\n---\n# Body\n");
+        assert!(html.starts_with("<pre>title: &lt;b&gt;x&lt;/b&gt;</pre>"), "{html}");
+        assert!(html.contains("<h1>Body</h1>"), "{html}");
+        // only at the very top
+        let mid = markdown_body("text\n\n---\na: 1\n---\n");
+        assert!(!mid.starts_with("<pre>"), "{mid}");
+    }
+}

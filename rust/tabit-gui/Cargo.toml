@@ -1,0 +1,20 @@
+[package]
+name = "tabit-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tabit"
+path = "src/main.rs"
+
+[dependencies]
+tabit-core = { path = "../tabit-core" }
+tabit-chat = { path = "../tabit-chat" }
+tabit-vte = { path = "../tabit-vte" }
+tabit-server = { path = "../tabit-server" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
+base64 = { workspace = true }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }

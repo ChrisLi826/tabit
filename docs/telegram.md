@@ -2,6 +2,10 @@
 
 Pushes and tasks through a Telegram bot. Back to the [README](../README.md).
 
+tabit 2 only. tabit 3 has no Telegram: use [Tabit Chat](chat.md) over
+Tailscale instead. Your Telegram settings stay, so going back to tabit 2
+keeps them.
+
 The same news can also reach your **phone**. **Settings… → Telegram →
 Also send it to Telegram** takes a bot token (from `@BotFather`) and
 sends one message per agent that finishes or wants you. **How do I set
