@@ -1113,7 +1113,7 @@ BLOCK_NEAR = 2 * MIRROR_EVERY + 1
 def _block_left(detail):
     """Seconds left on Claude Code's countdown under a question ("will
     automatically block this request in 0:07"), or None when it has none."""
-    m = re.search(r"block\s+this\s+request\s+in\s+(\d+):(\d\d)", detail or "")
+    m = re.search(r"block\s+this\s+request\s+in\s+(\d+):(\d\d)", detail or "", re.I)
     return int(m.group(1)) * 60 + int(m.group(2)) if m else None
 
 
@@ -1178,7 +1178,7 @@ def screen_prompt(lines, cli="claude"):
                 for i in range(max(0, top - 16), top))
     )
     numbered = all(n is not None for n in numbers)
-    if len(picks) < 2 or not (numbered or "Enter to confirm" in tail or footerless_modal):
+    if len(picks) < 2 or not (numbered or "enter to confirm" in tail.lower() or footerless_modal):
         return None
     if any(re.match(r"(?:\[[ xX✓✔]\]|[☐☑])\s", p) for p in picks):
         return None
@@ -1199,7 +1199,7 @@ def _menu_card(rows, top, picks, numbers, chosen):
     if i < 0 and len(rows) >= SCREEN_ROWS:       # it starts above what tabit gave
         detail = "… (the top is cut: open the tab to see all of it)\n" + detail
     asks = [a.strip() for a in above
-            if re.match(r"\s*(Do you want|Would you like|Do you trust|Quick safety check:|\W*Update available)", a)]
+            if re.match(r"\s*(Do you want|Would you like|Do you trust|Quick safety check:|\W*Update available)", a, re.I)]
     if not asks:
         asks = [a.strip() for a in above if a.strip().endswith("?")]
     question = (asks[-1] if asks else above[-1].strip() if above else "The tab asks you to choose")[:200]
@@ -1247,18 +1247,20 @@ def _agy_menu(rows):
             picks[-1] += " " + r.strip()
     else:
         return None              # no hint line under it: not a menu
-    if "enter Select" in rows[at]:
+    is_form = "enter select" in rows[at].lower()
+    if is_form:
         # the ask_question form (agy 1.5): "Question 1/2: ..." above it, picked
         # with the arrows and Enter; Write-in needs typing, so it stays in the tab
-        if picks[-1] == "Write-in...":
+        if picks[-1].lower() == "write-in...":
             picks.pop(), numbers.pop()
         numbers = [None] * len(picks)
     if len(picks) < 2:
         return None
     card = _menu_card(rows, top, [p[:200] for p in picks], numbers, chosen)
-    if "enter Select" in rows[at]:
-        asked = re.sub(r"^Question \d+/\d+:\s*", "", " ".join(card["detail"].split()))
+    if is_form:
+        asked = re.sub(r"^Question \d+/\d+:\s*", "", " ".join(card["detail"].split()), flags=re.I)
         card["question"] = asked[:200] or card["question"]
+        card["esc_skips"] = True     # its hint says "esc Skip"
     return card
 
 
@@ -1353,7 +1355,7 @@ def screen_suggestion(ansi):
         glue = " " if text and text[-1].isascii() and text[-1].isalnum() \
             and p[0].isascii() and p[0].isalnum() else ""
         text += glue + p
-    if re.fullmatch(r'Try ".*"', text):
+    if re.fullmatch(r'Try ".*"', text, re.I):
         return ""
     return text[:1000]
 
@@ -2315,13 +2317,13 @@ class Chat(_Log):
         """The keys for a menu on the screen: its number, or the arrows and Enter.
         A skip picks a numbered No, or Esc when a numbered menu has no No; a menu
         without numbers (the trust question, whose No and Esc both end Claude)
-        gets no key: the tab answers it."""
+        gets no key: the tab answers it. Antigravity's question form: its Esc skips."""
         if not allow:
-            no = next((i for i, o in enumerate(menu["options"]) if re.match(r"No\b", o)), None)
+            no = next((i for i, o in enumerate(menu["options"]) if re.match(r"No\b", o, re.I)), None)
             num = menu["numbers"][no] if no is not None else None
             if num is not None and num < 10:
                 return [str(num)]
-            return ["esc"] if menu["numbers"] and all(n is not None for n in menu["numbers"]) else []
+            return ["esc"] if menu.get("esc_skips") or menu["numbers"] and all(n is not None for n in menu["numbers"]) else []
         label = (answers or {}).get(held["input"]["questions"][0]["question"])
         if label not in menu["options"]:
             raise RuntimeError("pick one of the options")
@@ -3556,6 +3558,7 @@ class ChatManager:
         self.agy_usage = agy_usage         # fn() -> windows or None: asks agy in print mode
         self.agy_models = agy_models or (lambda block=False: [])   # fn(block) -> agy's model rows
         self._usage_asked = {}             # account -> when it was last asked
+        self._usage_seen = {}              # tab key -> its status line's last rate_limits
         self.auth = auth                             # fn(cli) -> {"email", "subscriptionType"}
         self._labels = {}                            # cli -> (when, rows)
         self.account = ""                            # the login of a chat that picked none
@@ -3898,8 +3901,16 @@ class ChatManager:
                 try:
                     with open(os.path.join(self.roster_dir, key + ".usage"), encoding="utf-8") as f:
                         got = json.load(f)
+                    # An idle tab redraws its status line with the limits of its
+                    # last turn, hours old, under a new time: only a tab whose
+                    # limits changed since the last look tells something new. A
+                    # reset (lower numbers in the same window) is a change too.
+                    # A tab seen for the first time tells nothing yet: Anthropic
+                    # is asked instead.
+                    seen = json.dumps(got.get("rate_limits"), sort_keys=True)
+                    before, self._usage_seen[key] = self._usage_seen.get(key), seen
                     windows = claude_limits(got.get("rate_limits"))
-                    if windows:
+                    if windows and before is not None and before != seen:
                         self.note_usage("claude", pair[1], windows, float(got.get("ts") or 0))
                 except (OSError, ValueError, AttributeError, TypeError):
                     pass

@@ -9386,8 +9386,8 @@ if (data !== null) {{
         text = self._tg_safe_text(text)
         cli = self._chat_cli_of(row)
         stripped = text.rstrip("\n")
-        if re.search(r"(?:^|\s)@\S*\Z", stripped) and cli in ("grok", "agy"):
-            # an @word last opens Grok's (or agy's) file picker, and the Enter then
+        if re.search(r"(?:^|\s)@\S*\Z", stripped) and cli in ("grok", "agy", "codex"):
+            # an @word last opens Grok's (or agy/codex's) file picker, and the Enter then
             # picks a file instead of sending: a space closes it
             text = stripped + " "
         elif cli == "agy" and re.match(r"^/\S+/\S+\Z", stripped):

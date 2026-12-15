@@ -1923,6 +1923,15 @@ class AgyMirrorTest(Base):
         self.assertTrue(chat.answer(ev["rid"], True, answers={q: "Both"}))
         self.assertEqual(self.calls, [(None, "down", False), (None, "down", False),
                                       (None, "enter", False)])
+        # Skip presses its Esc ("esc Skip"), so the form moves on and one can type again
+        self.calls.clear()
+        self.status = "working"
+        chat.mirror_poll()
+        self.status = "blocked"
+        chat.mirror_poll()
+        ev = next(iter(chat.view()["pending"]))
+        chat.answer(ev["rid"], False)
+        self.assertEqual(self.calls, [(None, "esc", False)])
 
     def test_its_trust_question_is_a_card_answered_with_the_arrows(self):
         menu = tc.screen_prompt(AGY_TRUST_SCREEN, "agy")
@@ -2459,16 +2468,53 @@ class UsageTest(Base):
                                        "account": "Personal", "key": "ai-claude-a"}]
         self.mgr.tab_ops = lambda *a, **k: (200, {"ok": True})
         self.mgr.sync_tabs()
-        with open(os.path.join(self.mgr.roster_dir, "ai-claude-a.usage"), "w") as f:
-            json.dump({"rate_limits": {"five_hour": {"used_percentage": 13, "resets_at": 1900000000},
-                                       "seven_day": {"used_percentage": 36.6, "resets_at": 1900500000}},
+        path = os.path.join(self.mgr.roster_dir, "ai-claude-a.usage")
+        with open(path, "w") as f:
+            json.dump({"rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": 1900000000}},
                        "ts": 1800000000}, f)
         self.mgr.create({"cwd": self.dir, "title": "own"})       # a chat with its own claude: Default
+        tc.api(self.mgr, "GET", [], None)          # the first look only learns what the tab says
+        with open(path, "w") as f:                 # the tab's next turn: its limits changed
+            json.dump({"rate_limits": {"five_hour": {"used_percentage": 13, "resets_at": 1900000000},
+                                       "seven_day": {"used_percentage": 36.6, "resets_at": 1900500000}},
+                       "ts": 1800000010}, f)
         got = {(u["cli"], u["account"]): u["windows"] for u in tc.api(self.mgr, "GET", [], None)[1]["usage"]}
         self.assertEqual(list(got), [("claude", ""), ("claude", "Personal")])   # Default first
         self.assertEqual(got[("claude", "Personal")], [{"name": "5h", "pct": 13, "resets": 1900000000},
                                                        {"name": "7d", "pct": 37, "resets": 1900500000}])
         self.assertEqual(got[("claude", "")], [])                # not known yet
+
+    def test_an_idle_tab_redrawing_old_limits_does_not_win(self):
+        """27 tabs on one login: an idle one rewrites the limits of its last
+        turn under a new time. Only a tab whose limits changed is believed,
+        and a reset (lower numbers in the same window) is believed too."""
+        self.mgr.roster_dir = os.path.join(self.dir, "hooks")
+        os.makedirs(self.mgr.roster_dir)
+        self.mgr.tab_hook = lambda tab, text=None, key=None, queue=False, screen=False: {
+            "title": tab, "status": "idle", "transcript": "", "cli": "claude"}
+        self.mgr.tabs_hook = lambda: [{"id": "t1", "title": "busy", "cli": "claude", "account": "", "key": "ai-busy"},
+                                      {"id": "t2", "title": "idle", "cli": "claude", "account": "", "key": "ai-idle"}]
+        self.mgr.tab_ops = lambda *a, **k: (200, {"ok": True})
+        self.mgr.sync_tabs()
+
+        def write(key, pct, ts):
+            with open(os.path.join(self.mgr.roster_dir, key + ".usage"), "w") as f:
+                json.dump({"rate_limits": {"seven_day": {"used_percentage": pct, "resets_at": 1900500000}},
+                           "ts": ts}, f)
+
+        def shown():
+            return [u["windows"] for u in tc.api(self.mgr, "GET", [], None)[1]["usage"]
+                    if u["account"] == ""][0]
+
+        write("ai-busy", 90, 100)
+        write("ai-idle", 43, 100)
+        shown()                                            # first look: learn both
+        write("ai-busy", 91, 200)                          # the busy tab's next turn
+        self.assertEqual(shown()[0]["pct"], 91)
+        write("ai-idle", 43, 300)                          # the idle tab redraws: same old numbers, newer time
+        self.assertEqual(shown()[0]["pct"], 91)
+        write("ai-idle", 5, 400)                           # a reset: the idle tab's next turn says 5
+        self.assertEqual(shown()[0]["pct"], 5)
 
     def test_a_claude_login_with_no_fresh_reading_is_asked(self):
         asked = []
@@ -2880,6 +2926,71 @@ class ScreenMenuTest(Base):
         q = ev["questions"][0]["question"]
         self.assertTrue(self.chat.answer(ev["rid"], True, answers={q: "Yes, I trust this folder"}))
         self.assertEqual(self.keys, ["down", "enter"])
+
+    def test_claude_lowercase_enter_to_confirm_home_trust_menu(self):
+        screen = [
+            "─" * 80,
+            " Accessing workspace:",
+            "",
+            " /home/eason",
+            "",
+            " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not,",
+            " take a moment to review what's in this folder first.",
+            "",
+            " Claude Code'll be able to read, edit, and execute files here. This is your home folder, so Yes lasts for this session only.",
+            "",
+            " Security guide",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " enter to confirm · esc to cancel",
+        ]
+        menu = tc.screen_prompt(screen, "claude")
+        self.assertIsNotNone(menu)
+        self.assertEqual(menu["options"], ["No, exit", "Yes, I trust this folder"])
+        self.assertEqual(menu["numbers"], [None, None])
+        self.assertEqual(menu["selected"], 0)
+        self.assertTrue(menu["question"].startswith("Quick safety check:"), menu["question"])
+
+        self.screen = screen
+        self.status = "blocked"
+        ev = self.card()
+        self.assertIsNotNone(ev)
+        q = ev["questions"][0]["question"]
+        self.assertTrue(self.chat.answer(ev["rid"], True, answers={q: "Yes, I trust this folder"}))
+        self.assertEqual(self.keys, ["down", "enter"])
+
+    def test_screen_menu_matches_are_case_insensitive(self):
+        self.assertEqual(tc._block_left("Will automatically BLOCK THIS REQUEST IN 0:12"), 12)
+        lower_ask = [
+            "────────",
+            " quick safety check: trust?",
+            " Detail line",
+            " ❯ 1. Yes",
+            "   2. no, cancel",
+            " enter to confirm · esc to cancel",
+        ]
+        menu = tc.screen_prompt(lower_ask, "claude")
+        self.assertIsNotNone(menu)
+        self.assertEqual(menu["question"], "quick safety check: trust?")
+        self.assertEqual(self.chat._screen_keys(menu, {"input": {"questions": [{"question": menu["question"]}]}}, False, None), ["2"])
+
+        agy_rows = [
+            " question 1/2: Pick one",
+            " > 1. Alpha",
+            "   2. Beta",
+            "   3. write-in...",
+            " ↑/↓ Navigate · ENTER SELECT · esc Skip",
+        ]
+        agy = tc.screen_prompt(agy_rows, "agy")
+        self.assertIsNotNone(agy)
+        self.assertEqual(agy["question"], "Pick one")
+        self.assertEqual(agy["options"], ["Alpha", "Beta"])
+        self.assertTrue(agy.get("esc_skips"))
+
+        ansi = "──────────\n❯\xa0\x1b[2mtry \"hello\"\x1b[22m\n──────────\n"
+        self.assertEqual(tc.screen_suggestion(ansi), "")
 
     def test_claude_footerless_auto_mode_modal_card(self):
         modal = "\n".join([
