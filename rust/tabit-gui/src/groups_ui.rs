@@ -984,7 +984,7 @@ impl TabitApp {
         }
     }
 
-    fn clear_marks(&mut self) {
+    pub(crate) fn clear_marks(&mut self) {
         for t in &self.tabs {
             remove_class(t.row, "marked");
         }
@@ -1417,6 +1417,32 @@ fn set_row_agent_tip(glyph: *mut c_void, tip: &str) {
         let base = cur.split(" · agent:").next().unwrap_or("");
         gtk_widget_set_tooltip_text(row, cstr(&format!("{base} · agent: {tip}")).as_ptr());
     }
+}
+
+/// Python's tip refresh in `_set_agent_status` (other work or servers run
+/// now): the status glyph, its play/pause image and the row all say
+/// `tip`. False when they did already.
+pub(crate) fn set_agent_tip(glyph: *mut c_void, tip: &str) -> bool {
+    use tabit_vte::gtk::*;
+    extern "C" {
+        fn gtk_widget_get_tooltip_text(w: *mut c_void) -> *mut c_char;
+        fn g_free(p: *mut c_void);
+    }
+    unsafe {
+        let p = gtk_widget_get_tooltip_text(glyph);
+        let cur = ptr_to_string(p);
+        g_free(p as *mut c_void);
+        if cur == tip {
+            return false;
+        }
+        let img = ffi::g_object_get_data(glyph, STATUS_IMG_KEY.as_ptr());
+        gtk_widget_set_tooltip_text(glyph, cstr(tip).as_ptr());
+        if !img.is_null() {
+            gtk_widget_set_tooltip_text(img, cstr(tip).as_ptr());
+        }
+    }
+    set_row_agent_tip(glyph, tip);
+    true
 }
 
 thread_local! {

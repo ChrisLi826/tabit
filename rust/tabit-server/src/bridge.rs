@@ -175,7 +175,7 @@ pub mod mock {
                 .collect();
             Ok(json!({
                 "time": 1_700_000_000u64,
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": tabit_core::version::APP_VERSION,
                 "send": self.send_on,
                 "files": self.files_on,
                 "connect": false,
@@ -267,7 +267,7 @@ pub mod mock {
                 "state" => (
                     200,
                     json!({
-                        "version": env!("CARGO_PKG_VERSION"),
+                        "version": tabit_core::version::APP_VERSION,
                         "update_channel": "stable",
                         "settings": {
                             "ai_use_tmux": true,

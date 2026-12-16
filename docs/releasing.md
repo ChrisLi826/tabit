@@ -60,8 +60,10 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
 2. Bump `APP_VERSION` and set `APP_CODENAME` in `tabit.py` to that English name.
 3. Record history (no candidate pool):  
    `python3 scripts/release-codename.py record vX.Y.Z --name "English Name"`
-4. Set the same name as `APP_CODENAME` in `rust/tabit-core/src/version.rs`, and
-   the version in `rust/Cargo.toml` (then `Cargo.lock`), write
+4. Set the same name as `APP_CODENAME` in `rust/tabit-core/src/version.rs`,
+   the full version as `APP_VERSION` there (with a hotfix's 4th digit,
+   `3.0.6.1`), and the first three digits in `rust/Cargo.toml` (then
+   `Cargo.lock`; Cargo takes no 4th digit), write
    `.release/vX.Y.Z-notes.md`, commit, and push the tag `vX.Y.Z`. Do **not**
    create the GitHub release by hand: the Release workflow
    (`.github/workflows/release-develop.yml`) builds tabit, attaches

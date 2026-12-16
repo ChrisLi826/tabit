@@ -120,7 +120,24 @@ pub fn write_json_atomic(path: &Path, val: &Value, mode: Option<u32>) -> io::Res
     Ok(())
 }
 
+/// Python `_load_settings`' `fits`: whether a value read from the file has
+/// the type of the default it replaces. A hand edit of the wrong type ("11"
+/// for a size) would break every reader, so it reads as the default. Any
+/// number fits a number default, but not true (a bool) and not one past
+/// a billion.
+fn fits_default(default: &Value, v: &Value) -> bool {
+    match default {
+        Value::Number(_) => v.as_f64().is_some_and(|n| -1e9 < n && n < 1e9),
+        Value::Bool(_) => v.is_boolean(),
+        Value::String(_) => v.is_string(),
+        Value::Array(_) => v.is_array(),
+        Value::Object(_) => v.is_object(),
+        Value::Null => v.is_null(),
+    }
+}
+
 /// Load settings JSON merged over defaults, preserving all unknown keys.
+/// A known key whose value has the wrong type keeps its default.
 pub fn load_settings(path: &Path) -> Map<String, Value> {
     let mut out = default_settings();
     let Ok(raw) = fs::read_to_string(path) else {
@@ -129,7 +146,9 @@ pub fn load_settings(path: &Path) -> Map<String, Value> {
     match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Object(map)) => {
             for (k, v) in map {
-                out.insert(k, v);
+                if out.get(&k).is_none_or(|d| fits_default(d, &v)) {
+                    out.insert(k, v);
+                }
             }
         }
         _ => {
@@ -236,6 +255,31 @@ mod tests {
         assert_eq!(reloaded["theme"], "nord");
         assert_eq!(reloaded["update_channel"], "develop");
         assert_eq!(reloaded["custom_ext"]["k"], 42);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wrong_typed_setting_reads_as_its_default() {
+        let dir = temp_dir("types");
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"term_font_size":"11","ui_font_size":true,"term_line_spacing":2,
+               "uploads_keep_days":1e12,"note_wrap":"yes","theme":7,
+               "group_names":[],"collapsed_groups":{},"split_pos":null,
+               "term_font":"Mono","ai_notify":false,"custom":"kept"}"#,
+        )
+        .unwrap();
+        let s = load_settings(&path);
+        let d = default_settings();
+        for k in ["term_font_size", "ui_font_size", "uploads_keep_days", "note_wrap", "theme", "group_names", "collapsed_groups", "split_pos"] {
+            assert_eq!(s[k], d[k], "{k} keeps its default");
+        }
+        // an int where a float is the default fits, as in Python
+        assert_eq!(s["term_line_spacing"], 2);
+        assert_eq!(s["term_font"], "Mono");
+        assert_eq!(s["ai_notify"], false);
+        assert_eq!(s["custom"], "kept", "a key with no default is not checked");
         let _ = fs::remove_dir_all(&dir);
     }
 

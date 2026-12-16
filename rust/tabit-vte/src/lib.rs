@@ -164,6 +164,7 @@ extern "C" {
     fn vte_terminal_paste_clipboard(terminal: *mut c_void);
     fn vte_terminal_get_has_selection(terminal: *mut c_void) -> c_int;
     fn vte_terminal_get_cursor_position(terminal: *mut c_void, col: *mut c_long, row: *mut c_long);
+    fn vte_terminal_get_window_title(terminal: *mut c_void) -> *const c_char;
     fn vte_terminal_set_font_scale(terminal: *mut c_void, scale: c_double);
     fn vte_terminal_get_font_scale(terminal: *mut c_void) -> c_double;
     fn vte_terminal_reset(terminal: *mut c_void, clear_tabstops: c_int, clear_history: c_int);
@@ -575,6 +576,26 @@ impl VteTerminal {
         let mut row = 0;
         unsafe { vte_terminal_get_cursor_position(self.ptr, &mut col, &mut row) };
         (col, row)
+    }
+
+    /// The OSC 0/2 window title the program set ("" when none). The
+    /// string is VTE's own: copied, never freed.
+    pub fn window_title(&self) -> String {
+        Self::window_title_of(self.ptr)
+    }
+
+    /// `window_title` of the VteTerminal at `ptr`, for a signal handler
+    /// that only holds the widget.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)] // a live VteTerminal from its own signal
+    pub fn window_title_of(ptr: *mut c_void) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let p = unsafe { vte_terminal_get_window_title(ptr) };
+        if p.is_null() {
+            return String::new();
+        }
+        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 
     /// Read bottom `n_lines` ending near the cursor row for AI status detection.
@@ -1037,6 +1058,51 @@ mod tests {
         let seen = GOBJECT_WARNINGS.load(Ordering::SeqCst);
         unsafe { g_log_remove_handler(domain.as_ptr(), id) };
         assert_eq!(seen, 0, "VTE logged a GObject warning while freeing a terminal");
+    }
+
+    #[test]
+    fn a_list_rebuilt_by_listbox_clear_can_select_its_old_row_again() {
+        let _guard = GTK_TEST_LOCK.lock().unwrap();
+        if !init_gtk() {
+            return;
+        }
+        let new_list = || unsafe {
+            let lb = gtk::gtk_list_box_new();
+            g_object_ref_sink(lb);
+            let rows = [gtk::gtk_list_box_row_new(), gtk::gtk_list_box_row_new()];
+            for r in rows {
+                g_object_ref_sink(r); // kept while out of the list
+                gtk_container_add(lb, r);
+            }
+            gtk::gtk_list_box_select_row(lb, rows[0]);
+            (lb, rows)
+        };
+        let readd = |lb: *mut c_void, rows: [*mut c_void; 2]| unsafe {
+            for r in rows {
+                gtk_container_add(lb, r);
+            }
+        };
+        unsafe {
+            // GTK alone: the row put back looks selected, the list says
+            // none is, and select_row on it does nothing
+            let (lb, rows) = new_list();
+            gtk::container_clear(lb);
+            readd(lb, rows);
+            assert!(gtk::gtk_list_box_get_selected_row(lb).is_null());
+            assert_ne!(gtk::gtk_list_box_row_is_selected(rows[0]), 0);
+            gtk::gtk_list_box_select_row(lb, rows[0]);
+            assert!(gtk::gtk_list_box_get_selected_row(lb).is_null());
+
+            // listbox_clear: the old row comes back clean and selects
+            let (lb, rows) = new_list();
+            assert_eq!(gtk::listbox_clear(lb), rows[0]);
+            assert_eq!(gtk::gtk_list_box_row_is_selected(rows[0]), 0);
+            readd(lb, rows);
+            gtk::gtk_list_box_select_row(lb, rows[0]);
+            assert_eq!(gtk::gtk_list_box_get_selected_row(lb), rows[0]);
+            assert_eq!(gtk::listbox_clear(lb), rows[0]);
+            assert_eq!(gtk::listbox_clear(lb), ptr::null_mut());
+        }
     }
 
     #[test]

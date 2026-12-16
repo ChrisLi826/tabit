@@ -310,6 +310,29 @@ fn plain_modal_dialog(bottom: &str) -> bool {
         .any(|k| lines[k].trim().ends_with('?'))
 }
 
+/// True while a Claude Code question dialog is at the bottom (Python
+/// `dialog_open`): an option under the cursor and the footer under the
+/// options. Narrower than the blocked pack, which also takes the "accept
+/// edits on" mode line and "Do you want to …" in a reply.
+pub fn dialog_open(text: &str) -> bool {
+    static CURSOR: OnceLock<Regex> = OnceLock::new();
+    static PLAIN_CURSOR: OnceLock<Regex> = OnceLock::new();
+    static FOOT: OnceLock<Regex> = OnceLock::new();
+    static CONFIRM: OnceLock<Regex> = OnceLock::new();
+    let cursor = CURSOR.get_or_init(|| Regex::new(r"(?m)^\s*[❯›>]\s*\d+\.\s").unwrap());
+    let plain = PLAIN_CURSOR.get_or_init(|| Regex::new(r"(?m)^\s*[❯›>]\s+\S").unwrap());
+    let foot = FOOT.get_or_init(|| Regex::new(r"(?mi)^\s*(?:Esc to cancel|Enter to confirm)\b").unwrap());
+    let confirm = CONFIRM.get_or_init(|| Regex::new(r"(?mi)^\s*Enter to confirm\b").unwrap());
+    let bottom = bottom_text(text, BUSY_BOTTOM_LINES);
+    if cursor.is_match(&bottom) && foot.is_match(&bottom) {
+        return true;
+    }
+    if plain.is_match(&bottom) && confirm.is_match(&bottom) {
+        return true;
+    }
+    plain_modal_dialog(&bottom)
+}
+
 /// Parse Antigravity (`agy`) idle background-task lines and footer count from terminal screen text.
 pub fn agy_bg_tasks_from_screen(screen: &str) -> Vec<String> {
     static FOOTER_RE: OnceLock<Regex> = OnceLock::new();
@@ -887,6 +910,46 @@ mod tests {
         let d5 = display_step("idle", &d4, true, 102.0, READY_STABLE_S, false, Some("idle"));
         assert_eq!(d5.ui.as_deref(), Some("idle"));
         assert!(!d5.had_busy_turn);
+    }
+
+    // Claude Code screens from Python tests/test_agent_hooks.py
+    fn hook_foot(prompt: &str, mode: &str) -> String {
+        let rule = "─".repeat(40);
+        format!(
+            "{rule}\n❯ {prompt}\n{rule}\n  ◆ Haiku 5.5 │ ░░░░░░░░░░ 0% 1M │ $0.00\n  w2\n  ⏵⏵ {mode} (shift+tab to cycle) · ← for agents\n"
+        )
+    }
+
+    #[test]
+    fn dialog_open_matches_python_screens() {
+        let dialog = "● Bash(touch /tmp/t)\n  ⎿  Waiting…\n\n Bash command\n  touch /tmp/t\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp from this project\n   3. No\n\n Esc to cancel · Tab to amend\n";
+        let resume = " This conversation has been inactive for 1h 8m and is 269.2k tokens long.\n Resuming it will use about 5% of your 5-hour usage limit.\n\n ❯ 1. Resume\n   2. Start a new conversation  Claude can look this one up\n\n Enter to confirm · Esc to resume\n";
+        let trust = "Accessing workspace:\n\n/home/eason\n\nQuick safety check: Is this a project you created or one you trust?\n\nSecurity guide\n\n> No, exit\n  Yes, I trust this folder\n\nEnter to confirm · Esc to cancel\n";
+        let auto_mode = [
+            "─".repeat(80).as_str(),
+            "  Make auto mode your default permission mode?",
+            "",
+            "  Auto mode lets Claude handle permission prompts automatically. Claude checks",
+            "  each tool call for risky actions and prompt injection before executing,",
+            "  runs the ones it assesses as lower-risk, and blocks the rest.",
+            "",
+            "    Yes, set auto mode as my default permission mode",
+            "  ❯ No, keep bypass permissions",
+            "",
+        ]
+        .join("\n");
+        for s in [dialog, resume, trust, auto_mode.as_str()] {
+            assert!(dialog_open(s), "{s}");
+        }
+        let quiet = format!("\n{}", hook_foot("Write an essay.", "bypass permissions on"));
+        let accept = format!("\n{}", hook_foot("", "accept edits on"));
+        let merge = format!(
+            "● Two agents still run. Do you want to merge once they finish?\n\n{}",
+            hook_foot("", "bypass permissions on")
+        );
+        for s in [quiet, accept, merge, String::new()] {
+            assert!(!dialog_open(&s), "{s}");
+        }
     }
 
     #[test]

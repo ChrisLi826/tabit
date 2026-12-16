@@ -349,6 +349,31 @@ pub fn run_release_upgrade(
     install_release(&release.tag_name, &plan, tmp.path(), &bin, &askpass, &curl_download, progress)
 }
 
+/// The update dialog's install: `run_release_upgrade`, with each line kept
+/// as the shared status so a Settings dialog opened meanwhile can follow
+/// it, and the Restart button armed on success. Worker thread only, while
+/// holding an `InstallGuard`.
+pub fn install_with_status(
+    release: &ReleaseInfo,
+    asset_url: Option<&str>,
+    channel: UpdateChannel,
+    log: &dyn Fn(&str),
+) -> Result<String, String> {
+    let progress = |m: &str| {
+        set_install_status(m);
+        log(m);
+    };
+    let res = run_release_upgrade(release, asset_url, channel, &progress);
+    match &res {
+        Ok(msg) => {
+            mark_install_done(true);
+            set_install_status(&format!("{msg}. Restart tabit to switch."));
+        }
+        Err(e) => set_install_status(&format!("Install failed: {e}")),
+    }
+    res
+}
+
 /// Downloads `url` to a file, with an optional size cap (curl_download in use).
 type FetchFn<'a> = dyn Fn(&str, &Path, Option<u64>) -> Result<(), String> + 'a;
 
@@ -395,23 +420,82 @@ fn install_release(
     let backup = backup_binary(bin).map_err(|e| format!("cannot back up {}: {e}", bin.display()))?;
 
     progress("Running install.sh...");
+    // Python `_update_install`: output and errors in one stream, each line
+    // to `progress` as it comes; stdin closed so sudo cannot wait on a
+    // dead TTY (the password comes only through SUDO_ASKPASS)
+    let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
     let mut cmd = Command::new("sh");
-    cmd.arg("./install.sh").current_dir(&extract_dir);
-    if askpass.is_file() {
-        cmd.env("SUDO_ASKPASS", askpass);
+    cmd.arg("./install.sh")
+        .current_dir(&extract_dir)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .stdin(std::process::Stdio::null())
+        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+        .stderr(writer);
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut helpers = vec![extract_dir.join("sudo_askpass"), askpass.to_path_buf()];
+    helpers.extend(exe_dir.map(|d| d.join("sudo_askpass")));
+    if let Some(helper) = find_askpass(&helpers) {
+        // some sudo builds also need this for -A
+        cmd.env("SUDO_ASKPASS", helper).env("SUDO_ASKPASS_REQUIRE", "force");
     }
-    let inst = cmd.output().map_err(|e| e.to_string())?;
-    if !inst.status.success() {
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // `cmd` holds copies of the pipe's write end: drop them, or the read
+    // below never sees the end of the output
+    drop(cmd);
+    // read on a thread: a process install.sh leaves behind may keep the
+    // pipe open, and the install must still end when install.sh does
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut out = std::io::BufReader::new(reader);
+        let mut line = Vec::new();
+        while std::io::BufRead::read_until(&mut out, b'\n', &mut line).unwrap_or(0) > 0 {
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            if !text.is_empty() && tx.send(text).is_err() {
+                return;
+            }
+            line.clear();
+        }
+    });
+    let mut ended: Option<std::time::Instant> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(text) => progress(&text),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if ended.is_none() && child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                    ended = Some(std::time::Instant::now());
+                }
+                // install.sh is done: its last lines get a second, then go on
+                if ended.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
         // put the old binary back so a failed update never leaves tabit broken
         if let Some(ref b) = backup {
             let _ = fs::copy(b, bin);
         }
-        return Err(String::from_utf8_lossy(&inst.stderr).trim().to_string());
+        let code = status.code().map_or_else(|| "a signal".to_string(), |c| c.to_string());
+        return Err(format!("install.sh failed with exit code {code} (password cancelled or apt error?)"));
     }
     Ok(match backup {
         Some(b) => format!("Installed {tag} (previous binary kept as {})", b.display()),
         None => format!("Installed {tag}"),
     })
+}
+
+/// Python `_sudo_askpass_path`: the first executable password helper of
+/// `candidates` (the release's own, the installed one, the one beside
+/// this program).
+fn find_askpass(candidates: &[PathBuf]) -> Option<&Path> {
+    use std::os::unix::fs::PermissionsExt;
+    candidates
+        .iter()
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .map(PathBuf::as_path)
 }
 
 /// The update tab's widgets as plain addresses, so a worker thread can carry
@@ -424,7 +508,6 @@ struct UpdateUi {
     checking: Arc<AtomicBool>,
     status: usize,
     check_btn: usize,
-    install_btn: usize,
     notes_btn: usize,
     restart_btn: usize,
     /// a check found a release: Python shows Release Notes (and its
@@ -440,8 +523,7 @@ impl UpdateUi {
         }
     }
 
-    /// GTK thread only: both buttons are off while an install runs; Check is
-    /// also off while a check runs.
+    /// GTK thread only: Check is off while an install or a check runs.
     fn refresh_buttons(&self) {
         if !self.alive.load(Ordering::Acquire) {
             return;
@@ -451,28 +533,11 @@ impl UpdateUi {
         let done = install_done();
         unsafe {
             gtk_widget_set_sensitive(self.check_btn as *mut c_void, i32::from(!installing && !checking));
-            gtk_widget_set_sensitive(self.install_btn as *mut c_void, i32::from(!installing));
             let found = self.found.load(Ordering::Acquire);
-            tabit_vte::gtk::gtk_widget_set_visible(self.install_btn as *mut c_void, i32::from(found || installing));
             tabit_vte::gtk::gtk_widget_set_visible(self.notes_btn as *mut c_void, i32::from(found));
             gtk_widget_set_sensitive(self.restart_btn as *mut c_void, i32::from(done && !installing));
             tabit_vte::gtk::gtk_widget_set_visible(self.restart_btn as *mut c_void, i32::from(done && !installing));
         }
-    }
-
-    /// Any thread: show `msg` once the GTK thread is idle.
-    fn post_status(&self, msg: String) {
-        let ui = self.clone();
-        idle_add(move || ui.set_status(&msg));
-    }
-
-    /// Any thread: show `msg` and update the buttons once the GTK thread is idle.
-    fn post_done(&self, msg: String) {
-        let ui = self.clone();
-        idle_add(move || {
-            ui.set_status(&msg);
-            ui.refresh_buttons();
-        });
     }
 }
 
@@ -721,20 +786,25 @@ where
 
     let ver_lbl = crate::ui_util::label_left("");
     unsafe {
-        uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>{}</b>", tabit_core::version::version_label(env!("CARGO_PKG_VERSION")))).as_ptr());
+        uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>{}</b>", tabit_core::version::version_label(tabit_core::version::APP_VERSION))).as_ptr());
     }
     let status_lbl = crate::ui_util::label_left("");
+    // wrapped: a long release name must not push Settings off the screen
+    unsafe {
+        uf::gtk_label_set_line_wrap(status_lbl, 1);
+        gtk_label_set_width_chars(status_lbl, 36);
+        uf::gtk_label_set_max_width_chars(status_lbl, 50);
+    }
     const RESP_RESTART: libc::c_int = 100;
     let check_btn = unsafe { gtk_button_new_with_label(cstr("Check for Updates").as_ptr()) };
     unsafe { gtk_widget_set_tooltip_text(check_btn, cstr("Check GitHub releases for the latest version").as_ptr()) };
-    let upgrade_btn = unsafe { gtk_button_new_with_label(cstr("Install Selected Channel Release").as_ptr()) };
     let notes_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f4dc} Release Notes").as_ptr()) };
     let restart_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f680} Restart tabit Now").as_ptr()) };
     unsafe {
         add_class(restart_btn, "suggested-action");
         gtk_widget_set_tooltip_text(restart_btn, cstr("Restart tabit to switch to the installed release").as_ptr());
     }
-    for b in [upgrade_btn, notes_btn, restart_btn] {
+    for b in [notes_btn, restart_btn] {
         unsafe { tabit_vte::gtk::gtk_widget_set_no_show_all(b, 1) };
     }
 
@@ -745,7 +815,6 @@ where
         checking: Arc::new(AtomicBool::new(false)),
         status: status_lbl as usize,
         check_btn: check_btn as usize,
-        install_btn: upgrade_btn as usize,
         notes_btn: notes_btn as usize,
         restart_btn: restart_btn as usize,
         found: Arc::new(AtomicBool::new(false)),
@@ -754,11 +823,13 @@ where
     connect_void(restart_btn, "clicked", move || {
         unsafe { gtk_dialog_response(dlg_restart as *mut c_void, RESP_RESTART) };
     });
-    // (channel, release, asset): a check made on one channel never installs on another
+    // (channel, release, asset): Release Notes shows a check's release only on its channel
     type Found = Option<(String, ReleaseInfo, Option<String>)>;
     let found_rel: Arc<Mutex<Found>> = Arc::new(Mutex::new(None));
     let f1 = Arc::clone(&found_rel);
     let ui1 = ui.clone();
+    // Python: the check writes the status line, then opens the update (or
+    // switch) dialog, or says "Already Up to Date"; the install runs there
     connect_void(check_btn, "clicked", move || {
         if ui1.checking.swap(true, Ordering::AcqRel) {
             return;
@@ -766,70 +837,28 @@ where
         let sel = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
         ui1.set_status(&format!("Checking {sel} releases on GitHub..."));
         ui1.refresh_buttons();
-        let ui = ui1.clone();
-        let found = Arc::clone(&f1);
-        std::thread::spawn(move || {
-            let msg = match check_latest_for_channel(&sel) {
-                Ok(Some((rel, asset))) => {
-                    let msg = format!("Latest on {sel}: {}", rel.tag_name);
-                    *found.lock().unwrap_or_else(PoisonError::into_inner) = Some((sel.clone(), rel, asset));
+        let (ui, found, ch) = (ui1.clone(), Arc::clone(&f1), sel.clone());
+        let notify = move |ev: crate::update_dialog::Event<'_>| match ev {
+            crate::update_dialog::Event::Checked { status, found: rel } => {
+                if let Some((rel, asset)) = rel {
+                    *found.lock().unwrap_or_else(PoisonError::into_inner) = Some((ch.clone(), rel.clone(), asset.clone()));
                     ui.found.store(true, Ordering::Release);
-                    msg
                 }
-                Ok(None) => "No releases found for channel".to_string(),
-                Err(e) => format!("Error: {e}"),
-            };
-            ui.checking.store(false, Ordering::Release);
-            ui.post_done(msg);
-        });
-    });
-
-    let f2 = Arc::clone(&found_rel);
-    let ui2 = ui.clone();
-    connect_void(upgrade_btn, "clicked", move || {
-        let Some(guard) = InstallGuard::try_start() else {
-            ui2.set_status("An update is already running.");
-            return;
+                ui.checking.store(false, Ordering::Release);
+                ui.set_status(status);
+                ui.refresh_buttons();
+            }
+            crate::update_dialog::Event::Installed(line) => {
+                ui.set_status(line);
+                ui.refresh_buttons();
+            }
+            // the About button's restart, which also keeps the chosen channel
+            crate::update_dialog::Event::Restart => unsafe {
+                gtk_dialog_response(dlg_restart as *mut c_void, RESP_RESTART)
+            },
         };
-        ui2.refresh_buttons();
-        ui2.set_status("Starting update...");
-        let sel = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
-        let cached = f2
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .filter(|(ch, _, _)| *ch == sel)
-            .map(|(_, rel, asset)| (rel, asset));
-        let ui = ui2.clone();
-        std::thread::spawn(move || {
-            let msg = {
-                // held until the install ends, then freed before the buttons come back
-                let _guard = guard;
-                let progress = |m: &str| {
-                    set_install_status(m);
-                    ui.post_status(m.to_string());
-                };
-                let item = cached.or_else(|| {
-                    progress(&format!("Checking {sel} releases on GitHub..."));
-                    check_latest_for_channel(&sel).ok().flatten()
-                });
-                let msg = match item {
-                    None => "Could not resolve release".to_string(),
-                    Some((rel, asset)) => {
-                        match run_release_upgrade(&rel, asset.as_deref(), normalize_update_channel(&sel), &progress) {
-                            Ok(msg) => {
-                                mark_install_done(true);
-                                format!("{msg}. Restart tabit to switch.")
-                            }
-                            Err(e) => format!("Install failed: {e}"),
-                        }
-                    }
-                };
-                set_install_status(&msg);
-                msg
-            };
-            ui.post_done(msg);
-        });
+        let owner = crate::update_dialog::Owner::new(dlg, Arc::clone(&ui1.alive), Arc::new(notify));
+        crate::update_dialog::check(owner, sel, true);
     });
 
     // Python "Release Notes": the checked release, else the latest one
@@ -878,9 +907,6 @@ where
     unsafe {
         gtk_box_pack_start(ch_box, crate::ui_util::label_left("Release channel:"), 0, 0, 0);
         gtk_box_pack_start(ch_box, combo_ch, 0, 0, 0);
-        // the Rust build installs a release itself (Python does it from
-        // its update dialog)
-        gtk_box_pack_start(ch_box, upgrade_btn, 0, 0, 0);
         gtk_box_pack_start(ch_box, restart_btn, 0, 0, 0);
     }
 
@@ -1130,6 +1156,7 @@ extern "C" {
     fn gtk_editable_set_editable(e: *mut c_void, on: libc::c_int);
     fn gtk_frame_new(label: *const libc::c_char) -> *mut c_void;
     fn gtk_dialog_set_default_response(d: *mut c_void, r: libc::c_int);
+    fn gtk_label_set_width_chars(l: *mut c_void, n: libc::c_int);
 }
 
 #[cfg(test)]
@@ -1411,6 +1438,7 @@ mod tests {
         );
         let sums = format!("{}  {ASSET}\n", sha256_file(&tgz).unwrap());
         let tmp = PrivateTempDir::new_in(&std::env::temp_dir(), "tabit-update-test").unwrap();
+        let lines = std::cell::RefCell::new(Vec::new());
         let err = install_release(
             "v3",
             &native_plan(),
@@ -1418,10 +1446,12 @@ mod tests {
             &bin,
             &work.path().join("no-askpass"),
             &local_fetch(&tgz, &sums),
-            &|_| {},
+            &|m| lines.borrow_mut().push(m.to_string()),
         )
         .unwrap_err();
-        assert_eq!(err, "nope");
+        assert_eq!(err, "install.sh failed with exit code 3 (password cancelled or apt error?)");
+        // the script's own output reaches the log, errors included
+        assert_eq!(lines.borrow().last().map(String::as_str), Some("nope"));
         assert_eq!(fs::read_to_string(&bin).unwrap(), "old");
     }
 
@@ -1456,5 +1486,45 @@ mod tests {
                 "Running install.sh...".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn install_script_output_streams_with_pythons_env() {
+        let work = PrivateTempDir::new_in(&std::env::temp_dir(), "tabit-inst-work").unwrap();
+        let askpass = work.path().join("askpass");
+        fs::write(&askpass, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = "#!/bin/sh\necho \"front=$DEBIAN_FRONTEND\"\n\
+                      echo \"askpass=$SUDO_ASKPASS require=$SUDO_ASKPASS_REQUIRE\"\n\
+                      read x && echo \"stdin=$x\"\necho oops >&2\n";
+        let tgz = make_release(work.path(), script);
+        let sums = format!("{}  {ASSET}\n", sha256_file(&tgz).unwrap());
+        let tmp = PrivateTempDir::new_in(&std::env::temp_dir(), "tabit-update-test").unwrap();
+        let lines = std::cell::RefCell::new(Vec::new());
+        install_release(
+            "v3",
+            &native_plan(),
+            tmp.path(),
+            &work.path().join("tabit"),
+            &askpass,
+            &local_fetch(&tgz, &sums),
+            &|m| lines.borrow_mut().push(m.to_string()),
+        )
+        .unwrap();
+        let lines = lines.into_inner();
+        let after = lines.iter().position(|l| l == "Running install.sh...").unwrap();
+        assert_eq!(
+            lines[after + 1..],
+            [
+                "front=noninteractive".to_string(),
+                format!("askpass={} require=force", askpass.display()),
+                "oops".to_string(),
+            ]
+        );
+        // only executable files count as a password helper
+        let plain = work.path().join("plain");
+        fs::write(&plain, "").unwrap();
+        assert_eq!(find_askpass(&[plain.clone(), askpass.clone()]), Some(askpass.as_path()));
+        assert_eq!(find_askpass(&[plain]), None);
     }
 }

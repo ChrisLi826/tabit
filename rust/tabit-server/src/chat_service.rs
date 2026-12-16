@@ -4085,6 +4085,14 @@ when you have read it.",
                 let (claude, codex) = self.usage.logins();
                 let have = if cli == "codex" { codex } else { claude };
                 if !have.iter().any(|(n, _)| n == a) {
+                    // a folder with no program in it: a login never finished
+                    let bin = self.bridge.share_dir().join(format!("{cli}-accounts")).join(a).join("bin").join(&cli);
+                    if !a.contains('/') && !a.starts_with('.') && bin.parent().and_then(|b| b.parent()).is_some_and(|d| d.is_dir()) {
+                        return Err((400, json!({ "error": format!(
+                            "{} account “{a}” is not set up: {} is missing or cannot run. Add the account again in Settings > AI.",
+                            ai_label(&cli), bin.display()
+                        ) })));
+                    }
                     return Err((400, json!({ "error": format!("no such {} account", ai_label(&cli)) })));
                 }
             }

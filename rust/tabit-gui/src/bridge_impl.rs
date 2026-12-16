@@ -17,6 +17,10 @@ pub enum GuiCommand {
     Snapshot,
     Screen {
         id: String,
+        color: bool,
+        back: usize,
+        /// the (cols, rows) the phone asked for (`wanted_room`)
+        want: Option<(i64, i64)>,
     },
     Act {
         id: String,
@@ -367,16 +371,18 @@ impl TabitBridge for GtkTabitBridge {
         id: &str,
         color: bool,
         back: usize,
-        _cols: Option<u16>,
-        _rows: Option<u16>,
+        cols: Option<u16>,
+        rows: Option<u16>,
     ) -> (u16, Value) {
-        let (code, mut out) = self.call(GuiCommand::Screen { id: id.to_string() });
-        if code == 200 {
-            if let Some(obj) = out.as_object_mut() {
-                if let Some(sess) = obj.remove("_tmux_session").and_then(|v| v.as_str().map(str::to_string)) {
-                    if let Some(lines) = crate::session::tmux_capture_pane(&sess, color, back) {
-                        obj.insert("lines".into(), json!(lines));
-                    }
+        let want = cols.zip(rows).map(|(c, r)| (i64::from(c), i64::from(r)));
+        let (code, mut out) = self.call(GuiCommand::Screen { id: id.to_string(), color, back, want });
+        // Python `do_GET` screen: a tmux tab's coloured pane, asked of tmux
+        // here, on this thread, so a slow tmux never freezes tabit
+        if let Some(obj) = out.as_object_mut() {
+            if let Some(sess) = obj.remove("_tmux_session").and_then(|v| v.as_str().map(str::to_string)) {
+                if let Some(Value::Object(pane)) = crate::session::tmux_pane_ansi(&sess, back) {
+                    obj.remove("lines");
+                    obj.extend(pane);
                 }
             }
         }
@@ -535,6 +541,198 @@ impl TabitBridge for GtkTabitBridge {
         let res = Self::dispatch_on_idle(move || render_svg_to_png(&owned, size)).ok()?;
         self.png_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, res.clone());
         res
+    }
+}
+
+/// How long a pane keeps the size a phone gave it after the phone stops
+/// asking for its screen (Python `_remote_arm_restore`).
+const PHONE_ROOM_KEEP_MS: u32 = 45_000;
+
+extern "C" {
+    fn gtk_widget_get_allocation(w: *mut libc::c_void, a: *mut tabit_vte::gtk::GtkAllocation);
+}
+
+/// The phone's side of the tabs, on the GTK thread: the screen route, the
+/// pane sizes it asks for and "seen" (Python `_remote_screen`,
+/// `_remote_grow_agent`, `_remote_ack`).
+impl crate::app::TabitApp {
+    fn tab_term(&self, idx: usize) -> Option<&tabit_vte::VteTerminal> {
+        match &self.tabs[idx].content {
+            Some(crate::app::TabContent::Terminal(tp)) => Some(&tp.term),
+            _ => None,
+        }
+    }
+
+    /// Shown on the desk now (the pane is the window's size).
+    fn tab_on_desktop(&self, idx: usize) -> bool {
+        self.active_tab.as_deref() == Some(self.tabs[idx].id.as_str())
+    }
+
+    /// Python `_remote_screen`: the last screenful of a terminal tab for a
+    /// phone, with its colours when `color`, and `back` lines of its
+    /// scrollback above. A tmux tab's colours come from tmux, which the
+    /// server's thread asks (`_tmux_session` in the reply), never this one.
+    pub(crate) fn remote_screen(&mut self, id: &str, color: bool, back: usize, want: Option<(i64, i64)>) -> (u16, Value) {
+        use crate::session::{remote_cursor, term_history_ends, term_history_text, term_pager_rows, term_tail_ansi, term_tail_text};
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id && !t.saved.is_note()) else {
+            return (404, json!({ "error": "no such terminal tab" }));
+        };
+        let tmux = if color { self.tabs[idx].saved.tmux_session() } else { None };
+        // a fullscreen agent left at VTE's 80x24 has room for a few lines
+        // on a phone: give the pane the size the phone says fits
+        if tmux.is_some() && self.tabs[idx].saved.is_ai() && self.tab_term(idx).is_some() {
+            self.remote_grow_agent(idx, want);
+        }
+        let term = self.tab_term(idx);
+        // a pager redraws its own screen to scroll back: only that screen
+        let pager = if tmux.is_none() { term.map_or(0, term_pager_rows) as usize } else { 0 };
+        let back = if pager > 0 { 0 } else { back };
+        let tail = pager.max(60);
+        let mut coloured = if color && tmux.is_none() { term.and_then(|t| term_tail_ansi(t, tail)) } else { None };
+        let mut nohist = true;
+        match (coloured.as_mut(), term) {
+            (Some((lines, ansi)), Some(t)) if back > 0 => {
+                // older lines without colours: reading colours is slow
+                let (above, top) = term_history_text(t, 60, back);
+                nohist = top;
+                lines.splice(0..0, above.iter().cloned());
+                ansi.splice(0..0, above);
+            }
+            (_, Some(t)) => nohist = term_history_ends(t, 60),
+            _ => {}
+        }
+        let (mut lines, mut ansi) = match coloured {
+            Some((l, a)) => (l, Some(a)),
+            None => (term.map(|t| term_tail_text(t, tail)).unwrap_or_default(), None),
+        };
+        if pager > 0 {
+            lines.drain(..lines.len().saturating_sub(pager));
+            if let Some(a) = ansi.as_mut() {
+                a.drain(..a.len().saturating_sub(pager));
+            }
+            nohist = true;
+        }
+        let cursor = term.and_then(|t| remote_cursor(t, &mut lines));
+        let t = &self.tabs[idx];
+        let status = if t.saved.is_ai() && !t.last_status.is_empty() { t.last_status.as_str() } else { "unknown" };
+        let mut out = json!({
+            "id": t.id,
+            "title": t.saved.label,
+            "sub": crate::chrome::shown_sub(&t.saved),
+            "ai_status": status,
+        });
+        if let Some((col, rows)) = cursor {
+            out["cursor"] = json!([col, 0]);
+            out["rows"] = json!(rows);
+        }
+        match (ansi, term) {
+            (Some(mut a), Some(term)) => {
+                // line for line with the text, the cursor's blank line too
+                a.resize(a.len().max(lines.len()), String::new());
+                out["ansi"] = json!(a.iter().map(|l| format!("{l}\n")).collect::<String>());
+                out["nohist"] = json!(nohist);
+                out["cols"] = json!((term.column_count() as i64).max(1));
+            }
+            _ => out["lines"] = json!(lines),
+        }
+        if let Some(sess) = tmux {
+            out["_tmux_session"] = json!(sess);
+        }
+        (200, out)
+    }
+
+    /// Python `_remote_grow_agent`: an agent's pane takes the phone's size
+    /// while the phone reads it, unless it is on the desk; every other tab
+    /// gets back the size it had.
+    fn remote_grow_agent(&mut self, idx: usize, want: Option<(i64, i64)>) {
+        self.remote_restore_phone_rooms(idx);
+        let on_desktop = self.tab_on_desktop(idx);
+        let crate::app::TabEntry { content, phone_room, .. } = &mut self.tabs[idx];
+        let Some(crate::app::TabContent::Terminal(tp)) = content else { return };
+        let term = &tp.term;
+        let (cols, rows) = (term.column_count() as i64, term.row_count() as i64);
+        if on_desktop {
+            // the widget may be larger than the pty (the size never got
+            // applied): catch up, but never put a phone size on the window
+            phone_room.forget();
+            let mut a = tabit_vte::gtk::GtkAllocation::default();
+            unsafe { gtk_widget_get_allocation(term.as_ptr(), &mut a) };
+            let (cw, ch) = (term.char_width() as i64, term.char_height() as i64);
+            if a.width > 40 && a.height > 40 && cw > 0 && ch > 0 {
+                let want_c = ((a.width as i64 - 2) / cw).max(2);
+                let want_r = ((a.height as i64 - 2) / ch).max(1);
+                if want_r > rows + 2 || want_c > cols + 2 {
+                    term.set_size(want_c as libc::c_long, want_r as libc::c_long);
+                }
+            }
+            return;
+        }
+        if let Some(room) = crate::session::agent_room(cols, rows, false, want, phone_room.room.is_some()) {
+            if phone_room.saved.is_none() {
+                phone_room.saved = Some(crate::session::room_to_save(cols, rows));
+            }
+            term.set_size(room.0 as libc::c_long, room.1 as libc::c_long);
+            phone_room.room = Some(room);
+        }
+        // still on this tab: no size back while it polls
+        if want.is_some() && phone_room.room.is_some() {
+            self.remote_arm_restore(idx);
+        }
+    }
+
+    /// Python `_remote_restore_one`: the size this tab had before the
+    /// phone sized it.
+    fn remote_restore_one(&mut self, idx: usize) {
+        let Some((cols, rows)) = self.tabs[idx].phone_room.saved else { return };
+        if !self.tab_on_desktop(idx) {
+            if let Some(term) = self.tab_term(idx) {
+                term.set_size(cols as libc::c_long, rows as libc::c_long);
+            }
+        }
+        self.tabs[idx].phone_room.forget();
+    }
+
+    fn remote_restore_phone_rooms(&mut self, keep: usize) {
+        for i in 0..self.tabs.len() {
+            if i != keep && self.tabs[i].phone_room.saved.is_some() {
+                self.remote_restore_one(i);
+            }
+        }
+    }
+
+    /// If the phone stops asking, the tab gets its old size back.
+    fn remote_arm_restore(&mut self, idx: usize) {
+        let room = &mut self.tabs[idx].phone_room;
+        room.gen = room.gen.wrapping_add(1);
+        let (gen, id) = (room.gen, self.tabs[idx].id.clone());
+        tabit_vte::events::timeout_add(PHONE_ROOM_KEEP_MS, move || {
+            let Some(app) = crate::chrome::app_rc() else { return false };
+            let Ok(mut m) = app.try_borrow_mut() else { return true };
+            if let Some(i) = m.tabs.iter().position(|t| t.id == id && t.phone_room.gen == gen) {
+                m.remote_restore_one(i);
+            }
+            false
+        });
+    }
+
+    /// Python `_remote_ack`: the phone opened or answered this tab, so its
+    /// "ready" has been seen. Once, like a click on the tab: it is marked
+    /// seen outright, as the desk's selection does (`display_step`), and a
+    /// new ready needs a new busy turn.
+    pub(crate) fn remote_ack(&mut self, idx: usize) {
+        let t = &mut self.tabs[idx];
+        if t.last_status != "ready" {
+            return;
+        }
+        t.ai_tracker.display.ui = Some("idle".to_string());
+        t.ai_tracker.display.had_busy_turn = false;
+        t.ai_tracker.last_status = "idle".to_string();
+        t.last_status = "idle".to_string();
+        t.needs_ack = false;
+        crate::groups_ui::set_agent_status(t.status_lbl, "idle");
+        let id = t.id.clone();
+        self.toasts_status_changes(vec![(id, "ready".into(), "idle".into())]);
+        self.refresh_group_ai_summaries();
     }
 }
 

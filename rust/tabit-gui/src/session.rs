@@ -152,10 +152,6 @@ impl SavedTab {
         }
     }
 
-    pub fn is_connect(&self) -> bool {
-        self.icon == "tabit-connect-tmux"
-    }
-
     pub fn tmux_session(&self) -> Option<String> {
         if self.argv.first().map(String::as_str) == Some("tmux") {
             if let Some(pos) = self.argv.iter().position(|a| a == "-s" || a == "-t") {
@@ -382,25 +378,442 @@ pub fn spawn_argv_for(argv: &[String]) -> Vec<String> {
     argv.to_vec()
 }
 
-/// Capture tmux pane content with ANSI escapes (`tmux capture-pane -p -e`)
-/// or plain text for remote `/api/tabs/<id>/screen`.
-pub fn tmux_capture_pane(session: &str, ansi: bool, back_lines: usize) -> Option<Vec<String>> {
+// ---- the phone's screen route (Python `_remote_screen` and helpers) ----
+
+/// Run a program for at most `limit`: (exit ok, stdout as bytes). None
+/// when it could not start or ran out of time. Bytes, so a big pane
+/// capture is cut before it is decoded.
+fn run_bytes_timeout(cmd: &mut Command, limit: std::time::Duration) -> Option<(bool, Vec<u8>)> {
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut so = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut so, &mut b);
+        b
+    });
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some((status.success(), reader.join().unwrap_or_default()))
+}
+
+/// What tmux says of a pane: its size, the cursor (None while the program
+/// hides it: agents draw their own) and whether the alternate screen is on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PaneInfo {
+    pub cols: i64,
+    pub rows: i64,
+    pub cursor: Option<(i64, i64)>,
+    pub full: bool,
+}
+
+/// `#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag}
+/// #{alternate_on}` as `display-message` prints it.
+pub fn parse_pane_info(out: &str) -> Option<PaneInfo> {
+    let f: Vec<&str> = out.split_whitespace().collect();
+    let num = |i: usize| f.get(i).and_then(|v| v.parse::<i64>().ok());
+    let (cols, rows) = (num(0)?, num(1)?);
+    let cursor = if f.get(4) == Some(&"1") { Some((num(2)?, num(3)?)) } else { None };
+    Some(PaneInfo { cols, rows, cursor, full: f.get(5) == Some(&"1") })
+}
+
+/// The newest `max` bytes as text (a character cut in two at the start
+/// reads as U+FFFD, as Python's "replace").
+pub fn tail_text_of(bytes: &[u8], max: usize) -> String {
+    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(max)..]).into_owned()
+}
+
+/// Python `_tmux_pane_ansi`: a tmux pane's text with its SGR codes
+/// (`capture-pane -e`), its size and cursor. `back`: that many lines of
+/// tmux history above it too (agents draw inline, so their old output is
+/// there), unless a program has the alternate screen: Claude's fullscreen
+/// view keeps its old lines itself. Run on the server's thread.
+pub fn tmux_pane_ansi(session: &str, back: usize) -> Option<Value> {
+    let sock = tmux_sock(session);
     let target = tmux_exact(session);
-    let mut args = vec!["capture-pane", "-p", "-t", target.as_str()];
-    if ansi {
-        args.push("-e");
+    let fmt = "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on}";
+    let (ok, out) = run_bytes_timeout(
+        Command::new("tmux").args(&sock).args(["display-message", "-p", "-t", &target, fmt]),
+        std::time::Duration::from_secs(2),
+    )?;
+    let info = parse_pane_info(&String::from_utf8_lossy(&out)).filter(|_| ok)?;
+    let start = format!("-{back}");
+    let mut args = vec!["capture-pane", "-p", "-e", "-t", target.as_str()];
+    if back > 0 && !info.full {
+        args.extend(["-S", start.as_str()]);
     }
-    let start_flag;
-    if back_lines > 0 {
-        start_flag = format!("-{back_lines}");
-        args.extend(["-S", &start_flag]);
-    }
-    let out = Command::new("tmux").args(tmux_sock(session)).args(&args).output().ok()?;
-    if !out.status.success() {
+    let (ok, ansi) = run_bytes_timeout(Command::new("tmux").args(&sock).args(&args), std::time::Duration::from_secs(3))?;
+    if !ok {
         return None;
     }
-    let txt = String::from_utf8_lossy(&out.stdout);
-    Some(txt.lines().map(str::to_string).collect())
+    Some(json!({
+        // keep the newest part if it is huge
+        "ansi": tail_text_of(&ansi, 600_000),
+        "cols": info.cols,
+        "rows": info.rows,
+        "back": if info.full { 0 } else { back },
+        "nohist": info.full,
+        "cursor": info.cursor.map(|(x, y)| json!([x, y])),
+    }))
+}
+
+/// The size a phone gave a tab's pane, to give back when it stops asking
+/// (Python `_remote_saved_room`, `_remote_phone_room`). `gen` voids a
+/// restore timer armed before.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PhoneRoom {
+    pub saved: Option<(i64, i64)>,
+    pub room: Option<(i64, i64)>,
+    pub gen: u32,
+}
+
+impl PhoneRoom {
+    /// Python `_remote_drop_phone_room`.
+    pub fn forget(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
+        self.saved = None;
+        self.room = None;
+    }
+}
+
+/// Python `_remote_room_to_save`: the size to put back when the phone
+/// leaves the tab. 42x40 was a phone size that drew a narrow column; a tab
+/// not shown had VTE's 80x24 before that.
+pub fn room_to_save(cols: i64, rows: i64) -> (i64, i64) {
+    if (cols, rows) == (42, 40) {
+        (80, 24)
+    } else {
+        (cols, rows)
+    }
+}
+
+/// Python `_remote_agent_room`: the size to give an agent's pane, or None
+/// to leave it alone. Only a pane still at VTE's 80x24, the old 42x40, or
+/// a size this phone gave it takes the phone's size; a pane on the desk
+/// stays the window's size.
+pub fn agent_room(cols: i64, rows: i64, on_desktop: bool, want: Option<(i64, i64)>, phone_owned: bool) -> Option<(i64, i64)> {
+    let want = want?;
+    if on_desktop || cols < 2 || rows < 2 {
+        return None;
+    }
+    if !(phone_owned || matches!((cols, rows), (80, 24) | (42, 40))) {
+        return None;
+    }
+    if (cols - want.0).abs() <= 1 && (rows - want.1).abs() <= 1 {
+        return None;
+    }
+    Some(want)
+}
+
+/// The programs that page (Python `_PAGERS`).
+pub const PAGERS: [&str; 4] = ["less", "more", "most", "man"];
+
+/// Field `i` after the name in a /proc stat line (0 = state, 1 = ppid,
+/// 2 = process group).
+fn stat_field(stat: &str, i: usize) -> Option<i32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(i)?.parse().ok()
+}
+
+/// Python `_term_pager_rows`'s look: whether a pager runs in foreground
+/// process group `fg` (git log runs less as its child; `cat f | less`
+/// makes it the leader's sibling). `read` gives a /proc file. At most 16
+/// processes are looked at.
+pub fn pager_in_fg(fg: i32, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    let kids = |pid: i32| -> Vec<i32> {
+        read(&format!("/proc/{pid}/task/{pid}/children"))
+            .map(|c| c.split_whitespace().filter_map(|x| x.parse().ok()).collect())
+            .unwrap_or_default()
+    };
+    let mut todo = vec![fg];
+    if let Some(ppid) = read(&format!("/proc/{fg}/stat")).and_then(|s| stat_field(&s, 1)) {
+        todo.extend(kids(ppid).into_iter().filter(|&c| c != fg));
+    }
+    let mut looked = 0;
+    while let Some(pid) = todo.pop() {
+        if looked >= 16 {
+            break;
+        }
+        looked += 1;
+        let Some(stat) = read(&format!("/proc/{pid}/stat")) else { continue };
+        if stat_field(&stat, 2) != Some(fg) {
+            continue;
+        }
+        let name = match (stat.find('('), stat.rfind(')')) {
+            (Some(a), Some(b)) if a < b => &stat[a + 1..b],
+            _ => continue,
+        };
+        if PAGERS.contains(&name) {
+            return true;
+        }
+        todo.extend(kids(pid));
+    }
+    false
+}
+
+/// One cell's colours, 8 bits a channel: (fore, back).
+pub type CellRgb = ((u8, u8, u8), (u8, u8, u8));
+
+/// Python `_term_tail_ansi`'s drawing: the text, and the same lines with
+/// SGR colour codes. The commonest colours are the default ones and get
+/// no code. `attrs` has one entry per character of `text`. Trailing blank
+/// lines go, as `text.rstrip()`; the last `max_lines` are kept.
+pub fn sgr_lines(text: &str, attrs: &[CellRgb], max_lines: usize) -> (Vec<String>, Vec<String>) {
+    // the commonest of each, the first seen on a tie (Python's max)
+    let commonest = |pick: &dyn Fn(&CellRgb) -> (u8, u8, u8)| {
+        let mut count: Vec<((u8, u8, u8), usize)> = Vec::new();
+        for a in attrs {
+            let k = pick(a);
+            match count.iter_mut().find(|(c, _)| *c == k) {
+                Some((_, n)) => *n += 1,
+                None => count.push((k, 1)),
+            }
+        }
+        let best = count.iter().map(|(_, n)| *n).max();
+        count.into_iter().find(|(_, n)| Some(*n) == best).map(|(c, _)| c)
+    };
+    let fg0 = commonest(&|a| a.0);
+    let bg0 = commonest(&|a| a.1);
+    let (mut plain, mut ansi) = (vec![String::new()], vec![String::new()]);
+    let mut now: Option<String> = None;
+    for (ch, a) in text.chars().zip(attrs) {
+        let (p, s) = (plain.last_mut().unwrap(), ansi.last_mut().unwrap());
+        if ch == '\n' {
+            if now.take().is_some() {
+                s.push_str("\x1b[0m");
+            }
+            plain.push(String::new());
+            ansi.push(String::new());
+            continue;
+        }
+        let mut codes = Vec::new();
+        if Some(a.0) != fg0 {
+            codes.push(format!("38;2;{};{};{}", a.0 .0, a.0 .1, a.0 .2));
+        }
+        if Some(a.1) != bg0 {
+            codes.push(format!("48;2;{};{};{}", a.1 .0, a.1 .1, a.1 .2));
+        }
+        let sgr = (!codes.is_empty()).then(|| codes.join(";"));
+        if sgr != now {
+            match &sgr {
+                None => s.push_str("\x1b[0m"),
+                Some(c) => s.push_str(&format!("\x1b[0;{c}m")),
+            }
+            now = sgr;
+        }
+        p.push(ch);
+        s.push(ch);
+    }
+    if now.is_some() {
+        ansi.last_mut().unwrap().push_str("\x1b[0m");
+    }
+    while plain.last().is_some_and(|l| l.trim().is_empty()) {
+        plain.pop();
+        ansi.pop();
+    }
+    let cut = plain.len().saturating_sub(max_lines);
+    (plain.split_off(cut), ansi.split_off(cut))
+}
+
+/// One attribute per character, from VTE's list that has one per
+/// character or (some versions) one per UTF-8 byte; None when it fits
+/// neither.
+pub fn attrs_per_char(text: &str, attrs: Vec<CellRgb>) -> Option<Vec<CellRgb>> {
+    if attrs.len() == text.chars().count() {
+        return Some(attrs);
+    }
+    if attrs.len() != text.len() {
+        return None;
+    }
+    Some(text.char_indices().map(|(i, _)| attrs[i]).collect())
+}
+
+#[repr(C)]
+struct PangoColor {
+    red: u16,
+    green: u16,
+    blue: u16,
+}
+
+/// VTE's `VteCharAttributes` (vteterminal.h): the last field holds the
+/// underline:1, strikethrough:1 and columns:4 bits.
+#[repr(C)]
+struct VteCharAttributes {
+    row: libc::c_long,
+    column: libc::c_long,
+    fore: PangoColor,
+    back: PangoColor,
+    bits: libc::c_uint,
+}
+
+#[repr(C)]
+struct GArray {
+    data: *mut libc::c_char,
+    len: libc::c_uint,
+}
+
+extern "C" {
+    fn g_array_new(zero_terminated: libc::c_int, clear: libc::c_int, element_size: libc::c_uint) -> *mut GArray;
+    fn g_array_free(array: *mut GArray, free_segment: libc::c_int) -> *mut libc::c_char;
+    fn g_free(p: *mut libc::c_void);
+    #[link_name = "vte_terminal_get_text_range"]
+    fn vte_text_range_with_attrs(
+        terminal: *mut libc::c_void,
+        start_row: libc::c_long,
+        start_col: libc::c_long,
+        end_row: libc::c_long,
+        end_col: libc::c_long,
+        is_selected: *const libc::c_void,
+        user_data: *const libc::c_void,
+        attributes: *mut GArray,
+    ) -> *mut libc::c_char;
+    fn vte_terminal_get_pty(terminal: *mut libc::c_void) -> *mut libc::c_void;
+    fn vte_pty_get_fd(pty: *mut libc::c_void) -> libc::c_int;
+    fn gtk_adjustment_get_lower(adjustment: *mut libc::c_void) -> libc::c_double;
+}
+
+/// Python `_term_tail_ansi`: the recent text of a plain tab with its
+/// colours as tabit draws them: (lines, the same lines with SGR codes).
+/// None when VTE gives no colours (VTE 0.76+ fills no attribute list).
+pub fn term_tail_ansi(term: &tabit_vte::VteTerminal, max_lines: usize) -> Option<(Vec<String>, Vec<String>)> {
+    let (_col, crow) = term.cursor_position();
+    let end_col = (term.column_count() - 1).max(0);
+    let start = (crow - max_lines as libc::c_long + 1).max(0);
+    let end = crow + term.row_count().max(16);
+    let (text, attrs) = unsafe {
+        let arr = g_array_new(0, 0, std::mem::size_of::<VteCharAttributes>() as libc::c_uint);
+        if arr.is_null() {
+            return None;
+        }
+        let raw = vte_text_range_with_attrs(term.as_ptr(), start, 0, end, end_col, std::ptr::null(), std::ptr::null(), arr);
+        let text = (!raw.is_null()).then(|| std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned());
+        if !raw.is_null() {
+            g_free(raw.cast());
+        }
+        let cells: &[VteCharAttributes] = if (*arr).data.is_null() || (*arr).len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts((*arr).data as *const VteCharAttributes, (*arr).len as usize)
+        };
+        let rgb = |c: &PangoColor| ((c.red >> 8) as u8, (c.green >> 8) as u8, (c.blue >> 8) as u8);
+        let attrs: Vec<CellRgb> = cells.iter().map(|a| (rgb(&a.fore), rgb(&a.back))).collect();
+        g_array_free(arr, 1);
+        (text?, attrs)
+    };
+    if text.is_empty() || attrs.is_empty() {
+        return None;
+    }
+    let attrs = attrs_per_char(&text, attrs)?;
+    Some(sgr_lines(&text, &attrs, max_lines))
+}
+
+/// The first row of a tab's scrollback (the scroll bar's lower end).
+fn scroll_top(term: &tabit_vte::VteTerminal) -> libc::c_long {
+    let adj = term.vadjustment();
+    if adj.is_null() {
+        0
+    } else {
+        unsafe { gtk_adjustment_get_lower(adj) as libc::c_long }
+    }
+}
+
+/// Python `_term_history_text`: up to `back` rows of a plain tab's
+/// scrollback above its last `below` lines, as text, and whether they
+/// reach the top of the scrollback.
+pub fn term_history_text(term: &tabit_vte::VteTerminal, below: i64, back: usize) -> (Vec<String>, bool) {
+    let (_col, crow) = term.cursor_position();
+    let first = scroll_top(term);
+    let end_col = (term.column_count() - 1).max(0);
+    let end = crow - below as libc::c_long;
+    let start = first.max(end - back as libc::c_long + 1);
+    if end < start {
+        return (Vec::new(), true);
+    }
+    let Some(text) = term.text_range(start, 0, end, end_col) else {
+        return (Vec::new(), true);
+    };
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop(); // the last row's own line end
+    }
+    (lines, start <= first)
+}
+
+/// Python `_term_history_ends`: the last `wanted` lines already reach the
+/// top of the tab's scrollback, so there is nothing more to load above.
+pub fn term_history_ends(term: &tabit_vte::VteTerminal, wanted: i64) -> bool {
+    let (_col, crow) = term.cursor_position();
+    crow - wanted as libc::c_long + 1 <= scroll_top(term)
+}
+
+/// Python `_term_tail_text`: up to `max_lines` lines up to the cursor and
+/// a screen below it, without trailing blank lines. Never the whole
+/// scrollback.
+pub fn term_tail_text(term: &tabit_vte::VteTerminal, max_lines: usize) -> Vec<String> {
+    let (_col, crow) = term.cursor_position();
+    let start = (crow - max_lines as libc::c_long + 1).max(0);
+    let end_col = (term.column_count() - 1).max(0);
+    let text = term
+        .text_range(start, 0, crow + term.row_count().max(16), end_col)
+        .unwrap_or_else(|| term.bottom_lines(max_lines).join("\n"));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let cut = lines.len().saturating_sub(max_lines);
+    lines.split_off(cut)
+}
+
+/// Python `_remote_cursor`: the cursor of a plain tab's text as the phone
+/// page reads it, (column, rows from the end). When the cursor row is a
+/// blank last line, an empty line is added to `lines` for it. None when
+/// VTE gives no text: no cursor rather than a wrong one.
+pub fn remote_cursor(term: &tabit_vte::VteTerminal, lines: &mut Vec<String>) -> Option<(i64, usize)> {
+    let (col, crow) = term.cursor_position();
+    let end_col = (term.column_count() - 1).max(0);
+    let text = term.text_range(crow, 0, crow + term.row_count().max(16), end_col)?;
+    // VTE gives a long line that wrapped as one line, so the column counts
+    // from the start of that line, not of the screen row
+    let mut r = crow;
+    while r > 0 && r > crow - 50 {
+        match term.text_range(r - 1, 0, r, end_col) {
+            Some(pair) if !pair.contains('\n') => r -= 1,
+            _ => break,
+        }
+    }
+    let col = col as i64 + (crow - r) as i64 * (end_col as i64 + 1);
+    let mut rows: Vec<&str> = text.lines().collect();
+    while rows.last().is_some_and(|l| l.trim().is_empty()) {
+        rows.pop();
+    }
+    if rows.is_empty() {
+        lines.push(String::new());
+    }
+    Some((col, rows.len().max(1)))
+}
+
+/// Python `_term_pager_rows`: the screen's height when a pager runs in
+/// front in this tab, else 0. Only the foreground job counts: a pager
+/// stopped in the background draws nothing.
+pub fn term_pager_rows(term: &tabit_vte::VteTerminal) -> i64 {
+    let pty = unsafe { vte_terminal_get_pty(term.as_ptr()) };
+    if pty.is_null() {
+        return 0;
+    }
+    let fg = unsafe { libc::tcgetpgrp(vte_pty_get_fd(pty)) };
+    if fg <= 0 || !pager_in_fg(fg, &|p| fs::read_to_string(p).ok()) {
+        return 0;
+    }
+    (term.row_count() as i64).max(1)
 }
 
 /// A `-t` target that names exactly this session. A bare `-t NAME` falls
@@ -435,15 +848,18 @@ pub fn tmux_sock_with(name: &str, mut has: impl FnMut(&[&str]) -> bool) -> Vec<S
     sock.iter().map(|s| s.to_string()).collect()
 }
 
-/// `tmux_sock_with`, asking the real servers.
+/// How long one tmux call may take when it runs on the GTK thread: a hung
+/// tmux server must not freeze the window.
+pub const TMUX_GTK_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `tmux_sock_with`, asking the real servers. A server that does not answer
+/// in time counts as "not there", as an error does in Python: the next
+/// socket is asked, then the tabit socket is the answer.
 pub fn tmux_sock(name: &str) -> Vec<String> {
     let target = tmux_exact(name);
     tmux_sock_with(name, |sock| {
-        crate::ai_launch::run_timeout(
-            Command::new("tmux").args(sock).args(["has-session", "-t", &target]),
-            std::time::Duration::from_secs(2),
-        )
-        .is_some_and(|(ok, _)| ok)
+        crate::ai_launch::run_timeout(Command::new("tmux").args(sock).args(["has-session", "-t", &target]), TMUX_GTK_LIMIT)
+            .is_some_and(|(ok, _)| ok)
     })
 }
 
@@ -459,17 +875,15 @@ pub fn tmux_lines(args: &[&str]) -> Vec<String> {
 /// Bring a scrolled-up tmux tab back to the bottom before typing into it
 /// from afar (Python `_tmux_unscroll`): in copy mode tmux takes keys as its
 /// own commands, so the text never reaches the program.
+/// Each tmux call gets TMUX_GTK_LIMIT; one that runs out counts as "not
+/// scrolled" and the text goes on, as an error does in Python.
 pub fn tmux_unscroll(session: &str) {
     let target = tmux_exact(session);
     let sock = tmux_sock(session);
-    let in_mode = Command::new("tmux")
-        .args(&sock)
-        .args(["display-message", "-p", "-t", &target, "#{pane_in_mode}"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
-        .unwrap_or(false);
+    let run = |args: &[&str]| crate::ai_launch::run_timeout(Command::new("tmux").args(&sock).args(args), TMUX_GTK_LIMIT);
+    let in_mode = run(&["display-message", "-p", "-t", &target, "#{pane_in_mode}"]).is_some_and(|(ok, out)| ok && out.trim() == "1");
     if in_mode {
-        let _ = Command::new("tmux").args(&sock).args(["send-keys", "-X", "-t", &target, "cancel"]).output();
+        let _ = run(&["send-keys", "-X", "-t", &target, "cancel"]);
     }
 }
 
@@ -943,6 +1357,22 @@ pub fn ai_accounts_in(root: &Path, prog: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The program of account `name` under `root` (`<root>/<name>/bin/<prog>`),
+/// or why it cannot be used. A folder with no program in it (a login
+/// that was never finished) gets its own message, not a plain "no such".
+pub fn ai_account_cli(root: &Path, prog: &str, name: &str) -> Result<String, String> {
+    if let Some((_, cli)) = ai_accounts_in(root, prog).into_iter().find(|(n, _)| n == name) {
+        return Ok(cli);
+    }
+    let who = if prog == "codex" { "Codex" } else { "Claude" };
+    let dir = root.join(name);
+    if !name.is_empty() && !name.contains('/') && !name.starts_with('.') && dir.is_dir() {
+        let bin = dir.join("bin").join(prog);
+        return Err(format!("{who} account “{name}” is not set up: {} is missing or cannot run. Add the account again in Settings > AI.", bin.display()));
+    }
+    Err(format!("no {who} account “{name}”"))
+}
+
 /// The account a CLI path runs (`<root>/<name>/bin/<prog>`), or None for
 /// the program itself (Python `_ai_account_of`).
 pub fn ai_account_of_in(root: &Path, cli: &str) -> Option<String> {
@@ -1083,6 +1513,24 @@ fn find_file_containing(dir: &Path, needle: &str, depth: usize) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_sessions_file_gives_no_tabs_and_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("tabit-sess-ro-{}-{}", std::process::id(), generate_tab_id()));
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("sessions.json");
+        fs::write(&p, r#"[{"label":"x","argv":["/bin/sh"]}]"#).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads it anyway: nothing to check then
+        if fs::read(&p).is_err() {
+            let (tabs, unreadable) = load_saved_tabs(&p);
+            assert!(tabs.is_empty() && unreadable, "the restore opens a shell and does not save over it");
+        }
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(load_saved_tabs(&p).0.len(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn shell_tabs_save_no_sub() {
@@ -1400,6 +1848,122 @@ mod tests {
         assert_eq!(ai_account_of_in(&root, "claude"), None);
         assert_eq!(ai_account_of_in(&root, "/usr/bin/claude"), None);
         assert!(ai_accounts_in(&root.join("none"), "claude").is_empty());
+        // the program to switch to, or a plain reason
+        assert_eq!(ai_account_cli(&root, "claude", "work"), Ok(accts[0].1.clone()));
+        fs::create_dir_all(root.join("half")).unwrap(); // a login never finished: no bin/claude
+        for n in ["half", "broken"] {
+            let why = ai_account_cli(&root, "claude", n).unwrap_err();
+            assert!(why.starts_with(&format!("Claude account “{n}” is not set up: ")), "{why}");
+            assert!(why.contains(&format!("{n}/bin/claude is missing or cannot run")), "{why}");
+        }
+        assert_eq!(ai_account_cli(&root, "claude", "gone"), Err("no Claude account “gone”".to_string()));
+        assert_eq!(ai_account_cli(&root, "codex", "../x"), Err("no Codex account “../x”".to_string()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_hung_tmux_server_counts_as_not_there() {
+        // each probe runs out after TMUX_GTK_LIMIT; the answer is the one
+        // an error gives: the tabit socket
+        let t0 = std::time::Instant::now();
+        let got = tmux_sock_with("ai-x", |_| {
+            crate::ai_launch::run_timeout(Command::new("sleep").arg("30"), TMUX_GTK_LIMIT).is_some_and(|(ok, _)| ok)
+        });
+        assert_eq!(got, ["-L", "tabit"]);
+        assert!(t0.elapsed() < TMUX_GTK_LIMIT * 2 + std::time::Duration::from_millis(900), "{:?}", t0.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    #[test]
+    fn pane_info_reads_size_cursor_and_alternate_screen() {
+        assert_eq!(
+            parse_pane_info("80 24 3 5 1 0\n"),
+            Some(PaneInfo { cols: 80, rows: 24, cursor: Some((3, 5)), full: false })
+        );
+        // a hidden cursor (agents draw their own); Claude's fullscreen view
+        assert_eq!(parse_pane_info("120 40 0 0 0 1"), Some(PaneInfo { cols: 120, rows: 40, cursor: None, full: true }));
+        assert_eq!(parse_pane_info("no server"), None);
+        assert_eq!(parse_pane_info(""), None);
+    }
+
+    #[test]
+    fn a_big_capture_keeps_its_newest_bytes_without_breaking_a_character() {
+        let b = "é".repeat(10).into_bytes(); // 2 bytes each
+        assert_eq!(tail_text_of(&b, 4), "éé");
+        assert_eq!(tail_text_of(&b, 3), "\u{fffd}é");
+        assert_eq!(tail_text_of(b"abc", 600_000), "abc");
+    }
+
+    #[test]
+    fn phone_room_rules_follow_python() {
+        // the old phone size goes back to VTE's default
+        assert_eq!(room_to_save(42, 40), (80, 24));
+        assert_eq!(room_to_save(100, 30), (100, 30));
+        let want = Some((50, 30));
+        assert_eq!(agent_room(80, 24, false, want, false), want);
+        assert_eq!(agent_room(42, 40, false, want, false), want);
+        // a pane on the desk, or one the window sized, is not squeezed
+        assert_eq!(agent_room(80, 24, true, want, false), None);
+        assert_eq!(agent_room(140, 50, false, want, false), None);
+        // a size this phone gave it may change again
+        assert_eq!(agent_room(60, 30, false, want, true), want);
+        // close enough already, or nothing asked
+        assert_eq!(agent_room(51, 29, false, want, true), None);
+        assert_eq!(agent_room(80, 24, false, None, false), None);
+        assert_eq!(agent_room(1, 24, false, want, false), None);
+        let mut r = PhoneRoom { saved: Some((80, 24)), room: Some((50, 30)), gen: 3 };
+        r.forget();
+        assert_eq!(r, PhoneRoom { saved: None, room: None, gen: 4 });
+    }
+
+    #[test]
+    fn a_pager_is_found_in_the_foreground_group_only() {
+        use std::collections::HashMap;
+        // shell 100 runs `git log` (200, group 200) whose child is less
+        // (201); `cat f | less` puts less (301) beside cat (300)
+        let files: HashMap<String, String> = [
+            ("/proc/200/stat", "200 (git) S 100 200 100"),
+            ("/proc/200/task/200/children", "201"),
+            ("/proc/201/stat", "201 (less) S 200 200 100"),
+            ("/proc/100/task/100/children", "200 300 301"),
+            ("/proc/300/stat", "300 (cat) S 100 300 100"),
+            ("/proc/301/stat", "301 (less) S 100 300 100"),
+            ("/proc/400/stat", "400 (vim (x)) S 100 400 100"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let read = |p: &str| files.get(p).cloned();
+        assert!(pager_in_fg(200, &read));
+        assert!(pager_in_fg(300, &read));
+        // less of group 300 does not count for group 200's sibling look
+        assert!(!pager_in_fg(400, &read));
+        assert!(!pager_in_fg(999, &read));
+    }
+
+    #[test]
+    fn sgr_lines_code_only_the_colours_that_are_not_the_default() {
+        let (w, k, r) = ((200, 200, 200), (0, 0, 0), (255, 0, 0));
+        let text = "ab\ncd\n\n";
+        let attrs = vec![(w, k), (r, k), (w, k), (w, k), (w, r), (w, k), (w, k), (w, k)];
+        let (plain, ansi) = sgr_lines(text, &attrs, 60);
+        assert_eq!(plain, vec!["ab", "cd"]);
+        assert_eq!(ansi, vec!["a\x1b[0;38;2;255;0;0mb\x1b[0m", "c\x1b[0;48;2;255;0;0md\x1b[0m"]);
+        // only the last lines are kept
+        let (plain, ansi) = sgr_lines(text, &attrs, 1);
+        assert_eq!((plain.len(), ansi.len()), (1, 1));
+        assert_eq!(plain[0], "cd");
+    }
+
+    #[test]
+    fn vte_attributes_per_byte_become_one_per_character() {
+        let (a, b) = (((1, 1, 1), (0, 0, 0)), ((2, 2, 2), (0, 0, 0)));
+        assert_eq!(attrs_per_char("xé", vec![a, b]), Some(vec![a, b]));
+        assert_eq!(attrs_per_char("xé", vec![a, b, b]), Some(vec![a, b]));
+        assert_eq!(attrs_per_char("xé", vec![a]), None);
     }
 }

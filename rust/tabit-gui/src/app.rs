@@ -12,7 +12,7 @@ use crate::session::{
     resolve_tab_transcript, spawn_argv_for, ssh_tool_dir, ssh_tool_envs,
     should_kill_tmux_on_close,
     tmux_kill_session, write_saved_tabs, QuickCmd, SavedTab, ai_resume_session, argv_with_resume,
-    clear_hook_files, ai_account_of_in, ai_accounts_in, ai_accounts_root, claude_session_saved, cli_prog,
+    clear_hook_files, ai_account_cli, ai_account_of_in, ai_accounts_in, ai_accounts_root, claude_session_saved, cli_prog,
     parse_ai_cmd,
 };
 use crate::settings_dialog::{
@@ -69,6 +69,7 @@ pub(crate) mod glue;
 extern "C" {
     fn gtk_menu_item_set_submenu(item: *mut c_void, submenu: *mut c_void);
     fn gtk_widget_set_sensitive(widget: *mut c_void, sensitive: c_int);
+    fn gtk_list_box_unselect_all(listbox: *mut c_void);
 }
 
 /// What a sleeping AI tab shows under its name (Python `_ai_mark_asleep`).
@@ -123,8 +124,9 @@ pub fn main_window() -> Option<*mut c_void> {
 fn manifests() -> &'static ManifestStore {
     static STORE: OnceLock<ManifestStore> = OnceLock::new();
     STORE.get_or_init(|| {
+        // newer manifests in the cache dir win (Python keeps them there)
         let dir = resolve_data_dir().join("agent-detection");
-        ManifestStore::load(Some(&dir), None)
+        ManifestStore::load(Some(&dir), Some(&config_dir().join("agent-detection")))
     })
 }
 
@@ -158,6 +160,12 @@ pub struct TabEntry {
     /// Pending texts waiting behind an in-flight paste+Enter timer, so two
     /// rapid sends never land in the same box before Enter fires.
     pub typing_queue: Option<VecDeque<String>>,
+    /// When Esc from the phone or a chat stopped a Claude turn: Claude puts
+    /// that message back in its box, so the next send empties it first
+    /// (Python `_tg_box_back`).
+    pub box_back: Option<std::time::Instant>,
+    /// The size a phone gave its pane, and the one to give back.
+    pub phone_room: crate::session::PhoneRoom,
 }
 
 impl TabEntry {
@@ -449,6 +457,11 @@ impl TabitApp {
             gtk_window_present(win);
         }
         app.borrow().sync_chat_button();
+        // Python checks for updates once a week at startup. Test launches
+        // (--no-remote) skip it: no GitHub call, no dialog.
+        if !no_remote {
+            crate::update_dialog::weekly_check();
+        }
     }
 
     fn connect_ui_signals(app: &Rc<RefCell<TabitApp>>) {
@@ -464,6 +477,8 @@ impl TabitApp {
             if let Ok(mut m) = a_del.try_borrow_mut() {
                 m.on_quit();
             }
+            // the window is destroyed after this: callbacks stop here
+            crate::chrome::begin_quit();
             unsafe { gtk_main_quit() };
             false
         });
@@ -579,6 +594,14 @@ impl TabitApp {
                         return Ok(remote_update_check(body));
                     }
                 }
+                // the update's checks that wait on GitHub and sudo run here too
+                if let GuiCommand::Admin { op, body } = &cmd {
+                    if op == "update" {
+                        if let Some(refused) = remote_update_precheck(body) {
+                            return Ok(refused);
+                        }
+                    }
+                }
                 GtkTabitBridge::dispatch_on_idle(move || {
                     GTK_APP.with(|cell| {
                         let b = cell.borrow();
@@ -638,7 +661,9 @@ impl TabitApp {
     pub fn restore_sessions(&mut self) {
         let (saved, unreadable) = load_saved_tabs(&self.cfg_dir.join("sessions.json"));
         self.sessions_unreadable = unreadable;
-        if saved.is_empty() && !unreadable {
+        // no tab to restore, also from a sessions.json that cannot be read
+        // (it is not saved over then): Python opens a shell
+        if saved.is_empty() {
             // Python `_on_add_shell`: "shell", its subtitle the live folder
             let def = SavedTab {
                 label: "shell".to_string(),
@@ -748,6 +773,12 @@ impl TabitApp {
             false
         });
 
+        // Python `_cwd_wanted`: a folder that is not there now (a disk not
+        // mounted) starts the tab in home, but stays its folder until it
+        // moves somewhere else
+        if !saved.is_note() && !saved.cwd.is_empty() && !std::path::Path::new(&expand_tilde(&saved.cwd)).is_dir() {
+            self.chrome.cwd_wanted.insert(id.clone(), saved.cwd.clone());
+        }
         let content = if saved.is_note() {
             let wrap = self
                 .settings
@@ -790,6 +821,8 @@ impl TabitApp {
             last_busy: 0.0,
             held_lines: Vec::new(),
             typing_queue: None,
+            box_back: None,
+            phone_room: Default::default(),
         });
         id
     }
@@ -825,14 +858,30 @@ impl TabitApp {
 
         let id_exit = id.to_string();
         connect_int(pane.term.as_ptr(), "child-exited", move |_status| {
-            GTK_APP.with(|cell| {
-                if let Some(ref rc) = *cell.borrow() {
-                    if let Ok(mut app) = rc.try_borrow_mut() {
-                        app.mark_exited(&id_exit);
-                    }
-                }
-            });
+            // a terminal freed on quit says its child exited too: skip it
+            // then, its row is already destroyed (app_rc gives None)
+            let Some(rc) = crate::chrome::app_rc() else { return };
+            let Ok(mut app) = rc.try_borrow_mut() else { return };
+            app.mark_exited(&id_exit);
         });
+
+        if saved.is_ai() {
+            // AI status: output time, the OSC title, and Esc / Ctrl+C
+            let term_ptr = pane.term.as_ptr();
+            let id_out = id.to_string();
+            connect_void(term_ptr, "contents-changed", move || crate::ai_monitor::on_ai_output(&id_out));
+            let id_title = id.to_string();
+            let vte = term_ptr as usize;
+            connect_void(term_ptr, "window-title-changed", move || {
+                let title = tabit_vte::VteTerminal::window_title_of(vte as *mut c_void);
+                crate::ai_monitor::on_ai_title(&id_title, title);
+            });
+            let id_key = id.to_string();
+            connect_event(term_ptr, "key-press-event", move |ev| {
+                crate::ai_monitor::on_ai_key(&id_key, ev);
+                false
+            });
+        }
 
         let spawn_argv = spawn_argv_for(&saved.argv);
         let cwd_raw = expand_tilde(&saved.cwd);
@@ -875,8 +924,17 @@ impl TabitApp {
     pub fn rebuild_sidebar(&mut self) {
         // a group's tabs sit together (groups_ui)
         self.normalize_group_order();
+        // the rows go out and come back: the selection is cleared on the
+        // way out (listbox_clear says why) and the same row selected again
+        // below. A header is built anew, so it is found by its colour.
+        let sel = unsafe { tabit_vte::gtk::gtk_list_box_get_selected_row(self.listbox) };
+        let sel_tab = self.tabs.iter().any(|t| t.row == sel).then_some(sel);
+        let sel_header = all_group_colors()
+            .iter()
+            .map(|(c, _)| c.clone())
+            .find(|c| !sel.is_null() && crate::groups_ui::header_row_of(c) == Some(sel));
         crate::groups_ui::forget_headers();
-        container_clear(self.listbox);
+        tabit_vte::gtk::listbox_clear(self.listbox);
         let filter = self.filter_text.to_ascii_lowercase();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for t in &self.tabs {
@@ -916,6 +974,18 @@ impl TabitApp {
             }
         }
         unsafe { gtk_widget_show_all(self.listbox) };
+        // the row selected before, else the shown tab's row (it was
+        // selected before a filter or a fold hid it); a hidden row stays
+        // unselected. No scroll: the list only put back what it had.
+        let shown = self.active_tab.as_deref().and_then(|id| self.tabs.iter().find(|t| t.id == id)).map(|t| t.row);
+        let in_list = |r: &*mut c_void| unsafe { gtk_widget_get_parent(*r) } == self.listbox;
+        let again = [sel_tab, sel_header.and_then(|c| crate::groups_ui::header_row_of(&c)), shown]
+            .into_iter()
+            .flatten()
+            .find(in_list);
+        if let Some(row) = again {
+            crate::chrome::select_row_quietly(self.listbox, row);
+        }
         self.refresh_group_ai_summaries();
     }
 
@@ -929,6 +999,10 @@ impl TabitApp {
 
     pub fn on_row_selected(&mut self, row: *mut c_void) {
         let Some(idx) = self.tabs.iter().position(|t| t.row == row) else {
+            // a group header: Python drops the Ctrl+click marks here too
+            if !self.chrome.picked.is_empty() {
+                self.clear_marks();
+            }
             return;
         };
         let id = self.tabs[idx].id.clone();
@@ -1038,6 +1112,11 @@ impl TabitApp {
             }
         }
         crate::groups_ui::forget_row(removed.row);
+        // its in-app card and its desktop popup are about a tab that
+        // will not be there to open (Python `_clear_toasts_for` + close)
+        self.toasts_tab_closed(id);
+        self.chrome.picked.remove(id);
+        self.chrome.cwd_wanted.remove(id);
         removed.content = None;
         unsafe {
             gtk_widget_destroy(removed.row);
@@ -1135,41 +1214,13 @@ impl TabitApp {
     }
 
     pub fn tick_ai_monitor(&mut self) {
-        let store = manifests();
-        let selected_id = self.active_tab.clone();
+        // hook files are checked between ticks (started on the first tick)
+        crate::ai_monitor::start_hook_poll();
+        let win_active = crate::ai_monitor::window_active(self.win);
         // (tab id, before, now) for the in-app cards (toasts.rs)
         let mut changes: Vec<(String, String, String)> = Vec::new();
-
-        for t in &mut self.tabs {
-            if !t.saved.is_ai() {
-                continue;
-            }
-            let is_sel = selected_id.as_deref() == Some(t.id.as_str());
-            let key = t.hook_key();
-            let cli = t.cli_hint().to_string();
-            let asleep = t.saved.asleep;
-            let exited = t.exited;
-            let prev_st = t.last_status.clone();
-            let st = t.ai_tracker.update_lazy(
-                store,
-                &cli,
-                Some(key.as_str()),
-                || match &t.content {
-                    Some(TabContent::Terminal(tp)) => tp.term.bottom_lines(18),
-                    _ => Vec::new(),
-                },
-                is_sel,
-                exited,
-                asleep,
-            );
-            if st == "working" {
-                t.last_busy = wall_secs();
-            }
-            if st != prev_st {
-                set_status_glyph(t.status_lbl, &st);
-                changes.push((t.id.clone(), prev_st, st.clone()));
-                t.last_status = st;
-            }
+        for idx in 0..self.tabs.len() {
+            changes.extend(self.tick_ai_tab(idx, win_active));
         }
         self.toasts_status_changes(changes);
         self.refresh_group_ai_summaries();
@@ -1194,6 +1245,68 @@ impl TabitApp {
                     self.pressure_guard.slept(now);
                 }
             }
+        }
+    }
+
+    /// A status look at AI tab `idx`: (tab id, before, now) when it changed.
+    fn tick_ai_tab(&mut self, idx: usize, win_active: bool) -> Option<(String, String, String)> {
+        let store = manifests();
+        let t = &mut self.tabs[idx];
+        if !t.saved.is_ai() {
+            return None;
+        }
+        // selected means watched, which a tab in a window behind something
+        // else is not: without this it never reaches ready
+        let is_sel = win_active && self.active_tab.as_deref() == Some(t.id.as_str());
+        let key = t.hook_key();
+        let prog = crate::ai_launch::ai_cli_path_of(&t.saved.argv).map(|(cli, _)| cli);
+        let kind = tabit_core::agent_detect::agent_kind(prog.as_deref(), &t.saved.argv);
+        let tmux = t.saved.tmux_session();
+        let look = crate::ai_monitor::AiLook {
+            kind,
+            argv: &t.saved.argv,
+            hook_key: Some(key.as_str()),
+            esc_ends_turn: crate::ai_monitor::esc_ends_turn(&t.saved.argv),
+            selected: is_sel,
+            exited: t.exited,
+            asleep: t.saved.asleep,
+        };
+        let prev_st = t.last_status.clone();
+        let content = &t.content;
+        let st = t.ai_tracker.update(
+            store,
+            &look,
+            &hooks_dir(),
+            || match content {
+                Some(TabContent::Terminal(tp)) => crate::ai_monitor::ai_tail_text(&tp.term),
+                _ => String::new(),
+            },
+            || tmux.as_deref().is_some_and(crate::ai_monitor::tmux_pane_in_mode),
+        );
+        if st == "working" {
+            t.last_busy = wall_secs();
+        }
+        if st == prev_st {
+            return None;
+        }
+        if st == "working" {
+            t.box_back = None; // a turn began: the box went with it (Python `_tg_box_back`)
+        }
+        set_status_glyph(t.status_lbl, &st);
+        t.last_status = st.clone();
+        Some((t.id.clone(), prev_st, st))
+    }
+
+    /// Status looks at these AI tabs now (output, a title, a hook file).
+    pub(crate) fn ai_status_now(&mut self, idxs: &[usize]) {
+        if idxs.is_empty() {
+            return;
+        }
+        let win_active = crate::ai_monitor::window_active(self.win);
+        let changes: Vec<_> = idxs.iter().filter_map(|&i| self.tick_ai_tab(i, win_active)).collect();
+        if !changes.is_empty() {
+            self.toasts_status_changes(changes);
+            self.refresh_group_ai_summaries();
         }
     }
 
@@ -1969,7 +2082,8 @@ impl TabitApp {
 
     /// Python `_place_tab_row`: a new tab goes right under the focused one,
     /// and (`join_group`, a tab opened here, not from the phone) into its
-    /// group too, which opens if it was folded.
+    /// group too, which opens if it was folded, and is shown. From the
+    /// phone it is neither selected nor shown.
     fn create_tab_placed(&mut self, mut saved: SavedTab, join_group: bool) -> String {
         let anchor = self.active_tab.as_deref().and_then(|a| self.tabs.iter().position(|t| t.id == a));
         if join_group && saved.color.is_none() {
@@ -1981,11 +2095,15 @@ impl TabitApp {
         let id = self.add_tab(saved, true);
         move_last_after(&mut self.tabs, anchor);
         self.rebuild_sidebar();
-        if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-            unsafe { gtk_list_box_select_row(self.listbox, row) };
+        // opened from the phone or a chat: the desk keeps the tab it shows
+        // (Python `_remote_placing`)
+        if join_group {
+            if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
+                unsafe { gtk_list_box_select_row(self.listbox, row) };
+            }
+            self.chrome_tab_shown(&id);
+            self.mount_tab(&id);
         }
-        self.chrome_tab_shown(&id);
-        self.mount_tab(&id);
         self.save_state_soon();
         id
     }
@@ -2310,7 +2428,8 @@ impl TabitApp {
 
     pub fn save_state_soon(&mut self) {
         if !self.sessions_unreadable {
-            let tabs = tabs_to_save(self.tabs.iter().map(|t| (&t.saved, t.exited)));
+            let live = self.live_saved_tabs();
+            let tabs = tabs_to_save(live.iter().map(|(s, exited)| (s, *exited)));
             write_saved_tabs(&self.cfg_dir.join("sessions.json"), &tabs);
         }
         // the split_* keys stay as they are in settings.json (Python v2
@@ -2332,8 +2451,33 @@ impl TabitApp {
             .collect()
     }
 
+    /// Each tab as Python `_save_sessions` writes it: a note's Preview
+    /// state, and the folder its process is in now (any terminal tab, not
+    /// only a shell), but a folder it could not start in (`cwd_wanted`)
+    /// kept while it sits in home. Paired with whether it exited.
+    fn live_saved_tabs(&mut self) -> Vec<(SavedTab, bool)> {
+        let home = expand_tilde("~");
+        let mut out = Vec::with_capacity(self.tabs.len());
+        for t in &mut self.tabs {
+            let (preview, live) = match &t.content {
+                Some(TabContent::Note(np)) => (Some(np.preview_on.get()), None),
+                Some(TabContent::Terminal(p)) if !t.exited => (None, crate::chrome::live_cwd(p.child_pid.get())),
+                _ => (None, None),
+            };
+            let wanted = self.chrome.cwd_wanted.get(&t.id).map(String::as_str);
+            let (s, still) = saved_with_live(&t.saved, preview, live.as_deref(), wanted, &home);
+            if !still {
+                self.chrome.cwd_wanted.remove(&t.id);
+            }
+            t.saved.preview = s.preview;
+            out.push((s, t.exited));
+        }
+        out
+    }
+
     pub fn on_quit(&mut self) {
         self.save_state_soon();
+        crate::chrome::save_sidebar_width(self);
         if let Some(mut mp) = self.mirror_poller.take() {
             mp.stop();
         }
@@ -2380,12 +2524,22 @@ impl TabitApp {
             Ok(o) => o,
             Err(e) => return e,
         };
-        let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("shell");
-        if matches!(kind, "shell" | "ai") {
+        // "command" is still taken, so a page cached before it went works
+        let kind = match body.get("kind").and_then(|v| v.as_str()) {
+            Some(k @ ("shell" | "command" | "ai" | "serial" | "connect")) => k,
+            _ => return (400, json!({ "error": "kind must be shell, ai, serial or connect" })),
+        };
+        if matches!(kind, "shell" | "command" | "ai") {
             let raw = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("").trim();
             let cwd = expand_tilde(if raw.is_empty() { "~" } else { raw });
             if !std::path::Path::new(&cwd).is_dir() {
                 return (400, json!({ "error": format!("no such folder: {cwd}") }));
+            }
+        }
+        if kind == "command" {
+            let cmd = body.get("command").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if cmd.is_empty() || cmd.chars().count() > 2000 {
+                return (400, json!({ "error": "give a command (up to 2000 characters)" }));
             }
         }
         if kind == "serial" {
@@ -2408,12 +2562,9 @@ impl TabitApp {
             }
             if !opts.account.is_empty() {
                 let root = ai_accounts_root(cli).unwrap_or_default();
-                match ai_accounts_in(&root, cli).into_iter().find(|(n, _)| *n == opts.account) {
-                    Some((_, path)) => account_cli = Some(path),
-                    None => {
-                        let who = if cli == "codex" { "Codex" } else { "Claude" };
-                        return (400, json!({ "error": format!("no {who} account “{}”", opts.account) }));
-                    }
+                match ai_account_cli(&root, cli, &opts.account) {
+                    Ok(path) => account_cli = Some(path),
+                    Err(why) => return (400, json!({ "error": why })),
                 }
             }
             if !opts.resume.is_empty() && self.session_in_use(&opts.resume) {
@@ -2516,8 +2667,8 @@ impl TabitApp {
         let new_cli = if name.is_empty() {
             prog.clone()
         } else {
-            match root.as_deref().map(|r| ai_accounts_in(r, &prog)).unwrap_or_default().into_iter().find(|(n, _)| n == name) {
-                Some((_, p)) => p,
+            match root.as_deref() {
+                Some(r) => ai_account_cli(r, &prog, name)?,
                 None => return Err(format!("no {who} account “{name}”")),
             }
         };
@@ -2537,18 +2688,9 @@ impl TabitApp {
         // starts that same session afresh instead, and resumes it later.
         let projects = tabit_server::usage::fetch::claude_default_dir().join("projects");
         let spoke = matches!(prog.as_str(), "codex" | "agy") || claude_session_saved(&projects, &path, &sid);
-        let (launch, stored, _icon) = crate::ai_launch::ai_launch_pair_here(&crate::ai_launch::LaunchReq {
-            cli: new_cli.clone(),
-            cwd: path,
-            opts: crate::ai_launch::AiOpts { bypass: info.bypass, model: new_model, effort: new_effort },
-            tmux: sess.is_some(),
-            continue_now: spoke,
-            resume_later: true,
-            resume_id: spoke.then(|| sid.clone()),
-            new_sid: (!spoke).then_some(sid),
-            account: (!name.is_empty()).then(|| name.to_string()),
-            ..Default::default()
-        });
+        let opts = crate::ai_launch::AiOpts { bypass: info.bypass, model: new_model, effort: new_effort };
+        let (launch, stored, _icon) =
+            crate::ai_launch::ai_launch_pair_here(&account_switch_req(new_cli, path, opts, sess.is_some(), spoke, sid, name));
         // a title tabit gave ("claude · work") follows the login
         let title_of = |acct: &str| if acct.is_empty() { prog.clone() } else { format!("{prog} · {acct}") };
         let retitle = t.saved.label == title_of(&old);
@@ -2752,7 +2894,8 @@ impl TabitApp {
         let cwd_raw = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("~").trim();
         let cwd = if cwd_raw.is_empty() { "~" } else { cwd_raw };
         let grp_raw = body.get("group").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let color = (!grp_raw.is_empty()).then(|| grp_raw.to_string());
+        // a colour tabit does not have puts it in no group (Python)
+        let color = all_group_colors().iter().any(|(c, _)| c == grp_raw).then(|| grp_raw.to_string());
         if let (Some(c), Some(gn)) = (
             color.as_ref(),
             body.get("group_name").and_then(|v| v.as_str()).map(str::trim),
@@ -2821,19 +2964,16 @@ impl TabitApp {
                     extra,
                 }
             }
-            "note" => {
-                let fp = body
-                    .get("file_path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("~/note.md")
-                    .trim();
-                let resolved = expand_tilde(if fp.is_empty() { "~/note.md" } else { fp });
+            "command" => {
+                // checked in new_tab_from_api (Python `_remote_new`)
+                let cmd = body.get("command").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let (prog, rest) = cmd.split_once(char::is_whitespace).map_or((cmd, ""), |(p, r)| (p, r.trim_start()));
                 SavedTab {
-                    label: if name.is_empty() { "note".into() } else { name.into() },
-                    sub: fp.into(),
-                    icon: "text-x-generic-symbolic".into(),
-                    argv: vec!["__tabit_note__".into(), resolved],
-                    cwd: "~".into(),
+                    label: if name.is_empty() { prog.into() } else { name.into() },
+                    sub: rest.into(),
+                    icon: "system-run-symbolic".into(),
+                    argv: vec!["/bin/sh".into(), "-c".into(), cmd.into()],
+                    cwd: cwd.into(),
                     color,
                     asleep: false,
                     preview: false,
@@ -2905,19 +3045,10 @@ impl TabitApp {
                 let mut tabs = Vec::new();
                 let mut groups_order: Vec<String> = Vec::new();
                 let mut groups_map: HashMap<String, Vec<String>> = HashMap::new();
+                let files_on = self.settings.get("remote_files").and_then(|v| v.as_bool()).unwrap_or(false);
                 for t in &self.tabs {
                     let color = t.saved.color.clone().unwrap_or_default();
-                    let kind = if t.saved.is_ai() {
-                        "ai"
-                    } else if t.saved.is_note() {
-                        "note"
-                    } else if t.saved.is_connect() {
-                        "connect"
-                    } else if t.saved.icon == "network-wired-symbolic" {
-                        "serial"
-                    } else {
-                        "shell"
-                    };
+                    let kind = remote_tab_type(&t.saved);
                     let mut obj = json!({
                         "id": t.id,
                         "title": t.saved.label,
@@ -2925,10 +3056,33 @@ impl TabitApp {
                         "type": kind,
                         "group": color,
                         "exited": t.exited,
-                        "can_send": !t.saved.is_note() && !t.exited,
                     });
                     if kind == "ai" {
-                        obj["ai_status"] = json!(t.last_status);
+                        obj["ai_status"] = json!(if t.exited {
+                            "exited"
+                        } else if t.last_status.is_empty() {
+                            "unknown"
+                        } else {
+                            t.last_status.as_str()
+                        });
+                        // a Claude tab's login, for the page's account menu
+                        if let Some((cli, _)) = crate::ai_launch::ai_cli_path_of(&t.saved.argv).filter(|(c, _)| crate::ai_launch::is_claude(c)) {
+                            let acct = ai_accounts_root("claude").and_then(|r| ai_account_of_in(&r, &cli));
+                            obj["account"] = json!(acct.unwrap_or_default());
+                        }
+                    }
+                    // a note takes no typing: Python gives it no can_send
+                    if !t.saved.is_note() {
+                        obj["can_send"] = json!(remote_tab_trouble(false, t.saved.asleep, t.exited, t.vte().is_some()).is_none());
+                    }
+                    if kind == "note" && files_on {
+                        let live = match &t.content {
+                            Some(TabContent::Note(np)) => np.file_path.borrow().as_ref().map(|p| p.to_string_lossy().into_owned()),
+                            _ => None,
+                        };
+                        if let Some(p) = live.or_else(|| t.saved.note_path()) {
+                            obj["path"] = json!(p);
+                        }
                     }
                     tabs.push(obj);
                     if !color.is_empty() {
@@ -2956,7 +3110,7 @@ impl TabitApp {
                     200,
                     json!({
                         "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-                        "version": format!("v{}", env!("CARGO_PKG_VERSION")),
+                        "version": format!("v{}", tabit_core::version::APP_VERSION),
                         "send": self.settings.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false),
                         "files": self.settings.get("remote_files").and_then(|v| v.as_bool()).unwrap_or(false),
                         "connect": has_ssh_tool(),
@@ -2974,37 +3128,16 @@ impl TabitApp {
                     }),
                 )
             }
-            GuiCommand::Screen { id } => {
-                let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+            // bridge_impl.rs (Python `_remote_screen`)
+            GuiCommand::Screen { id, color, back, want } => self.remote_screen(&id, color, back, want),
+            GuiCommand::Act { id, op, body } => {
+                let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
                     return (404, json!({ "error": "no such tab" }));
                 };
-                let tmux = t.saved.tmux_session();
-                let vte_lines: Option<Vec<String>> = t.vte().map(|vte| {
-                    let txt = vte.text_all().unwrap_or_default();
-                    txt.lines().map(str::to_string).collect()
-                });
-                if tmux.is_some() || vte_lines.is_some() {
-                    let mut out = json!({
-                        "id": t.id,
-                        "title": t.saved.label,
-                        "sub": crate::chrome::shown_sub(&t.saved),
-                        "ai_status": t.last_status,
-                        "lines": vte_lines.unwrap_or_default(),
-                    });
-                    if let Some(sess) = tmux {
-                        out["_tmux_session"] = json!(sess);
-                    }
-                    return (200, out);
-                }
-                (409, json!({ "error": "not a terminal tab" }))
-            }
-            GuiCommand::Act { id, op, body } => {
                 if op == "ack" {
-                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                        t.needs_ack = false;
-                        return (200, json!({ "ok": true }));
-                    }
-                    return (404, json!({ "error": "no such tab" }));
+                    // the route checks the typing switch (Python `_remote_ack_id`)
+                    self.remote_ack(idx);
+                    return (200, json!({ "ok": true }));
                 }
                 let remote_send = self
                     .settings
@@ -3017,35 +3150,36 @@ impl TabitApp {
                         json!({ "error": "typing from the phone is off (Settings > Remote)" }),
                     );
                 }
-                let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
-                    return (404, json!({ "error": "no such tab" }));
-                };
-                if op == "send" {
-                    if self.tabs[idx].exited || self.tabs[idx].saved.asleep {
-                        return (409, json!({ "error": "that tab has exited" }));
-                    }
-                    if self.tabs[idx].vte().is_none() {
-                        return (409, json!({ "error": "not a terminal tab" }));
-                    }
-                    let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                    let Some(clean) = sanitize_remote_text(raw) else {
-                        return (400, json!({ "error": "text must be 1..20000 characters" }));
-                    };
-                    if let Some(q) = self.tabs[idx].typing_queue.as_mut() {
-                        q.push_back(clean);
-                        return (200, json!({ "ok": true }));
-                    }
-                    self.tabs[idx].typing_queue = Some(VecDeque::new());
-                    let cli = self.tabs[idx].cli_hint().to_string();
-                    let vte = self.tabs[idx].vte().unwrap();
-                    Self::paste_and_schedule_enter(&id, &cli, vte, &clean);
-                    return (200, json!({ "ok": true }));
+                let t = &self.tabs[idx];
+                if let Some(why) = remote_tab_trouble(t.saved.is_note(), t.saved.asleep, t.exited, t.vte().is_some()) {
+                    return (409, json!({ "error": why }));
                 }
-                let Some(vte) = self.tabs[idx].vte() else {
-                    return (409, json!({ "error": "not a terminal tab" }));
-                };
                 match op.as_str() {
+                    "send" => {
+                        let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(clean) = sanitize_remote_text(raw) else {
+                            return (400, json!({ "error": "text must be 1..20000 characters" }));
+                        };
+                        if let Some(q) = self.tabs[idx].typing_queue.as_mut() {
+                            q.push_back(clean);
+                        } else {
+                            self.tabs[idx].typing_queue = Some(VecDeque::new());
+                            if self.box_back_needs_clear(idx) {
+                                // Python `_tg_paste`: one Ctrl+C empties the
+                                // message Claude put back after an Esc; the
+                                // paste comes a moment later, so Claude reads
+                                // the Ctrl+C on its own
+                                self.tabs[idx].vte().unwrap().feed_child(b"\x03");
+                                Self::paste_after_clear(id.clone(), clean);
+                            } else {
+                                let cli = self.tabs[idx].cli_hint().to_string();
+                                Self::paste_and_schedule_enter(&id, &cli, self.tabs[idx].vte().unwrap(), &clean);
+                            }
+                        }
+                    }
                     "type" => {
+                        // keyboard mode: what was typed, as typed, no Enter;
+                        // control characters only ever come as named keys
                         let raw = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
                         let clean: String = raw
                             .chars()
@@ -3054,38 +3188,33 @@ impl TabitApp {
                         if clean.is_empty() || clean.chars().count() > 2000 {
                             return (400, json!({ "error": "text must be 1..2000 characters" }));
                         }
-                        vte.feed_child(clean.as_bytes());
-                        (200, json!({ "ok": true }))
+                        // the box holds what was typed here: keep it
+                        self.tabs[idx].box_back = None;
+                        self.tabs[idx].vte().unwrap().feed_child(clean.as_bytes());
                     }
                     "key" => {
                         let k = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                        let bytes: &[u8] = match k {
-                            "enter" => b"\r",
-                            "esc" => b"\x1b",
-                            "up" => b"\x1bOA",
-                            "down" => b"\x1bOB",
-                            "right" => b"\x1bOC",
-                            "left" => b"\x1bOD",
-                            "pgup" => b"\x1b[5~",
-                            "pgdn" => b"\x1b[6~",
-                            "home" => b"\x1bOH",
-                            "end" => b"\x1bOF",
-                            "tab" => b"\t",
-                            "backspace" => b"\x7f",
-                            "space" => b" ",
-                            "ctrl-c" => b"\x03",
-                            "ctrl-d" => b"\x04",
-                            "ctrl-z" => b"\x1a",
-                            "ctrl-l" => b"\x0c",
-                            "ctrl-u" => b"\x15",
-                            other if other.len() == 1 => other.as_bytes(),
-                            _ => return (400, json!({ "error": "unknown key" })),
+                        let Some(bytes) = remote_key_bytes(k) else {
+                            return (400, json!({ "error": "unknown key" }));
                         };
-                        vte.feed_child(bytes);
-                        (200, json!({ "ok": true }))
+                        if crate::ai_monitor::is_interrupt_remote_key(k) {
+                            self.ai_note_interrupt(&id);
+                        }
+                        let t = &mut self.tabs[idx];
+                        if k == "esc" && t.saved.is_ai() && t.cli_hint() == "claude" && t.last_status == "working" {
+                            t.box_back = Some(std::time::Instant::now());
+                        } else if k != "esc" {
+                            // Ctrl+C emptied the box (a second one soon would
+                            // quit); other keys: the user works in the box now
+                            t.box_back = None;
+                        }
+                        t.vte().unwrap().feed_child(bytes);
                     }
-                    _ => (200, json!({ "ok": true })),
+                    _ => return (404, json!({ "error": "unknown action" })),
                 }
+                // answering it is reading it
+                self.remote_ack(idx);
+                (200, json!({ "ok": true }))
             }
             GuiCommand::Manage { op, target, body } => {
                 let remote_send = self
@@ -3099,7 +3228,15 @@ impl TabitApp {
                         json!({ "error": "managing tabs from the phone is off (Settings > Remote)" }),
                     );
                 }
-                match op.as_str() {
+                // the desk keeps showing what it showed: opening a tab from
+                // the phone selects it here, which nobody asked for
+                // (Python `_remote_manage`)
+                let keep = self.sidebar_selection();
+                let shown = self.active_tab.clone();
+                let recolor = (op == "groupop")
+                    .then(|| target.clone().zip(body.get("color").and_then(|v| v.as_str()).map(str::to_string)))
+                    .flatten();
+                let out = match op.as_str() {
                 "new" => self.new_tab_from_api(&body, false),
                 "account" => {
                     let Some(id) = target else {
@@ -3154,15 +3291,20 @@ impl TabitApp {
                     }
                 }
                 "rename" => {
-                    if let (Some(id), Some(name)) = (target, body.get("name").and_then(|v| v.as_str())) {
-                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                            t.saved.label = name.trim().to_string();
-                            unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
-                            self.save_state_soon();
-                            return (200, json!({ "ok": true }));
-                        }
-                    }
-                    (404, json!({ "error": "no such tab" }))
+                    let Some(idx) = target.as_deref().and_then(|id| self.tabs.iter().position(|t| t.id == id)) else {
+                        return (404, json!({ "error": "that tab is gone" }));
+                    };
+                    let t = &mut self.tabs[idx];
+                    let Some(name) = clean_tab_name(body.get("name"), t.saved.is_note()) else {
+                        return (400, json!({ "error": "name of 1 to 80 characters" }));
+                    };
+                    // a note with unsaved changes keeps its " *" on the row
+                    let dirty = matches!(&t.content, Some(TabContent::Note(np)) if np.is_modified());
+                    let shown = if dirty { format!("{name} *") } else { name.clone() };
+                    t.saved.label = name;
+                    unsafe { gtk_label_set_text(t.title_lbl, cstr(&shown).as_ptr()) };
+                    self.save_state_soon();
+                    (200, json!({ "ok": true }))
                 }
                 "group" => {
                     let Some(id) = target else {
@@ -3171,12 +3313,14 @@ impl TabitApp {
                     if !self.tabs.iter().any(|t| t.id == id) {
                         return (404, json!({ "error": "no such tab" }));
                     }
-                    let color = body
-                        .get("color")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
+                    // null (remote.html) or "" (chat.html) takes it out of
+                    // its group; any other colour must be one tabit has
+                    let color = match body.get("color") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(c)) if c.trim().is_empty() => None,
+                        Some(Value::String(c)) if all_group_colors().iter().any(|(k, _)| k == c) => Some(c.clone()),
+                        Some(_) => return (400, json!({ "error": "unknown group colour" })),
+                    };
                     let gname = body
                         .get("group_name")
                         .and_then(|v| v.as_str())
@@ -3191,14 +3335,22 @@ impl TabitApp {
                     if !self.tabs.iter().any(|t| t.id == id) {
                         return (404, json!({ "error": "no such tab" }));
                     }
-                    let delta = if let Some(d) = body.get("delta").and_then(|v| v.as_i64()) {
-                        d as isize
-                    } else if body.get("dir").and_then(|v| v.as_str()) == Some("up") {
-                        -1
-                    } else {
-                        1
+                    let delta = match body.get("delta").and_then(|v| v.as_i64()) {
+                        Some(d @ (-1 | 1)) => d as isize,
+                        _ => return (400, json!({ "error": "delta must be -1 or 1" })),
                     };
+                    // as Ctrl+Shift+PageUp/Down, but a group the desk folded
+                    // stays folded (Python `_remote_manage_op`)
+                    let g = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.saved.color.clone());
+                    let folded = g.as_ref().is_some_and(|c| self.collapsed_groups.contains(c));
                     self.move_tab(&id, delta);
+                    if let Some(c) = g.filter(|c| folded && !self.collapsed_groups.contains(c)) {
+                        if self.tabs.iter().any(|t| t.saved.color.as_ref() == Some(&c)) {
+                            self.collapsed_groups.insert(c);
+                            self.rebuild_sidebar();
+                        }
+                    }
+                    self.save_state_soon();
                     (200, json!({ "ok": true }))
                 }
                 "groupop" => {
@@ -3216,8 +3368,11 @@ impl TabitApp {
                         Err(e) => e,
                     }
                 }
-                _ => (200, json!({ "ok": true })),
-                }
+                _ => (404, json!({ "error": "unknown action" })),
+                };
+                self.keep_sidebar_selection(keep, recolor);
+                self.keep_shown_tab(shown);
+                out
             }
             GuiCommand::TabOps { op, target, body } => match op.as_str() {
                 "list_ai" => {
@@ -3289,7 +3444,12 @@ impl TabitApp {
                 // a chat may open a tab that skips permission questions
                 // (its "bypass"); the phone page may not (Python `_from_chat`)
                 "new" if self.settings.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false) => {
-                    self.new_tab_from_api(&body, true)
+                    let keep = self.sidebar_selection();
+                    let shown = self.active_tab.clone();
+                    let out = self.new_tab_from_api(&body, true);
+                    self.keep_sidebar_selection(keep, None);
+                    self.keep_shown_tab(shown);
+                    out
                 }
                 "model" => {
                     let Some(idx) = target.as_deref().and_then(|id| self.tabs.iter().position(|t| t.id == id)) else {
@@ -3447,7 +3607,7 @@ impl TabitApp {
                     (
                         200,
                         json!({
-                            "version": tabit_core::version::version_label(env!("CARGO_PKG_VERSION")),
+                            "version": tabit_core::version::version_label(tabit_core::version::APP_VERSION),
                             "update_channel": self.settings.get("update_channel").and_then(|v| v.as_str()).unwrap_or("stable"),
                             "settings": {
                                 "ai_use_tmux": self.settings.get("ai_use_tmux").and_then(|v| v.as_bool()).unwrap_or(true),
@@ -3481,6 +3641,10 @@ impl TabitApp {
                     let _ = save_settings(&self.cfg_dir.join("settings.json"), m);
                     let updated = load_settings(&self.cfg_dir.join("settings.json"));
                     self.apply_settings(&updated);
+                    // cleaning on now: the old uploads go at once (Python)
+                    if m.get("uploads_auto_clean").and_then(|v| v.as_bool()) == Some(true) || m.contains_key("uploads_keep_days") {
+                        crate::settings_extra::uploads_tick();
+                    }
                     (200, json!({ "ok": true }))
                 }
                 "uploads-clean" => {
@@ -3573,7 +3737,7 @@ impl TabitApp {
                     }
                     self.save_state_soon();
                     timeout_add(300, || {
-                        restart_self();
+                        restart_failed(restart_self());
                         false
                     });
                     (200, json!({ "ok": true }))
@@ -3593,6 +3757,21 @@ static LAST_UPDATE_CHECK: Mutex<Option<Value>> = Mutex::new(None);
 /// 15 s) never freezes the window. Same gate and channel choice as the other
 /// admin ops; the reply is `update_check_reply`.
 fn remote_update_check(body: &Value) -> (u16, Value) {
+    let ch = match remote_update_channel(body) {
+        Ok(ch) => ch,
+        Err(e) => return e,
+    };
+    let reply = update_check_reply(tabit_core::version::APP_VERSION, &ch, check_latest_for_channel(&ch));
+    if reply.0 == 200 {
+        *LAST_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.1.clone());
+    }
+    reply
+}
+
+/// Server thread: the channel an update from the page is for (the body's,
+/// else Settings'), or the refusal when typing from the phone is off.
+/// Only the settings are read on the GTK thread.
+fn remote_update_channel(body: &Value) -> Result<String, (u16, Value)> {
     let body_ch = body.get("channel").and_then(|v| v.as_str()).map(str::to_string);
     let read = GtkTabitBridge::dispatch_on_idle(|| {
         GTK_APP.with(|cell| {
@@ -3610,18 +3789,52 @@ fn remote_update_check(body: &Value) -> (u16, Value) {
     });
     let (send, ch) = match read {
         Ok(Some(v)) => v,
-        Ok(None) => return (503, json!({ "error": "tabit busy" })),
-        Err(e) => return (503, json!({ "error": e })),
+        Ok(None) => return Err((503, json!({ "error": "tabit busy" }))),
+        Err(e) => return Err((503, json!({ "error": e }))),
     };
     if !send {
-        return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+        return Err((403, json!({ "error": "typing from the phone is off (Settings > Remote)" })));
     }
-    let ch = body_ch.unwrap_or(ch);
-    let reply = update_check_reply(env!("CARGO_PKG_VERSION"), &ch, check_latest_for_channel(&ch));
-    if reply.0 == 200 {
-        *LAST_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.1.clone());
+    Ok(body_ch.unwrap_or(ch))
+}
+
+/// Server thread: Python `_remote_admin_update`'s checks before the
+/// install, the slow ones (GitHub, `sudo -n`) off the GTK thread. Some is
+/// the answer that refuses it; None lets the GTK side go on (unsaved
+/// notes, then the install).
+fn remote_update_precheck(body: &Value) -> Option<(u16, Value)> {
+    let ch = match remote_update_channel(body) {
+        Ok(ch) => ch,
+        Err(e) => return Some(e),
+    };
+    if crate::settings_dialog::install_running() {
+        return Some((409, json!({ "error": "an update is running already" })));
     }
-    reply
+    let check = update_check_reply(tabit_core::version::APP_VERSION, &ch, check_latest_for_channel(&ch));
+    update_refusal(&check, || sudo_without_password())
+}
+
+/// Why an update from the phone may not start, from its update check: the
+/// check failed, this is the latest already, or installing would ask for
+/// a password nobody at the phone can type. `sudo_ok` is asked last.
+fn update_refusal(check: &(u16, Value), sudo_ok: impl FnOnce() -> bool) -> Option<(u16, Value)> {
+    if check.0 != 200 {
+        return Some(check.clone());
+    }
+    if check.1.get("can_switch").and_then(|v| v.as_bool()) != Some(true) {
+        let cur = check.1.get("current").and_then(|v| v.as_str()).unwrap_or("this version");
+        return Some((409, json!({ "error": format!("{cur} matches the latest in this channel") })));
+    }
+    if !sudo_ok() {
+        return Some((409, json!({ "error": "installing needs your password: update at the computer" })));
+    }
+    None
+}
+
+/// Python `_sudo_ok`: sudo without a password (install.sh needs it).
+fn sudo_without_password() -> bool {
+    crate::ai_launch::run_timeout(std::process::Command::new("sudo").args(["-n", "true"]), std::time::Duration::from_secs(10))
+        .is_some_and(|(ok, _)| ok)
 }
 
 /// The `update-check` answer in Python `_remote_admin`'s shape, which
@@ -3632,7 +3845,7 @@ fn update_check_reply(
     channel: &str,
     found: Result<Option<(tabit_core::version::ReleaseInfo, Option<String>)>, String>,
 ) -> (u16, Value) {
-    use tabit_core::version::{normalize_update_channel, parse_release_version, UpdateChannel};
+    use tabit_core::version::{normalize_update_channel, UpdateChannel};
     let rel = match found {
         Ok(r) => r.map(|(rel, _)| rel),
         Err(e) => return (502, json!({ "error": format!("could not ask GitHub: {e}") })),
@@ -3649,10 +3862,9 @@ fn update_check_reply(
         }
         None => (String::new(), String::new()),
     };
-    let cur_v = parse_release_version(version);
-    let lat_v = parse_release_version(&tag);
-    let newer = !tag.is_empty() && lat_v > cur_v;
-    let downgrade = !tag.is_empty() && lat_v < cur_v;
+    let outcome = crate::update_dialog::decide(version, &tag);
+    let newer = outcome == crate::update_dialog::Outcome::Newer;
+    let downgrade = outcome == crate::update_dialog::Outcome::Switch;
     (
         200,
         json!({
@@ -3703,13 +3915,14 @@ fn set_status_glyph(lbl: *mut c_void, st: &str) {
 
 /// Python's restore of one AI tab's command: stripped of its tries by the
 /// one-time move (`migrate`), and a tmux wrapper built again as this
-/// tabit builds it (exact targets, a scope of its own).
+/// tabit builds it (exact targets, a scope of its own). A command saved
+/// before Grok's minimal mode or Codex's notify gets them too.
 fn restore_ai_argv(argv: &[String], cwd: &str, migrate: bool) -> Vec<String> {
     let argv = crate::ai_launch::bare_to_python_form(argv, &expand_tilde(cwd));
     let argv = if migrate { crate::ai_launch::ai_argv_plain(&argv) } else { argv };
     match crate::ai_launch::ai_tmux_unwrap(&argv) {
-        (inner, Some(sess)) => crate::ai_launch::ai_tmux_wrap(&inner, &sess),
-        _ => argv,
+        (inner, Some(sess)) => crate::ai_launch::ai_tmux_wrap(&crate::ai_launch::ai_migrate_saved(&inner), &sess),
+        _ => crate::ai_launch::ai_migrate_saved(&argv),
     }
 }
 
@@ -3752,6 +3965,34 @@ struct NewAiOpts {
 
 /// Python `_remote_new`'s checks that need no tab state. `used` holds the
 /// group colours tabs use now.
+/// What `ai_switch_account` asks of the launch pair: go on with conversation
+/// `sid` in `path` under `cli` (an account's `.../bin/claude`, or the
+/// program for Default). `spoke`: the conversation has a transcript, so it
+/// is resumed; else it starts afresh with that same id. `account` names the
+/// login in the tmux name ("" = Default).
+fn account_switch_req(
+    cli: String,
+    path: String,
+    opts: crate::ai_launch::AiOpts,
+    tmux: bool,
+    spoke: bool,
+    sid: String,
+    account: &str,
+) -> crate::ai_launch::LaunchReq {
+    crate::ai_launch::LaunchReq {
+        cli,
+        cwd: path,
+        opts,
+        tmux,
+        continue_now: spoke,
+        resume_later: true,
+        resume_id: spoke.then(|| sid.clone()),
+        new_sid: (!spoke).then_some(sid),
+        account: (!account.is_empty()).then(|| account.to_string()),
+        ..Default::default()
+    }
+}
+
 fn check_new_body(body: &Value, used: &HashSet<String>, known: &dyn Fn(&str) -> bool) -> Result<NewAiOpts, (u16, Value)> {
     let bad = |code: u16, msg: &str| Err((code, json!({ "error": msg })));
     if let Some(n) = body.get("name").and_then(|v| v.as_str()) {
@@ -3943,6 +4184,121 @@ fn is_bare_slash_path(s: &str) -> bool {
         && rest.find('/').is_some_and(|i| i > 0 && i + 1 < rest.len())
 }
 
+/// Python `_TG_CLEAR_MS`: the paste waits this long after the Ctrl+C.
+const BOX_CLEAR_MS: u32 = 150;
+/// Python `_TG_BOX_STALE`: a tab still working this long after the Esc was
+/// not stopped by it.
+const BOX_STALE_S: f64 = 8.0;
+
+/// What Claude's message box holds on this screen (Python
+/// `_claude_box_text`): the text after the last ❯ that has a rule right
+/// above it (a menu's ❯ 1. Yes has none), up to the next rule.
+fn claude_box_text(tail: &str) -> String {
+    let lines: Vec<&str> = tail.trim_end().lines().collect();
+    let Some(at) = (1..lines.len()).rev().find(|&i| lines[i].starts_with('❯') && lines[i - 1].contains("──")) else {
+        return String::new();
+    };
+    let mut got = Vec::new();
+    for (n, line) in lines[at..].iter().enumerate() {
+        if n > 0 && line.contains("──") {
+            break;
+        }
+        let text = if n == 0 { &line['❯'.len_utf8()..] } else { line };
+        got.push(text.replace('\u{a0}', " ").trim().to_string());
+    }
+    got.retain(|x| !x.is_empty());
+    got.join("\n")
+}
+
+/// Python `_tg_paste`: empty Claude's box before a send when it holds the
+/// message an Esc put back. Not while a turn still runs (a Ctrl+C would
+/// stop it), and not for a tab that went on working long after the Esc.
+fn box_needs_clear(busy: bool, box_text: &str, status: &str, since_esc_s: f64) -> bool {
+    !busy && !box_text.is_empty() && (status != "working" || since_esc_s < BOX_STALE_S)
+}
+
+/// The keys a phone can press (Python `_REMOTE_KEYS`): enough to answer a
+/// prompt or drive a shell.
+fn remote_key_bytes(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "enter" => b"\r",
+        "esc" => b"\x1b",
+        "up" => b"\x1bOA",
+        "down" => b"\x1bOB",
+        "right" => b"\x1bOC",
+        "left" => b"\x1bOD",
+        "pgup" => b"\x1b[5~",
+        "pgdn" => b"\x1b[6~",
+        "home" => b"\x1bOH",
+        "end" => b"\x1bOF",
+        "tab" => b"\t",
+        "backspace" => b"\x7f",
+        "space" => b" ",
+        "ctrl-c" => b"\x03",
+        "ctrl-d" => b"\x04",
+        "ctrl-z" => b"\x1a",
+        "ctrl-l" => b"\x0c",
+        "ctrl-u" => b"\x15",
+        "1" => b"1",
+        "2" => b"2",
+        "3" => b"3",
+        "4" => b"4",
+        "5" => b"5",
+        "6" => b"6",
+        "7" => b"7",
+        "8" => b"8",
+        "9" => b"9",
+        "y" => b"y",
+        "n" => b"n",
+        _ => return None,
+    })
+}
+
+/// Why the phone may not type into a tab, or None (Python
+/// `_remote_tab_trouble`). `has_term`: its terminal runs here.
+fn remote_tab_trouble(is_note: bool, asleep: bool, exited: bool, has_term: bool) -> Option<&'static str> {
+    if is_note {
+        Some("that is not a terminal tab")
+    } else if asleep {
+        Some("that tab is asleep to free memory: open it in tabit to wake it")
+    } else if exited {
+        Some("that tab has exited")
+    } else if !has_term {
+        Some("that is not a terminal tab")
+    } else {
+        None
+    }
+}
+
+/// A tab name from the phone (Python `_remote_manage_op` rename): 1 to 80
+/// characters once trimmed; a note loses the unsaved mark " *", as the
+/// desk drops it.
+fn clean_tab_name(name: Option<&Value>, is_note: bool) -> Option<String> {
+    let name = name?.as_str()?.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return None;
+    }
+    let name = if is_note { name.strip_suffix(" *").map_or(name, str::trim_end) } else { name };
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// A tab's type for the phone, from its icon (Python `_REMOTE_TAB_TYPES`).
+fn remote_tab_type(t: &SavedTab) -> &'static str {
+    if t.is_ai() {
+        return "ai";
+    }
+    match t.icon.as_str() {
+        "utilities-terminal-symbolic" => "shell",
+        "network-wired-symbolic" => "serial",
+        "text-x-generic-symbolic" => "note",
+        "system-run-symbolic" => "command",
+        crate::tmux_ui::ICON_TMUX => "tmux",
+        "network-transmit-receive-symbolic" | "tabit-connect-tmux" => "connect",
+        _ if t.is_note() => "note",
+        _ => "other",
+    }
+}
+
 fn prepare_paste_text(cli: &str, clean: &str) -> (String, bool) {
     let stripped = clean.trim_end_matches('\n');
     let needs_caption = cli == "agy" && agy_media_paths_only(stripped);
@@ -3957,6 +4313,99 @@ fn prepare_paste_text(cli: &str, clean: &str) -> (String, bool) {
 }
 
 impl TabitApp {
+    /// The sidebar row selected now: (a tab's id, a group header's colour).
+    fn sidebar_selection(&self) -> (Option<String>, Option<String>) {
+        let sel = unsafe { tabit_vte::gtk::gtk_list_box_get_selected_row(self.listbox) };
+        let is_sel = |row: *mut c_void| !row.is_null() && row == sel;
+        if let Some(t) = self.tabs.iter().find(|t| is_sel(t.row)) {
+            return (Some(t.id.clone()), None);
+        }
+        let header = all_group_colors()
+            .iter()
+            .map(|(c, _)| c.clone())
+            .find(|c| crate::groups_ui::header_row_of(c).is_some_and(is_sel));
+        (None, header)
+    }
+
+    /// Select again what `sidebar_selection` saw, when a phone change took
+    /// it away (a rebuilt list, a moved row); only a row still shown.
+    /// `recolor`: a group the phone gave another colour (old, new). The
+    /// list cannot borrow the app now, so the content is not touched.
+    fn keep_sidebar_selection(&self, keep: (Option<String>, Option<String>), recolor: Option<(String, String)>) {
+        let row = match keep {
+            (Some(id), _) => self.tabs.iter().find(|t| t.id == id).map(|t| t.row),
+            (None, Some(c)) => crate::groups_ui::header_row_of(&c).or_else(|| {
+                recolor.filter(|(old, _)| *old == c).and_then(|(_, new)| crate::groups_ui::header_row_of(&new))
+            }),
+            // nothing was selected: nor is the row a phone move selected
+            (None, None) => {
+                unsafe { gtk_list_box_unselect_all(self.listbox) };
+                return;
+            }
+        };
+        let Some(row) = row else { return };
+        unsafe {
+            if gtk_widget_get_parent(row) == self.listbox
+                && tabit_vte::gtk::gtk_widget_get_visible(row) != 0
+                && tabit_vte::gtk::gtk_list_box_get_selected_row(self.listbox) != row
+            {
+                gtk_list_box_select_row(self.listbox, row);
+            }
+        }
+    }
+
+    /// Show again the tab the desk showed before a phone change, when that
+    /// change showed another (closing a tab opens its neighbour) and the
+    /// tab is still there.
+    fn keep_shown_tab(&mut self, shown: Option<String>) {
+        if let Some(id) = shown {
+            if self.active_tab.as_deref() != Some(id.as_str()) && self.tabs.iter().any(|t| t.id == id) {
+                self.mount_tab(&id);
+            }
+        }
+    }
+
+    /// Python `_tg_paste`'s look before a send: true when the message an
+    /// Esc put back still sits in Claude's box and should be emptied. Takes
+    /// the mark either way.
+    fn box_back_needs_clear(&mut self, idx: usize) -> bool {
+        let Some(at) = self.tabs[idx].box_back.take() else { return false };
+        let Some(vte) = self.tabs[idx].vte() else { return false };
+        let tail = crate::ai_monitor::ai_tail_text(vte);
+        let busy = tabit_core::agent_status::bottom_live_busy(&tail, crate::ai_monitor::default_pack());
+        box_needs_clear(busy, &claude_box_text(&tail), &self.tabs[idx].last_status, at.elapsed().as_secs_f64())
+    }
+
+    /// The paste after the Ctrl+C that emptied Claude's box (Python
+    /// `_tg_paste_late`). Never a second Ctrl+C: two close together quit
+    /// Claude. A tab gone or stopped meanwhile ends the wait, so the next
+    /// text is not stuck behind it.
+    fn paste_after_clear(tid: String, text: String) {
+        let mut tries = 0u32;
+        timeout_add(BOX_CLEAR_MS, move || {
+            let busy = GTK_APP.with(|cell| {
+                let Some(ref rc) = *cell.borrow() else {
+                    return false;
+                };
+                let Ok(mut b) = rc.try_borrow_mut() else {
+                    return true;
+                };
+                if let Some(t) = b.tabs.iter_mut().find(|t| t.id == tid) {
+                    match t.vte() {
+                        Some(v) if !t.exited && !t.saved.asleep => {
+                            let cli = t.cli_hint().to_string();
+                            Self::paste_and_schedule_enter(&tid, &cli, v, &text);
+                        }
+                        _ => t.typing_queue = None,
+                    }
+                }
+                false
+            });
+            tries += 1;
+            busy && tries < 50
+        });
+    }
+
     fn paste_and_schedule_enter(tid: &str, cli: &str, vte: &VteTerminal, clean: &str) {
         let (to_paste, needs_caption) = prepare_paste_text(cli, clean);
         vte.paste_text(&to_paste);
@@ -4082,6 +4531,15 @@ fn upload_stats(dir: &std::path::Path) -> (u64, u64) {
     (files, bytes)
 }
 
+/// After the main loop: free the app now, while thread-locals still work.
+/// Left to exit, it is freed while they are torn down, and each terminal
+/// it frees calls back into them.
+pub fn release_app() {
+    crate::chrome::begin_quit();
+    let app = GTK_APP.with(|c| c.borrow_mut().take());
+    drop(app);
+}
+
 pub fn touch_hooks_dir() {
     let dir = hooks_dir();
     let _ = fs::create_dir_all(&dir);
@@ -4104,7 +4562,9 @@ fn sanitize_child_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<S
 /// Start tabit again in place. After an update the running file is gone
 /// ("/proc/self/exe" ends in " (deleted)"), so the installed
 /// ~/.local/bin/tabit comes first. The instance lock is closed on exec.
-pub fn restart_self() {
+/// It keeps this launch's arguments, as Python's `os.execv` does. Returns
+/// only when it did not restart, with the reason.
+pub fn restart_self() -> std::io::Error {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let installed = home.join(".local/bin/tabit");
     let exe = if installed.is_file() {
@@ -4112,14 +4572,33 @@ pub fn restart_self() {
     } else {
         match std::env::current_exe() {
             Ok(p) => p,
-            Err(_) => return,
+            Err(e) => return e,
         }
     };
-    let err = std::process::Command::new(&exe)
+    std::process::Command::new(&exe)
+        .args(std::env::args_os().skip(1))
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
-        .exec();
+        .exec()
+}
+
+/// Python `_restart_self` when exec fails: still running, so undo the
+/// half quit (start Remote again, which `on_quit` stopped) and say why.
+fn restart_failed(err: std::io::Error) {
     eprintln!("[tabit] restart failed: {err}");
+    if let Some(rc) = crate::chrome::app_rc() {
+        if let Ok(mut app) = rc.try_borrow_mut() {
+            if !app.no_remote && app.server.is_none() {
+                app.sync_server();
+            }
+        }
+    }
+    tabit_vte::gtk::show_message(
+        main_window().unwrap_or(ptr::null_mut()),
+        tabit_vte::gtk::GTK_MESSAGE_ERROR,
+        "Could not restart tabit",
+        Some(&err.to_string()),
+    );
 }
 
 /// Prompt for unsaved notes, flush state, and re-exec the updated binary.
@@ -4132,7 +4611,7 @@ pub(crate) fn confirm_and_restart() {
             app.on_quit();
         }
     }
-    restart_self();
+    restart_failed(restart_self());
 }
 
 
@@ -4165,9 +4644,25 @@ fn restart_when_safe(state: &Arc<Mutex<Option<Value>>>) {
         }
         return;
     }
-    restart_self();
+    restart_failed(restart_self());
 }
 
+
+/// One tab as it is saved: a note's Preview state (`preview`, when it
+/// is a loaded note pane), and the folder from `chrome::cwd_to_save`.
+/// Gives it with whether the tab still wants its folder.
+fn saved_with_live(saved: &SavedTab, preview: Option<bool>, live: Option<&str>, wanted: Option<&str>, home: &str) -> (SavedTab, bool) {
+    let mut s = saved.clone();
+    if let Some(on) = preview {
+        s.preview = on;
+    }
+    if s.is_note() {
+        return (s, false);
+    }
+    let (cwd, still) = crate::chrome::cwd_to_save(&s.cwd, live, wanted, home);
+    s.cwd = cwd;
+    (s, still)
+}
 
 pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>) -> Vec<SavedTab> {
     tabs.filter_map(|(saved, exited)| {
@@ -4195,6 +4690,62 @@ fn move_last_after<T>(v: &mut Vec<T>, anchor: Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways of an account switch (`ai_switch_account`): the command it
+    /// starts runs the login's own program (or plain `claude` for Default),
+    /// the tmux name carries the login, and the saved command still tells
+    /// which login the tab is on, so the next switch starts from it.
+    #[test]
+    fn an_account_switch_runs_the_logins_program_under_its_own_tmux_name() {
+        use crate::ai_launch::{ai_launch_pair, ai_tmux_session, ai_tmux_unwrap, AiOpts, AiTokens, LaunchEnv};
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("tabit-switch-{}-{}", std::process::id(), generate_tab_id())).join("claude-accounts");
+        let bin = root.join("work").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let tokens = AiTokens { hooks_file: "/h/claude-hooks.json".into(), notify_file: "/h/n.sh".into() };
+        let env = LaunchEnv { entries: &[], tokens: &tokens, scopes: false, conf: None };
+        let (path, sid) = ("/home/u/execc100", "4ecb7095-b9f2-4c3a-8086-d2d81f5c2acf");
+        let opts = AiOpts { bypass: true, model: "fable".into(), effort: "high".into() };
+        // every program word of the command that runs in tmux
+        let progs = |argv: &[String]| -> Vec<String> {
+            let (inner, _) = ai_tmux_unwrap(argv);
+            crate::session::shlex_split(&inner[2]).unwrap().into_iter().filter(|w| w.ends_with("claude")).collect()
+        };
+        let switch = |cli: &str, acct: &str| {
+            let req = account_switch_req(cli.to_string(), path.into(), opts.clone(), true, true, sid.into(), acct);
+            ai_launch_pair(&req, &env)
+        };
+
+        // Default -> work
+        let wrapper = ai_account_cli(&root, "claude", "work").unwrap();
+        let (launch, stored, _) = switch(&wrapper, "work");
+        let name = ai_tmux_unwrap(&launch).1.unwrap();
+        assert_eq!(name, format!("{}-4ecb7095", ai_tmux_session(&wrapper, path, false, Some("work"))));
+        assert!(name.starts_with("ai-claude-work-execc100-"), "{name}");
+        assert_eq!(ai_tmux_unwrap(&stored).1.as_deref(), Some(name.as_str()));
+        assert!(!progs(&launch).is_empty() && progs(&launch).iter().all(|p| *p == wrapper), "{:?}", progs(&launch));
+        assert!(ai_tmux_unwrap(&launch).0[2].contains(&format!("{wrapper} --resume {sid}")));
+        let info = parse_ai_cmd(&stored).unwrap();
+        assert_eq!(ai_account_of_in(&root, &info.cli).as_deref(), Some("work"));
+        assert_eq!((info.model.as_str(), info.effort.as_str(), info.bypass), ("fable", "high", true));
+
+        // work -> Default
+        let (launch2, stored2, _) = switch("claude", "");
+        let name2 = ai_tmux_unwrap(&launch2).1.unwrap();
+        assert_eq!(name2, format!("{}-4ecb7095", ai_tmux_session("claude", path, false, None)));
+        assert!(name2.starts_with("ai-claude-execc100-") && name2 != name, "{name2}");
+        assert!(progs(&launch2).iter().all(|p| p == "claude"), "{:?}", progs(&launch2));
+        assert_eq!(ai_account_of_in(&root, &parse_ai_cmd(&stored2).unwrap().cli), None);
+
+        // a conversation that never spoke starts afresh with its own id
+        let req = account_switch_req(wrapper.clone(), path.into(), opts.clone(), true, false, sid.into(), "work");
+        let (launch3, _, _) = ai_launch_pair(&req, &env);
+        assert!(ai_tmux_unwrap(&launch3).0[2].contains(&format!("{wrapper} --session-id {sid}")));
+        assert!(ai_tmux_unwrap(&launch3).1.unwrap().starts_with("ai-claude-work-execc100-"));
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
 
     #[test]
     fn ai_icons_and_path_lookup() {
@@ -4404,6 +4955,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_saved_with_its_preview_and_live_folder() {
+        let h = "/home/u";
+        let note = SavedTab::from_json_value(&json!({ "argv": ["__tabit_note__", "/n/a.md"], "icon": "text-x-generic-symbolic", "cwd": "~" })).unwrap();
+        let (s, _) = saved_with_live(&note, Some(true), None, None, h);
+        assert!(s.preview && s.to_json_value()["preview"] == json!(true));
+        let (s, _) = saved_with_live(&s, Some(false), None, None, h);
+        assert!(!s.preview && s.to_json_value().get("preview").is_none());
+        // a note pane not built yet keeps what was saved; a note has no folder
+        let (s, _) = saved_with_live(&SavedTab { preview: true, ..note.clone() }, None, Some("/tmp"), None, h);
+        assert!(s.preview);
+        assert_eq!(s.cwd, "~");
+        // a command tab (not a shell) saves the folder its process is in
+        let cmd = SavedTab::from_json_value(&json!({ "argv": ["/bin/sh", "-c", "make watch"], "cwd": "~" })).unwrap();
+        let (s, still) = saved_with_live(&cmd, None, Some("/w/proj"), None, h);
+        assert_eq!((s.cwd.as_str(), still), ("/w/proj", false));
+        // a folder not mounted stays while the tab sits in home
+        let away = SavedTab { cwd: "/mnt/x".into(), ..cmd.clone() };
+        let (s, still) = saved_with_live(&away, None, Some(h), Some("/mnt/x"), h);
+        assert_eq!((s.cwd.as_str(), still), ("/mnt/x", true));
+    }
+
+    #[test]
     fn tabs_to_save_skips_exited_non_ai_tabs() {
         let mk = |label: &str, icon: &str, argv: &[&str], asleep: bool| {
             SavedTab::from_json_value(&json!({
@@ -4459,5 +5032,99 @@ mod tests {
         assert!(envv.contains(&"PATH=/usr/bin".to_string()));
         assert!(envv.contains(&"DISPLAY=:1".to_string()));
         assert!(!envv.iter().any(|e| e.starts_with("TMUX=") || e.starts_with("TMUX_PANE=")));
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_presses_only_the_named_keys_digits_y_and_n() {
+        assert_eq!(remote_key_bytes("esc"), Some(&b"\x1b"[..]));
+        assert_eq!(remote_key_bytes("pgdn"), Some(&b"\x1b[6~"[..]));
+        for k in ["1", "5", "9", "y", "n"] {
+            assert_eq!(remote_key_bytes(k), Some(k.as_bytes()));
+        }
+        for k in ["0", "x", "Y", "", "q", "\x1b", "ctrl-x"] {
+            assert_eq!(remote_key_bytes(k), None, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn typing_is_refused_into_notes_asleep_exited_and_unstarted_tabs() {
+        assert_eq!(remote_tab_trouble(false, false, false, true), None);
+        assert_eq!(remote_tab_trouble(true, false, false, false), Some("that is not a terminal tab"));
+        assert!(remote_tab_trouble(false, true, false, false).unwrap().contains("asleep"));
+        assert_eq!(remote_tab_trouble(false, false, true, true), Some("that tab has exited"));
+        assert_eq!(remote_tab_trouble(false, false, false, false), Some("that is not a terminal tab"));
+    }
+
+    #[test]
+    fn a_phone_rename_is_1_to_80_characters_and_a_note_drops_its_mark() {
+        assert_eq!(clean_tab_name(Some(&json!("  work  ")), false).as_deref(), Some("work"));
+        assert_eq!(clean_tab_name(Some(&json!("todo.md *")), true).as_deref(), Some("todo.md"));
+        assert_eq!(clean_tab_name(Some(&json!("todo.md *")), false).as_deref(), Some("todo.md *"));
+        // trimmed first, as Python: " *" is the name "*"
+        assert_eq!(clean_tab_name(Some(&json!(" *")), true).as_deref(), Some("*"));
+        assert_eq!(clean_tab_name(Some(&json!("   ")), false), None);
+        assert_eq!(clean_tab_name(Some(&json!("é".repeat(80))), false).map(|s| s.chars().count()), Some(80));
+        assert_eq!(clean_tab_name(Some(&json!("a".repeat(81))), false), None);
+        assert_eq!(clean_tab_name(Some(&json!(5)), false), None);
+        assert_eq!(clean_tab_name(None, false), None);
+    }
+
+    #[test]
+    fn tab_types_for_the_phone_follow_the_icon() {
+        let tab = |icon: &str, argv: Value| {
+            SavedTab::from_json_value(&json!({ "label": "t", "icon": icon, "argv": argv })).unwrap()
+        };
+        assert_eq!(remote_tab_type(&tab("tabit-ai-tmux", json!(["claude"]))), "ai");
+        assert_eq!(remote_tab_type(&tab("utilities-terminal-symbolic", json!(["bash"]))), "shell");
+        assert_eq!(remote_tab_type(&tab("view-grid-symbolic", json!(["tmux", "attach", "-t", "w"]))), "tmux");
+        assert_eq!(remote_tab_type(&tab("system-run-symbolic", json!(["/bin/sh", "-c", "top"]))), "command");
+        assert_eq!(remote_tab_type(&tab("network-wired-symbolic", json!(["screen"]))), "serial");
+        assert_eq!(remote_tab_type(&tab("network-transmit-receive-symbolic", json!(["ssh"]))), "connect");
+        assert_eq!(remote_tab_type(&tab("tabit-connect-tmux", json!(["tmux"]))), "connect");
+        assert_eq!(remote_tab_type(&tab("text-x-generic-symbolic", json!(["__tabit_note__", "/x"]))), "note");
+        assert_eq!(remote_tab_type(&tab("weird-icon", json!(["x"]))), "other");
+    }
+
+    #[test]
+    fn claude_box_text_is_what_follows_the_prompt_under_a_rule() {
+        let screen = "● Done.\n────────\n❯ fix the bug\n  in main\n────────\n  ? for shortcuts\n\n";
+        assert_eq!(claude_box_text(screen), "fix the bug\nin main");
+        assert_eq!(claude_box_text("────\n❯ \n────\n"), "");
+        // a menu's ❯ has no rule right above it
+        assert_eq!(claude_box_text("Do it?\n❯ 1. Yes\n  2. No\n"), "");
+        assert_eq!(claude_box_text(""), "");
+    }
+
+    #[test]
+    fn the_box_is_emptied_only_when_idle_text_waits_in_it() {
+        assert!(box_needs_clear(false, "old", "idle", 1.0));
+        // a turn still running would be stopped by the Ctrl+C
+        assert!(!box_needs_clear(true, "old", "idle", 1.0));
+        assert!(!box_needs_clear(false, "", "idle", 1.0));
+        // working soon after the Esc: a queued line was sent; long after:
+        // the Esc did not stop it
+        assert!(box_needs_clear(false, "old", "working", 2.0));
+        assert!(!box_needs_clear(false, "old", "working", 9.0));
+    }
+
+    #[test]
+    fn a_phone_update_is_refused_like_python() {
+        let check = |can: bool| (200, json!({ "current": "v3.0.6", "can_switch": can }));
+        let r = update_refusal(&check(false), || true).unwrap();
+        assert_eq!(r.0, 409);
+        assert_eq!(r.1["error"], "v3.0.6 matches the latest in this channel");
+        let r = update_refusal(&check(true), || false).unwrap();
+        assert_eq!((r.0, r.1["error"].as_str()), (409, Some("installing needs your password: update at the computer")));
+        assert_eq!(update_refusal(&check(true), || true), None);
+        // GitHub could not be asked: that answer, and no sudo asked
+        let down = (502, json!({ "error": "could not ask GitHub: x" }));
+        assert_eq!(update_refusal(&down, || panic!("sudo asked")), Some(down.clone()));
+        // the latest already: sudo is not asked either
+        assert!(update_refusal(&check(false), || panic!("sudo asked")).is_some());
     }
 }

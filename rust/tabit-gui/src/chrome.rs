@@ -28,10 +28,8 @@ use tabit_vte::gtk::{
 /// Chrome state kept on `TabitApp` (one field, so the struct barely moves).
 #[derive(Default)]
 pub struct ChromeState {
-    /// The tab shown now and the one before it (Python `_dwelt_row` /
-    /// `_prev_dwelt_row`), for Ctrl+Tab.
-    pub cur_tab: Option<String>,
-    pub prev_tab: Option<String>,
+    /// The tab settled on and the one before it, for Ctrl+Tab.
+    pub dwell: TabDwell,
     /// Tabs picked with Ctrl+click, to group in one go.
     pub picked: HashSet<String>,
     /// Toasts and the sidebar counter bar.
@@ -47,16 +45,234 @@ pub struct ChromeState {
     pub chat_btn: usize,
     /// The terminal find bar's check boxes and status.
     pub find: FindBar,
+    /// Tab id -> the folder it was saved in but could not start in (a disk
+    /// not mounted): kept as its folder until it moves somewhere other
+    /// than home (Python `_cwd_wanted`).
+    pub cwd_wanted: std::collections::HashMap<String, String>,
 }
 
-impl ChromeState {
-    /// Remember a tab the user moved to.
-    pub fn note_tab_shown(&mut self, id: &str) {
-        if self.cur_tab.as_deref() == Some(id) {
+/// How long a tab must stay shown before Ctrl+Tab counts it as the last
+/// one (Python `TAB_DWELL_MS`).
+pub const TAB_DWELL_MS: u32 = 800;
+
+/// Python's last-tab memory (`_dwelt_row`, `_prev_dwelt_row`,
+/// `_dwell_row`, ...): a tab passed on the way somewhere else, with
+/// Ctrl+PageDown held, never becomes the one Ctrl+Tab goes back to. It
+/// counts once it has been shown for `TAB_DWELL_MS` and the keys held when
+/// it was picked are let go, or when the window loses focus.
+#[derive(Default, Debug)]
+pub struct TabDwell {
+    /// The tab settled on, and the one before it: Ctrl+Tab's target.
+    pub settled: Option<String>,
+    pub prev: Option<String>,
+    /// The tab waiting out its dwell.
+    pub cand: Option<String>,
+    /// Modifiers held when it was picked.
+    mods: u32,
+    elapsed: bool,
+    /// Bumped on every start and cancel, so a timer of an older
+    /// candidate does nothing.
+    pub gen: u64,
+}
+
+impl TabDwell {
+    pub fn cancel(&mut self) {
+        self.cand = None;
+        self.mods = 0;
+        self.elapsed = false;
+        self.gen += 1;
+    }
+
+    /// Python `_start_tab_dwell`: true when a timer should start (for
+    /// `self.gen`); the settled tab itself has nothing to wait for.
+    pub fn start(&mut self, id: &str, held: u32) -> bool {
+        self.cancel();
+        if self.settled.as_deref() == Some(id) {
+            return false;
+        }
+        self.cand = Some(id.to_string());
+        self.mods = held;
+        true
+    }
+
+    /// Python `_tab_dwell_done`: the timer of `gen` ran out.
+    pub fn timer_done(&mut self, gen: u64, held: u32, live: impl Fn(&str) -> bool) {
+        if gen != self.gen {
             return;
         }
-        self.prev_tab = self.cur_tab.replace(id.to_string());
+        self.elapsed = true;
+        self.commit(false, held, live);
     }
+
+    /// Python `_commit_tab_dwell`: promote the candidate once both the
+    /// timer and the keys are done. `ignore_mods` ends the gesture anyway:
+    /// a key let go while the window is losing focus is let go somewhere
+    /// else, and its release never comes here.
+    pub fn commit(&mut self, ignore_mods: bool, held: u32, live: impl Fn(&str) -> bool) {
+        let row = self.cand.clone().filter(|c| live(c));
+        let Some(row) = row.filter(|_| self.elapsed) else {
+            if self.cand.as_deref().is_some_and(|c| !live(c)) {
+                self.cancel(); // the candidate tab was closed
+            }
+            return;
+        };
+        if !ignore_mods && self.mods != 0 && held & self.mods != 0 {
+            return; // mid-gesture: the key release calls back
+        }
+        // a closed tab cannot be jumped to, so it does not push out the
+        // one before it
+        self.prev = self.settled.take().filter(|s| live(s)).or_else(|| self.prev.take().filter(|p| live(p)));
+        self.settled = Some(row);
+        self.cancel();
+    }
+
+    /// Python `_jump_to_last_tab`: the tab Ctrl+Tab goes to, if any. The
+    /// jump is itself the switch, so the two swap now: pressing again
+    /// comes straight back.
+    pub fn jump(&mut self, live: impl Fn(&str) -> bool) -> Option<String> {
+        // still waiting out its dwell, the candidate is the tab shown:
+        // back to the settled one, not the one before that
+        let (target, came_from) = if self.cand.is_some() {
+            (self.settled.clone(), self.cand.clone())
+        } else {
+            (self.prev.clone(), self.settled.clone())
+        };
+        let Some(row) = target.filter(|t| live(t)) else {
+            self.prev = self.prev.take().filter(|p| live(p));
+            return None;
+        };
+        self.settled = Some(row.clone());
+        self.prev = came_from.filter(|c| live(c));
+        self.cancel();
+        Some(row)
+    }
+}
+
+/// Python `MOD_MASK`: Ctrl, Shift, Alt, Super, Meta.
+const MOD_MASK: u32 = 1 | (1 << 2) | (1 << 3) | (1 << 26) | (1 << 28);
+
+/// The modifier bit a modifier key carries, or 0 for any other key
+/// (Python `_MOD_KEY_NAMES`).
+pub fn mod_key_bit(keyval: u32) -> u32 {
+    match keyval {
+        0xffe1 | 0xffe2 => 1,        // Shift_L/R
+        0xffe3 | 0xffe4 => 1 << 2,   // Control_L/R
+        0xffe9 | 0xffea => 1 << 3,   // Alt_L/R
+        0xffeb | 0xffec => 1 << 26,  // Super_L/R
+        0xffe7 | 0xffe8 => 1 << 28,  // Meta_L/R
+        _ => 0,
+    }
+}
+
+/// Python `_held_mods`: modifiers physically down now, read live rather
+/// than assumed Ctrl, since the shortcuts can be rebound.
+fn held_mods() -> u32 {
+    extern "C" {
+        fn gdk_display_get_default() -> *mut c_void;
+        fn gdk_keymap_get_for_display(d: *mut c_void) -> *mut c_void;
+        fn gdk_keymap_get_modifier_state(k: *mut c_void) -> u32;
+    }
+    unsafe {
+        let d = gdk_display_get_default();
+        let k = if d.is_null() { std::ptr::null_mut() } else { gdk_keymap_get_for_display(d) };
+        if k.is_null() {
+            0
+        } else {
+            gdk_keymap_get_modifier_state(k) & MOD_MASK
+        }
+    }
+}
+
+/// Python `_scroll_to_row`: the scroll position that brings a row at `y`,
+/// `h` tall, into a view at `value` of `page` (content `upper` tall), or
+/// None when it is in view already or not measured yet.
+pub fn scroll_target(y: f64, h: f64, value: f64, page: f64, upper: f64) -> Option<f64> {
+    if h <= 1.0 || page <= 1.0 {
+        return None;
+    }
+    if y < value {
+        Some((y - 4.0).max(0.0))
+    } else if y + h > value + page {
+        Some((upper - page).min(y + h - page + 4.0))
+    } else {
+        None
+    }
+}
+
+/// Scroll the tab list so `row` shows, 50 ms from now once the list has
+/// laid out (Python `GLib.timeout_add(50, self._scroll_to_row, row)`).
+/// The row is held meanwhile: a tab closed in between leaves it unparented.
+pub(crate) fn scroll_to_row_soon(listbox: *mut c_void, row: *mut c_void) {
+    extern "C" {
+        fn gtk_widget_get_allocation(w: *mut c_void, a: *mut tabit_vte::gtk::GtkAllocation);
+        fn gtk_scrolled_window_get_vadjustment(s: *mut c_void) -> *mut c_void;
+        fn gtk_adjustment_get_value(a: *mut c_void) -> f64;
+        fn gtk_adjustment_get_page_size(a: *mut c_void) -> f64;
+        fn gtk_adjustment_get_upper(a: *mut c_void) -> f64;
+        fn gtk_adjustment_set_value(a: *mut c_void, v: f64);
+    }
+    let (lb, row) = (listbox as usize, unsafe { g_object_ref(row) } as usize);
+    timeout_add(50, move || {
+        let (lb, row) = (lb as *mut c_void, row as *mut c_void);
+        unsafe {
+            // listbox -> viewport -> scrolled window
+            let scroll = gtk_widget_get_parent(gtk_widget_get_parent(lb));
+            let adj = if scroll.is_null() || gtk_widget_get_parent(row) != lb {
+                std::ptr::null_mut()
+            } else {
+                gtk_scrolled_window_get_vadjustment(scroll)
+            };
+            if !adj.is_null() {
+                let mut a = std::mem::zeroed::<tabit_vte::gtk::GtkAllocation>();
+                gtk_widget_get_allocation(row, &mut a);
+                let (v, p, u) = (gtk_adjustment_get_value(adj), gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj));
+                if let Some(to) = scroll_target(a.y as f64, a.height as f64, v, p, u) {
+                    gtk_adjustment_set_value(adj, to);
+                }
+            }
+            g_object_unref(row);
+        }
+        false
+    });
+}
+
+/// After every select, by click, key or code: scroll the row into view.
+/// Connected on its own, so it runs even while the app is borrowed (the
+/// main `row-selected` handler is skipped then).
+fn install_scroll_to_selected(listbox: *mut c_void) {
+    tabit_vte::events::connect_ptr(listbox, "row-selected", move |row| {
+        if !row.is_null() && !QUIET_SELECT.with(|q| q.get()) {
+            scroll_to_row_soon(listbox, row);
+        }
+    });
+}
+
+/// Key release and focus loss can end a Ctrl+Tab gesture.
+fn install_dwell_events(win: *mut c_void) {
+    tabit_vte::events::connect_event(win, "key-release-event", |ev| {
+        let bit = mod_key_bit(tabit_vte::gtk::event_key(ev).0);
+        if bit != 0 {
+            if let Some(app) = app_rc() {
+                if let Ok(mut m) = app.try_borrow_mut() {
+                    // the key let go may still read as held while its
+                    // own release is handled
+                    let held = held_mods() & !bit;
+                    let live = m.live_ids();
+                    m.chrome.dwell.commit(false, held, |id| live.contains(id));
+                }
+            }
+        }
+        false
+    });
+    tabit_vte::events::connect_event(win, "focus-out-event", |_| {
+        if let Some(app) = app_rc() {
+            if let Ok(mut m) = app.try_borrow_mut() {
+                let live = m.live_ids();
+                m.chrome.dwell.commit(true, 0, |id| live.contains(id));
+            }
+        }
+        false
+    });
 }
 
 /// The +Command tab: Python `_on_add_command` runs it through `/bin/sh
@@ -261,11 +477,36 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
 
 thread_local! {
     static APP: RefCell<std::rc::Weak<RefCell<TabitApp>>> = const { RefCell::new(std::rc::Weak::new()) };
+    /// True while `select_row_quietly` selects a row.
+    static QUIET_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Select a row without scrolling it into view: for a rebuilt list that
+/// only selects again the row it had.
+pub(crate) fn select_row_quietly(listbox: *mut c_void, row: *mut c_void) {
+    QUIET_SELECT.with(|q| q.set(true));
+    unsafe { tabit_vte::gtk::gtk_list_box_select_row(listbox, row) };
+    QUIET_SELECT.with(|q| q.set(false));
+}
+
+/// Set when tabit starts to quit. A static, not a thread-local: GTK still
+/// calls back while the window is destroyed and while thread-locals are
+/// torn down at exit.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on `app_rc` gives None, so callbacks skip their work: the
+/// widgets they would touch are being destroyed.
+pub fn begin_quit() {
+    QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The app, for GTK callbacks in the chrome modules (set by `install`).
+/// None once quitting has begun, or when the app is gone.
 pub fn app_rc() -> Option<Rc<RefCell<TabitApp>>> {
-    APP.with(|a| a.borrow().upgrade())
+    if QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    APP.try_with(|a| a.borrow().upgrade()).ok().flatten()
 }
 
 /// The tab list's events and the background timers. Called once from
@@ -277,6 +518,8 @@ pub fn install(app: &Rc<RefCell<TabitApp>>) {
     }
     if let Ok(m) = app.try_borrow() {
         install_type_to_filter(m.listbox, m.search_entry);
+        install_scroll_to_selected(m.listbox);
+        install_dwell_events(m.win);
     }
     if let Ok(mut m) = app.try_borrow_mut() {
         unsafe {
@@ -285,6 +528,20 @@ pub fn install(app: &Rc<RefCell<TabitApp>>) {
         }
         m.chrome.layout = "left";
         apply_sidebar_layout(&mut m);
+        // as built it is on the left already: give the list its saved width
+        if m.chrome.layout == "left" {
+            place_sidebar(&m, "left");
+        }
+        // Python `_on_sidebar_paned_released`: the divider let go keeps
+        // the list's width for the next start
+        tabit_vte::events::connect_event(m.main_paned, "button-release-event", |_| {
+            if let Some(app) = app_rc() {
+                if let Ok(mut m) = app.try_borrow_mut() {
+                    save_sidebar_width(&mut m);
+                }
+            }
+            false
+        });
     }
     crate::settings_extra::start_uploads_timer();
     crate::toasts::install(app);
@@ -349,31 +606,63 @@ pub fn apply_sidebar_layout(app: &mut TabitApp) {
         }
         gtk_widget_show(sb);
         gtk_widget_show(rc);
-        // the list keeps its width (Python `sidebar_width`, 200); at start
-        // the window has no width yet, so look again once it is drawn
-        let sw = app.settings.get("sidebar_width").and_then(|v| v.as_i64()).unwrap_or(200).clamp(140, 600) as i32;
-        let mp = app.main_paned as usize;
-        let place = move || {
-            let w = gtk_widget_get_allocated_width(mp as *mut c_void);
-            if w <= 300 {
-                return false;
-            }
-            if want == "right" {
-                gtk_paned_set_position(mp as *mut c_void, (w - sw).max(200));
-            } else {
-                gtk_paned_set_position(mp as *mut c_void, sw);
-            }
-            true
-        };
-        if !place() {
-            let mut tries = 0;
-            tabit_vte::events::timeout_add(100, move || {
-                tries += 1;
-                !place() && tries < 50
-            });
-        }
     }
+    place_sidebar(app, want);
     app.chrome.layout = want;
+}
+
+/// Put the divider where the list gets its saved width (Python
+/// `sidebar_width`, 200). At start the window has no width yet, so look
+/// again once it is drawn.
+fn place_sidebar(app: &TabitApp, want: &'static str) {
+    let sw = app.settings.get("sidebar_width").and_then(|v| v.as_i64()).unwrap_or(200).clamp(140, 600) as i32;
+    let mp = app.main_paned as usize;
+    let place = move || unsafe {
+        let w = gtk_widget_get_allocated_width(mp as *mut c_void);
+        if w <= 300 {
+            return false;
+        }
+        if want == "right" {
+            gtk_paned_set_position(mp as *mut c_void, (w - sw).max(200));
+        } else {
+            gtk_paned_set_position(mp as *mut c_void, sw);
+        }
+        true
+    };
+    if !place() {
+        let mut tries = 0;
+        tabit_vte::events::timeout_add(100, move || {
+            tries += 1;
+            !place() && tries < 50
+        });
+    }
+}
+
+/// Python `_save_sidebar_geometry`: the list's width from the divider at
+/// `pos` in a paned `total` wide; none before it is laid out.
+pub fn sidebar_width_of(layout: &str, total: i32, pos: i32) -> Option<i32> {
+    if total <= 0 {
+        return None;
+    }
+    Some(if layout == "right" { total - pos } else { pos }.max(140))
+}
+
+/// Save the list's width as `sidebar_width`, when it changed.
+pub fn save_sidebar_width(app: &mut TabitApp) {
+    let (total, pos) = unsafe {
+        (gtk_widget_get_allocated_width(app.main_paned), tabit_vte::gtk::gtk_paned_get_position(app.main_paned))
+    };
+    let Some(w) = sidebar_width_of(app.chrome.layout, total, pos) else {
+        return;
+    };
+    if app.settings.get("sidebar_width").and_then(|v| v.as_i64()) == Some(w as i64) {
+        return;
+    }
+    // apply_sidebar_layout reads it here when the list changes side
+    app.settings.insert("sidebar_width".into(), serde_json::json!(w));
+    let mut patch = Map::new();
+    patch.insert("sidebar_width".into(), serde_json::json!(w));
+    let _ = tabit_core::config::save_settings(&app.cfg_dir.join("settings.json"), &patch);
 }
 
 /// Shortcuts handled here. `None` leaves the key to `app.rs`.
@@ -414,8 +703,35 @@ impl TabitApp {
     /// The user moved to tab `id`: remember it for Ctrl+Tab, and its card
     /// and blue dot go.
     pub(crate) fn chrome_tab_shown(&mut self, id: &str) {
-        self.chrome.note_tab_shown(id);
+        // Python `_on_row_selected`: a plain tab switch drops any
+        // Ctrl+click marks
+        if !self.chrome.picked.is_empty() {
+            self.clear_marks();
+        }
+        self.start_tab_dwell(id);
         self.toasts_tab_shown(id);
+    }
+
+    /// The ids of the open tabs, for `TabDwell`.
+    fn live_ids(&self) -> HashSet<String> {
+        self.tabs.iter().map(|t| t.id.clone()).collect()
+    }
+
+    /// Python `_start_tab_dwell`: time whether this tab is stayed on.
+    fn start_tab_dwell(&mut self, id: &str) {
+        if !self.chrome.dwell.start(id, held_mods()) {
+            return;
+        }
+        let gen = self.chrome.dwell.gen;
+        timeout_add(TAB_DWELL_MS, move || {
+            let Some(app) = app_rc() else { return false };
+            let Ok(mut m) = app.try_borrow_mut() else {
+                return true; // busy now: look again a dwell later
+            };
+            let live = m.live_ids();
+            m.chrome.dwell.timer_done(gen, held_mods(), |id| live.contains(id));
+            false
+        });
     }
 
     /// Python `shell_inherit_cwd`: a new terminal starts in the focused
@@ -453,14 +769,11 @@ impl TabitApp {
 
     /// Python `_jump_to_last_tab`: Ctrl+Tab.
     pub(crate) fn jump_to_last_tab(&mut self) -> bool {
-        let Some(prev) = self.chrome.prev_tab.clone() else {
+        let live = self.live_ids();
+        let Some(prev) = self.chrome.dwell.jump(|id| live.contains(id)) else {
             return false;
         };
-        if !self.tabs.iter().any(|t| t.id == prev) {
-            self.chrome.prev_tab = None;
-            return false;
-        }
-        // the jump is the switch: pressing again comes straight back
+        // the jump is the switch (settled already, so no new dwell starts)
         self.chrome_tab_shown(&prev);
         self.select_and_show(&prev);
         true
@@ -600,13 +913,67 @@ mod tests {
 
     #[test]
     fn last_tab_memory_swaps() {
-        let mut c = ChromeState::default();
-        c.note_tab_shown("a");
-        c.note_tab_shown("b");
-        c.note_tab_shown("b");
-        assert_eq!((c.cur_tab.as_deref(), c.prev_tab.as_deref()), (Some("b"), Some("a")));
-        c.note_tab_shown("a");
-        assert_eq!(c.prev_tab.as_deref(), Some("b"));
+        const CTRL: u32 = 1 << 2;
+        let all = |_: &str| true;
+        let mut d = TabDwell::default();
+        // stay on a, then on b: each settles once its timer runs out
+        for id in ["a", "b"] {
+            assert!(d.start(id, 0));
+            d.timer_done(d.gen, 0, all);
+        }
+        assert_eq!((d.settled.as_deref(), d.prev.as_deref()), (Some("b"), Some("a")));
+        assert!(!d.start("b", 0), "the settled tab waits for nothing");
+        // Ctrl held through c and d to e: the passed tabs never count
+        for id in ["c", "d", "e"] {
+            assert!(d.start(id, CTRL));
+        }
+        let stale = d.gen - 1;
+        d.timer_done(stale, CTRL, all);
+        d.timer_done(d.gen, CTRL, all);
+        assert_eq!(d.settled.as_deref(), Some("b"), "Ctrl still held");
+        // letting go of Ctrl ends the gesture
+        d.commit(false, 0, all);
+        assert_eq!((d.settled.as_deref(), d.prev.as_deref()), (Some("e"), Some("b")));
+        // Ctrl+Tab goes back to b, and again comes straight back
+        assert_eq!(d.jump(all).as_deref(), Some("b"));
+        assert_eq!(d.jump(all).as_deref(), Some("e"));
+        // before the dwell is out, Ctrl+Tab goes back to the settled tab
+        assert!(d.start("f", 0));
+        assert_eq!(d.jump(all).as_deref(), Some("e"));
+        assert_eq!(d.prev.as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn dwell_ends_on_focus_loss_and_skips_closed_tabs() {
+        const CTRL: u32 = 1 << 2;
+        let mut d = TabDwell::default();
+        d.start("a", 0);
+        d.timer_done(d.gen, 0, |_| true);
+        d.start("b", CTRL);
+        d.timer_done(d.gen, CTRL, |_| true);
+        // the window lost focus with Ctrl still down
+        d.commit(true, CTRL, |_| true);
+        assert_eq!((d.settled.as_deref(), d.prev.as_deref()), (Some("b"), Some("a")));
+        // a closed candidate is dropped, a closed target jumps nowhere
+        d.start("c", 0);
+        d.timer_done(d.gen, 0, |id| id != "c");
+        assert_eq!((d.cand.as_deref(), d.settled.as_deref()), (None, Some("b")));
+        assert_eq!(d.jump(|id| id != "a"), None);
+        assert_eq!(d.prev, None);
+    }
+
+    #[test]
+    fn modifier_keys_and_scroll_target() {
+        assert_eq!(mod_key_bit(0xffe3), 1 << 2);
+        assert_eq!(mod_key_bit(0xffe9), 1 << 3);
+        assert_eq!(mod_key_bit('a' as u32), 0);
+        // view 100..300 of 1000: a row above, inside, below
+        assert_eq!(scroll_target(50.0, 30.0, 100.0, 200.0, 1000.0), Some(46.0));
+        assert_eq!(scroll_target(150.0, 30.0, 100.0, 200.0, 1000.0), None);
+        assert_eq!(scroll_target(400.0, 30.0, 100.0, 200.0, 1000.0), Some(234.0));
+        assert_eq!(scroll_target(980.0, 30.0, 100.0, 200.0, 1000.0), Some(800.0));
+        // not laid out yet
+        assert_eq!(scroll_target(400.0, 1.0, 100.0, 200.0, 1000.0), None);
     }
 }
 
@@ -1213,18 +1580,38 @@ pub fn short_cwd(cwd: &str) -> String {
     }
 }
 
+/// Python `_save_sessions`' folder for a tab: the one its process is in
+/// now (`live`), else what is saved. A folder it `wanted` but could not
+/// start in (a disk not mounted) is kept while the tab sits in home.
+/// Gives (folder to save, whether it still wants that folder).
+pub fn cwd_to_save(saved: &str, live: Option<&str>, wanted: Option<&str>, home: &str) -> (String, bool) {
+    match (live, wanted) {
+        (None, Some(w)) => (w.to_string(), true),
+        (Some(l), Some(w)) if l == home => (w.to_string(), true),
+        (Some(l), _) => (l.to_string(), false),
+        (None, None) => (saved.to_string(), false),
+    }
+}
+
 fn refresh_tab_cwd(id: &str) {
     let Some(app) = app_rc() else { return };
     let Ok(mut m) = app.try_borrow_mut() else { return };
+    let wanted = m.chrome.cwd_wanted.get(id).cloned();
     let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
     if t.exited || !t.saved.track_cwd {
         return;
     }
     let Some(crate::app::TabContent::Terminal(p)) = &t.content else { return };
-    let Some(cwd) = live_cwd(p.child_pid.get()) else { return };
-    if cwd == t.saved.cwd {
+    let Some(live) = live_cwd(p.child_pid.get()) else { return };
+    let (cwd, still) = cwd_to_save(&t.saved.cwd, Some(&live), wanted.as_deref(), &crate::session::expand_tilde("~"));
+    let same = cwd == t.saved.cwd;
+    if !still {
+        m.chrome.cwd_wanted.remove(id);
+    }
+    if same {
         return;
     }
+    let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
     t.saved.cwd = cwd.clone();
     set_row_sub(t.sub_lbl, &short_cwd(&cwd));
     m.save_state_soon();
@@ -1265,6 +1652,28 @@ pub fn watch_cwd(id: &str, vte: *mut c_void) {
 #[cfg(test)]
 mod cwd_tests {
     use super::*;
+
+    #[test]
+    fn a_folder_not_mounted_is_kept_while_the_tab_sits_in_home() {
+        let h = "/home/u";
+        // started in home for a missing folder: that folder is saved
+        assert_eq!(cwd_to_save("/mnt/x", Some(h), Some("/mnt/x"), h), ("/mnt/x".into(), true));
+        assert_eq!(cwd_to_save("/mnt/x", None, Some("/mnt/x"), h), ("/mnt/x".into(), true));
+        // it moved on: that is its folder now
+        assert_eq!(cwd_to_save("/mnt/x", Some("/tmp"), Some("/mnt/x"), h), ("/tmp".into(), false));
+        // nothing wanted: the live folder, home too; no process: as saved
+        assert_eq!(cwd_to_save("/srv", Some(h), None, h), (h.into(), false));
+        assert_eq!(cwd_to_save("/srv", None, None, h), ("/srv".into(), false));
+    }
+
+    #[test]
+    fn sidebar_width_follows_the_list_side() {
+        assert_eq!(sidebar_width_of("left", 1100, 260), Some(260));
+        assert_eq!(sidebar_width_of("right", 1100, 800), Some(300));
+        assert_eq!(sidebar_width_of("left", 1100, 50), Some(140));
+        assert_eq!(sidebar_width_of("", 1100, 230), Some(230), "as built: left");
+        assert_eq!(sidebar_width_of("left", 0, 200), None);
+    }
 
     #[test]
     fn short_cwd_follows_python() {

@@ -416,12 +416,24 @@ type NotifyNewFn = unsafe extern "C" fn(
 ) -> *mut c_void;
 type NotifyShowFn = unsafe extern "C" fn(notif: *mut c_void, error: *mut *mut c_void) -> c_int;
 type NotifySetUrgencyFn = unsafe extern "C" fn(notif: *mut c_void, urgency: c_int);
+type NotifyActionCb = unsafe extern "C" fn(notif: *mut c_void, action: *mut c_char, data: *mut c_void);
+type NotifyAddActionFn = unsafe extern "C" fn(
+    notif: *mut c_void,
+    action: *const c_char,
+    label: *const c_char,
+    callback: NotifyActionCb,
+    data: *mut c_void,
+    free: Option<unsafe extern "C" fn(*mut c_void)>,
+);
+type NotifyCloseFn = unsafe extern "C" fn(notif: *mut c_void, error: *mut *mut c_void) -> c_int;
 
 struct NotifySyms {
     _lib: OptionalLib,
     new_fn: NotifyNewFn,
     show_fn: NotifyShowFn,
     urgency_fn: Option<NotifySetUrgencyFn>,
+    action_fn: Option<NotifyAddActionFn>,
+    close_fn: Option<NotifyCloseFn>,
 }
 
 fn notify_syms() -> Option<&'static NotifySyms> {
@@ -443,6 +455,8 @@ fn notify_syms() -> Option<&'static NotifySyms> {
                 show_fn: std::mem::transmute::<*mut c_void, NotifyShowFn>(p_show),
                 urgency_fn: p_urg
                     .map(|p| std::mem::transmute::<*mut c_void, NotifySetUrgencyFn>(p)),
+                action_fn: sym::<NotifyAddActionFn>(&lib, "notify_notification_add_action"),
+                close_fn: sym::<NotifyCloseFn>(&lib, "notify_notification_close"),
                 _lib: lib,
             })
         }
@@ -450,28 +464,114 @@ fn notify_syms() -> Option<&'static NotifySyms> {
     .as_ref()
 }
 
-/// `urgency`: libnotify's 0 low, 1 normal, 2 critical.
-pub fn send_desktop_notification(summary: &str, body: &str, urgency: c_int) {
-    let Some(syms) = notify_syms() else {
-        return;
-    };
-    let s = cstr(summary);
-    let b = cstr(body);
-    let ico = cstr("tabit");
-    unsafe {
-        let n = (syms.new_fn)(s.as_ptr(), b.as_ptr(), ico.as_ptr());
+/// A desktop notification that stays alive after it is shown, so its
+/// buttons still work and it can be closed again (Python keeps
+/// `row._agent_note`: "the callback only fires while the object is
+/// alive"). Dropping the last handle lets the object go.
+pub struct DesktopNote(*mut c_void);
+
+// Only GObject refcounting and libnotify's own calls touch the pointer;
+// the D-Bus calls all run on one worker thread (see `note_worker`).
+unsafe impl Send for DesktopNote {}
+
+impl Clone for DesktopNote {
+    fn clone(&self) -> Self {
+        unsafe { crate::gtk::g_object_ref(self.0) };
+        DesktopNote(self.0)
+    }
+}
+
+impl Drop for DesktopNote {
+    fn drop(&mut self) {
+        unsafe { crate::gtk::g_object_unref(self.0) };
+    }
+}
+
+type ActionFn = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+unsafe extern "C" fn note_action(_n: *mut c_void, _action: *mut c_char, data: *mut c_void) {
+    let f = &*(data as *const ActionFn);
+    crate::events::guarded("notify action", (), || f());
+}
+
+unsafe extern "C" fn note_action_free(data: *mut c_void) {
+    drop(Box::from_raw(data as *mut ActionFn));
+}
+
+enum NoteJob {
+    Show(DesktopNote),
+    Close(DesktopNote),
+}
+
+/// Show and close wait on D-Bus (up to its 25 s timeout when the
+/// notification server hangs), so they run on one worker thread rather
+/// than on the GTK one, in the order they were asked for.
+fn note_worker() -> &'static std::sync::mpsc::Sender<NoteJob> {
+    static TX: OnceLock<std::sync::mpsc::Sender<NoteJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<NoteJob>();
+        std::thread::spawn(move || {
+            for job in rx {
+                let Some(syms) = notify_syms() else { continue };
+                let mut err: *mut c_void = ptr::null_mut();
+                unsafe {
+                    match &job {
+                        NoteJob::Show(n) => {
+                            (syms.show_fn)(n.0, &mut err);
+                        }
+                        NoteJob::Close(n) => {
+                            if let Some(close) = syms.close_fn {
+                                close(n.0, &mut err);
+                            }
+                        }
+                    }
+                    if !err.is_null() {
+                        crate::gtk::g_error_free(err);
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+impl DesktopNote {
+    /// `urgency`: libnotify's 0 low, 1 normal, 2 critical. `on_click` runs
+    /// for a click on the popup itself ("default", not drawn as a button)
+    /// and for its `label` button; without `notify_notification_add_action`
+    /// the popup simply has neither. None when libnotify is not there.
+    pub fn new(summary: &str, body: &str, urgency: c_int, label: &str, on_click: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+        let syms = notify_syms()?;
+        let (s, b, ico) = (cstr(summary), cstr(body), cstr("tabit"));
+        let n = unsafe { (syms.new_fn)(s.as_ptr(), b.as_ptr(), ico.as_ptr()) };
         if n.is_null() {
-            return;
+            return None;
         }
-        if let Some(uf) = syms.urgency_fn {
-            uf(n, urgency.clamp(0, 2));
+        unsafe {
+            if let Some(uf) = syms.urgency_fn {
+                uf(n, urgency.clamp(0, 2));
+            }
+            if let Some(add) = syms.action_fn {
+                let f: ActionFn = std::sync::Arc::new(on_click);
+                let lbl = cstr(label);
+                for action in ["default", "switch"] {
+                    let data = Box::into_raw(Box::new(f.clone())) as *mut c_void;
+                    add(n, cstr(action).as_ptr(), lbl.as_ptr(), note_action, data, Some(note_action_free));
+                }
+            }
         }
-        let mut err: *mut c_void = ptr::null_mut();
-        (syms.show_fn)(n, &mut err);
-        if !err.is_null() {
-            crate::gtk::g_error_free(err);
-        }
-        crate::gtk::g_object_unref(n);
+        Some(DesktopNote(n))
+    }
+
+    /// Put it on screen (from the worker thread).
+    pub fn show(&self) {
+        let _ = note_worker().send(NoteJob::Show(self.clone()));
+    }
+
+    /// Take it off screen (from the worker thread); a no-op when
+    /// libnotify has no `notify_notification_close`.
+    pub fn close(self) {
+        let _ = note_worker().send(NoteJob::Close(self));
     }
 }
 

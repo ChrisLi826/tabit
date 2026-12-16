@@ -4,6 +4,7 @@ use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use toml::Value;
 
 #[derive(Debug, Clone, Default)]
@@ -48,12 +49,26 @@ pub fn herdr_regex_to_rust(pattern: &str) -> String {
 }
 
 fn compile_multiline_re(pattern: &str) -> Option<Regex> {
+    // Compiled once per pattern (Python's `re` keeps a cache too): AI
+    // status looks run on every burst of output, and the manifests hold a
+    // fixed set of patterns.
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(pattern) {
+        return hit.clone();
+    }
     let converted = herdr_regex_to_rust(pattern);
-    RegexBuilder::new(&converted)
+    let re = RegexBuilder::new(&converted)
         .multi_line(true)
         .build()
         .or_else(|_| RegexBuilder::new(pattern).multi_line(true).build())
-        .ok()
+        .ok();
+    let mut map = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if map.len() >= 2048 {
+        map.clear();
+    }
+    map.insert(pattern.to_string(), re.clone());
+    re
 }
 
 fn non_empty_lines(text: &str) -> Vec<&str> {
@@ -458,7 +473,8 @@ impl ManifestStore {
         osc_title: &str,
         osc_progress: &str,
     ) -> (Option<String>, Option<String>, DetectFlags) {
-        let Some(mid) = self.resolve_agent(agent_kind) else {
+        // an agent with no manifest gets Claude's (Python `evaluate`)
+        let Some(mid) = self.resolve_agent(agent_kind).or_else(|| self.resolve_agent("claude")) else {
             return (None, None, DetectFlags::default());
         };
         let Some(manifest) = self.manifests.get(mid) else {
@@ -470,5 +486,86 @@ impl ManifestStore {
 
     pub fn manifest_ids(&self) -> Vec<&str> {
         self.manifests.keys().map(|s| s.as_str()).collect()
+    }
+}
+
+/// argv / CLI names to herdr agent ids (Python `_HERDR_AGENT_ALIASES`).
+pub const AGENT_ALIASES: &[(&str, &str)] = &[
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("grok", "grok"),
+    ("cursor-agent", "cursor"),
+    ("cursor", "cursor"),
+    ("gemini", "gemini"),
+    ("opencode", "opencode"),
+    ("open-code", "opencode"),
+    ("agy", "agy"),
+    ("copilot", "copilot"),
+    ("devin", "devin"),
+    ("hermes", "hermes"),
+    ("amp", "amp"),
+    ("kimi", "kimi"),
+    ("kilo", "kilo"),
+    ("droid", "droid"),
+    ("cline", "cline"),
+    ("pi ", "pi"),
+    ("/pi", "pi"),
+];
+
+/// Best-effort herdr agent id of an AI tab (Python `_ai_agent_kind`):
+/// the AI program's own name first (`prog`, from `_ai_cli_path_of`), as a
+/// folder in the command may hold another name (an agy tab in
+/// /tmp/claude-1000/... is not Claude), then any word of the argv.
+pub fn agent_kind(prog: Option<&str>, argv: &[String]) -> &'static str {
+    let name = prog
+        .map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_lowercase())
+        .unwrap_or_default();
+    if !name.is_empty() {
+        if let Some((_, kind)) = AGENT_ALIASES.iter().find(|(needle, _)| name.contains(needle)) {
+            return kind;
+        }
+    }
+    let blob = argv.join(" ").to_lowercase();
+    AGENT_ALIASES
+        .iter()
+        .find(|(needle, _)| blob.contains(needle))
+        .map(|(_, kind)| *kind)
+        .unwrap_or("claude") // most common for +AI tabs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(run: &str) -> Vec<String> {
+        vec!["/bin/bash".into(), "-c".into(), run.into()]
+    }
+
+    #[test]
+    fn agent_kind_prefers_the_program_over_the_folder() {
+        // Python AgentKindTest
+        let a = argv("cd /tmp/claude-1000/x || exit 1; exec agy");
+        assert_eq!(agent_kind(Some("agy"), &a), "agy");
+        let a = argv("cd /home/u/agy-notes || exit 1; exec claude --continue");
+        assert_eq!(agent_kind(Some("claude"), &a), "claude");
+        let a = argv("cd /p || exit 1; exec /opt/bin/codex resume --last");
+        assert_eq!(agent_kind(Some("/opt/bin/codex"), &a), "codex");
+        // a command it cannot read falls back to the words
+        assert_eq!(agent_kind(None, &argv("grok --continue")), "grok");
+        assert_eq!(agent_kind(None, &["x".to_string()]), "claude");
+        // custom CLIs are no longer taken for claude
+        assert_eq!(agent_kind(Some("/usr/local/bin/kimi"), &argv("exec kimi")), "kimi");
+        assert_eq!(agent_kind(Some("cursor-agent"), &[]), "cursor");
+        assert_eq!(agent_kind(Some("pi"), &argv("cd /p || exit 1; exec pi --x")), "pi");
+    }
+
+    #[test]
+    fn unknown_agent_gets_claudes_manifest() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent-detection");
+        let store = ManifestStore::load(Some(&root), None);
+        let (want, _, _) = store.evaluate("❯ \n", "claude", "", "");
+        let (got, _, _) = store.evaluate("❯ \n", "no-such-agent", "", "");
+        assert!(want.is_some());
+        assert_eq!(got, want);
     }
 }

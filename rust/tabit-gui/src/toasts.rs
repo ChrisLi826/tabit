@@ -3,18 +3,22 @@
 //!
 //! - toast cards at the foot of the tab list, one per tab, three shown,
 //!   the rest behind "N more"; a 5 s wait before a status change is
-//!   believed; "normal" / "low" urgency cards go after 6 s in view;
+//!   believed; "normal" urgency cards go after 6 s in view, "low" ones
+//!   are never drawn; the opened list scrolls once it outgrows the window;
+//! - the desktop popup, with "Switch to it";
 //! - the count row: every AI tab by status, click to jump and cycle,
 //!   with a clock;
 //! - the peeks: AI tabs scrolled out of view above or below the list;
-//! - the `↻` background-work tooltip on an AI tab's status glyph.
+//! - the `↻` background-work tooltip on an AI tab's status glyph, and the
+//!   servers an idle one still runs.
 
 use crate::app::TabitApp;
 use libc::{c_int, c_void};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use tabit_vte::events::{connect_void, timeout_add};
+use serde_json::Value;
+use tabit_vte::events::{connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, gtk_box_new, gtk_box_pack_end, gtk_box_pack_start, gtk_button_new_with_label,
     gtk_label_new, gtk_label_set_ellipsize, gtk_label_set_text, gtk_label_set_xalign, gtk_list_box_select_row,
@@ -45,6 +49,15 @@ extern "C" {
     fn gtk_adjustment_get_page_size(a: *mut c_void) -> f64;
     fn gtk_window_is_active(w: *mut c_void) -> c_int;
     fn gtk_widget_is_visible(w: *mut c_void) -> c_int;
+    fn gtk_window_present_with_time(w: *mut c_void, t: u32);
+    fn gtk_widget_translate_coordinates(w: *mut c_void, to: *mut c_void, x: c_int, y: c_int, ox: *mut c_int, oy: *mut c_int) -> c_int;
+    fn gdk_display_get_default() -> *mut c_void;
+    fn gdk_display_get_default_seat(d: *mut c_void) -> *mut c_void;
+    fn gdk_seat_get_pointer(s: *mut c_void) -> *mut c_void;
+    fn gdk_window_get_device_position(w: *mut c_void, dev: *mut c_void, x: *mut c_int, y: *mut c_int, mask: *mut u32) -> *mut c_void;
+    fn gdk_x11_window_get_type() -> usize;
+    fn gdk_x11_get_server_time(w: *mut c_void) -> u32;
+    fn g_type_check_instance_is_a(inst: *mut c_void, t: usize) -> c_int;
 }
 
 /// A status change worth a card, and what it says (Python `_AGENT_NOTIFY`).
@@ -103,6 +116,99 @@ pub fn desktop_urgency(level: &str) -> c_int {
         _ => 2,
     }
 }
+/// Python `_agent_notify_fire`: the in-app card for a settings level.
+/// None for "low" (the sidebar is enough), else Some(sticky): "critical"
+/// waits to be dismissed, and so does any card that goes up while tabit
+/// is behind, since a timer would run out while nobody was looking.
+pub fn card_for(level: &str, window_active: bool) -> Option<bool> {
+    match level {
+        "low" => None,
+        "critical" => Some(true),
+        _ => Some(!window_active),
+    }
+}
+
+/// Python `_toast_tick`: cards count down only with tabit in front, the
+/// pointer off the stack, and the list folded.
+pub fn counts_down(window_active: bool, hovered: bool, expanded: bool) -> bool {
+    window_active && !hovered && !expanded
+}
+
+/// Python `_TOAST_GAP`, `_TOAST_CARD_H`, `_TOAST_CTRL_H`,
+/// `_TOAST_EXPANDED_MAX` (measured at the default UI font).
+pub const GAP: i32 = 4;
+pub const CARD_H: i32 = 44;
+pub const CTRL_H: i32 = 17;
+pub const EXPANDED_MAX: i32 = 334;
+
+/// Python `_toast_list_height`: how tall that many cards stack up.
+pub fn list_height(cards: usize) -> i32 {
+    if cards == 0 {
+        return 0;
+    }
+    cards as i32 * CARD_H + (cards as i32 - 1) * GAP
+}
+
+/// Python `_toast_expanded_height`: how tall the opened list may be, the
+/// control row taken off; at least one card.
+pub fn expanded_height(room: i32) -> i32 {
+    CARD_H.max(EXPANDED_MAX.min(room) - CTRL_H - GAP)
+}
+
+/// Is the opened list too long for its room, so it scrolls?
+pub fn list_scrolls(expanded: bool, cards: usize, room: i32) -> bool {
+    expanded && list_height(cards) > expanded_height(room)
+}
+
+/// Python `_toast_hovered`: is the pointer at (`px`, `py`) inside the box
+/// at (`x`, `y`), `w` x `h`?
+pub fn inside(px: c_int, py: c_int, x: c_int, y: c_int, w: c_int, h: c_int) -> bool {
+    x <= px && px < x + w && y <= py && py < y + h
+}
+
+/// Python `_set_agent_status`: the servers an idle tab's background
+/// items still run, as "server :3000, :3001: npm run dev".
+pub fn server_lines(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|it| it.get("server").and_then(|v| v.as_bool()).unwrap_or(false))
+        .map(|it| {
+            let ports: Vec<String> = it
+                .get("ports")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|p| p.as_u64()).map(|p| format!(":{p}")).collect())
+                .unwrap_or_default();
+            format!("server {}: {}", ports.join(", "), it.get("label").and_then(|v| v.as_str()).unwrap_or(""))
+        })
+        .collect()
+}
+
+/// Python `tip` in `_set_agent_status`: background lists its work, idle
+/// the servers it keeps up, one bullet each.
+pub fn agent_tip(status: &str, bg: &[String]) -> String {
+    let head = crate::groups_ui::status_tip(status);
+    if !matches!(status, "background" | "idle") || bg.is_empty() {
+        return head.to_string();
+    }
+    std::iter::once(head.to_string()).chain(bg.iter().map(|l| format!("\u{2022} {l}"))).collect::<Vec<_>>().join("\n")
+}
+
+/// Where a row sits against the tab list's view (Python
+/// `_ai_viewport_band`): -1 above, 1 below, 0 in view or not measured.
+pub fn band(y: c_int, h: c_int, top: f64, page: f64) -> i8 {
+    if page <= 1.0 || h <= 1 {
+        return 0;
+    }
+    let mid = y as f64 + h as f64 / 2.0;
+    if mid < top {
+        -1
+    } else if mid > top + page {
+        1
+    } else {
+        0
+    }
+}
+
 pub const SHOWN: usize = 3;
 pub const SECONDS: u32 = 6;
 /// Slot order of the count row and the peeks (Python `_AI_ATTENTION_ORDER`).
@@ -207,6 +313,12 @@ pub struct Toasts {
     /// Tab id -> (status, fire time): changes waiting out `DELAY_S`.
     armed: HashMap<String, (String, f64)>,
     stack: usize,
+    /// The box the cards go in, under the control row. Only it is
+    /// rebuilt: the control row is built once, so a redraw never takes a
+    /// button away between its press and its release.
+    cards: usize,
+    more: usize,
+    clear: usize,
     bar: usize,
     clock: usize,
     peek_top: usize,
@@ -218,6 +330,11 @@ pub struct Toasts {
     /// What the count row shows now; redrawn only when it changes, so a
     /// click on a count is never lost to a redraw.
     last_counts: String,
+    /// Tab id -> its desktop popup, kept so its buttons work and it can be
+    /// closed (Python `row._agent_note`).
+    desktop: HashMap<String, tabit_vte::optional::DesktopNote>,
+    /// The room the opened list was drawn for (Python `_toast_room_seen`).
+    room_seen: c_int,
 }
 
 fn now() -> f64 {
@@ -272,6 +389,43 @@ pub fn install(app: &Rc<RefCell<TabitApp>>) {
         tabit_vte::gtk::gtk_widget_set_halign(stack, 1); // START
         gtk_widget_set_no_show_all(stack, 1);
     }
+    // Python: the control row sits over the cards, at the right; two
+    // buttons, each shown only when it has something to do
+    let ctrl = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
+    let flat = |label: &str| unsafe {
+        let b = gtk_button_new_with_label(cstr(label).as_ptr());
+        crate::chrome::ffi::gtk_button_set_relief(b, crate::chrome::ffi::GTK_RELIEF_NONE);
+        add_class(b, "ai-toast-clear");
+        gtk_widget_set_can_focus(b, 0);
+        gtk_widget_set_no_show_all(b, 1);
+        gtk_box_pack_start(ctrl, b, 0, 0, 0);
+        b
+    };
+    let more = flat("");
+    let clear = flat("Clear all");
+    connect_void(more, "clicked", || {
+        if let Some(app) = crate::chrome::app_rc() {
+            if let Ok(mut m) = app.try_borrow_mut() {
+                m.chrome.notes.list.expanded = !m.chrome.notes.list.expanded;
+                m.render_toasts();
+            }
+        }
+    });
+    connect_void(clear, "clicked", || {
+        if let Some(app) = crate::chrome::app_rc() {
+            if let Ok(mut m) = app.try_borrow_mut() {
+                m.chrome.notes.list = NoteList::default();
+                m.render_toasts();
+            }
+        }
+    });
+    let cards = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
+    unsafe {
+        tabit_vte::gtk::gtk_widget_set_halign(ctrl, 2); // GTK_ALIGN_END
+        gtk_widget_set_no_show_all(ctrl, 1);
+        gtk_box_pack_start(stack, ctrl, 0, 0, 0);
+        gtk_box_pack_start(stack, cards, 0, 0, 0);
+    }
     let bar = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     add_class(bar, "ai-statusbar");
     let slots = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
@@ -311,19 +465,43 @@ pub fn install(app: &Rc<RefCell<TabitApp>>) {
     }
     let t = &mut m.chrome.notes;
     t.stack = stack as usize;
+    t.cards = cards as usize;
+    t.more = more as usize;
+    t.clear = clear as usize;
     t.bar = slots as usize;
     t.clock = clock as usize;
     t.peek_top = peek_top as usize;
     t.peek_bottom = peek_bottom as usize;
     t.scroll = scroll as usize;
     t.dirty = true;
+    let win = m.win;
     drop(m);
+    // Python `_on_toast_resize`: redraw the opened list when the window
+    // changes what it may use, from idle (not inside the allocation)
+    tabit_vte::events::connect_size_allocate(win, |_| {
+        let Some(app) = crate::chrome::app_rc() else { return };
+        let Ok(mut m) = app.try_borrow_mut() else { return };
+        if !m.chrome.notes.list.expanded {
+            return;
+        }
+        let room = m.toasts_room();
+        if room != m.chrome.notes.room_seen {
+            m.chrome.notes.room_seen = room;
+            idle_add(|| {
+                if let Some(app) = crate::chrome::app_rc() {
+                    if let Ok(mut m) = app.try_borrow_mut() {
+                        m.render_toasts();
+                    }
+                }
+            });
+        }
+    });
     let mut ticks = 0u32;
     timeout_add(1000, move || {
         ticks += 1;
         if let Some(app) = crate::chrome::app_rc() {
             if let Ok(mut m) = app.try_borrow_mut() {
-                m.toasts_tick(ticks.is_multiple_of(30));
+                m.toasts_tick(ticks);
             }
         }
         true
@@ -365,23 +543,96 @@ impl TabitApp {
             if self.chrome.notes.list.follow(&id, &st) {
                 self.chrome.notes.dirty = true;
             }
-            if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
-                let tip = if st == "background" {
-                    let mut lines = crate::ai_monitor::bg_lines(&crate::ai_monitor::hooks_dir(), &t.hook_key(), &crate::ai_monitor::bg_env());
-                    if lines.is_empty() {
-                        lines = t.ai_tracker.screen_bg.clone();
-                    }
-                    std::iter::once("\u{21bb} Replied \u{2014} background work still running".to_string())
-                        .chain(lines.iter().map(|l| format!("\u{2022} {l}")))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    crate::groups_ui::status_tip(&st).to_string()
-                };
-                unsafe { gtk_widget_set_tooltip_text(t.status_lbl, cstr(&tip).as_ptr()) };
-            }
+            self.refresh_agent_tip(&id, &st);
         }
         self.chrome.notes.dirty = true;
+    }
+
+    /// The status glyph's tip, with the background work or the servers
+    /// running now (Python `_set_agent_status`, which also redoes it when
+    /// only that list changed).
+    fn refresh_agent_tip(&self, id: &str, st: &str) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else { return };
+        let (dir, env) = (crate::ai_monitor::hooks_dir(), crate::ai_monitor::bg_env());
+        // the worker's cached /proc scan: this runs every 3 s on the GTK thread
+        let bg = match st {
+            "background" => {
+                let lines = crate::ai_monitor::bg_tip_cached(&dir, &t.hook_key(), &env).0;
+                if lines.is_empty() { t.ai_tracker.screen_bg.clone() } else { lines }
+            }
+            "idle" => server_lines(&crate::ai_monitor::bg_tip_cached(&dir, &t.hook_key(), &env).1),
+            _ => Vec::new(),
+        };
+        crate::groups_ui::set_agent_tip(t.status_lbl, &agent_tip(st, &bg));
+    }
+
+    /// A tab is closing: its card, its queued card and its desktop popup
+    /// go now (Python `_close_session`: `_clear_toasts_for` + close).
+    pub(crate) fn toasts_tab_closed(&mut self, id: &str) {
+        self.chrome.notes.armed.remove(id);
+        if let Some(n) = self.chrome.notes.desktop.remove(id) {
+            n.close();
+        }
+        if self.chrome.notes.list.clear_for(id) {
+            self.render_toasts();
+        }
+    }
+
+    /// Python `_toast_room`: pixels the stack may use, the AI status row
+    /// and margins taken off.
+    fn toasts_room(&self) -> c_int {
+        unsafe {
+            let bar = gtk_widget_get_parent(self.chrome.notes.bar as *mut c_void);
+            let h = if bar.is_null() { 0 } else { tabit_vte::gtk::gtk_widget_get_allocated_height(bar) };
+            (tabit_vte::gtk::gtk_widget_get_allocated_height(self.win) - h - 20).max(0)
+        }
+    }
+
+    /// Python `_toast_hovered`: asked of the pointer rather than tracked
+    /// with enter and leave, since a redraw destroys the cards.
+    fn toasts_hovered(&self) -> bool {
+        let stack = self.chrome.notes.stack as *mut c_void;
+        if stack.is_null() || unsafe { gtk_widget_get_mapped(stack) } == 0 {
+            return false;
+        }
+        unsafe {
+            let d = gdk_display_get_default();
+            let seat = if d.is_null() { std::ptr::null_mut() } else { gdk_display_get_default_seat(d) };
+            let dev = if seat.is_null() { std::ptr::null_mut() } else { gdk_seat_get_pointer(seat) };
+            let gw = tabit_vte::gtk::gtk_widget_get_window(self.win);
+            if dev.is_null() || gw.is_null() {
+                return false;
+            }
+            let (mut px, mut py, mut mask, mut ax, mut ay) = (0, 0, 0u32, 0, 0);
+            gdk_window_get_device_position(gw, dev, &mut px, &mut py, &mut mask);
+            if gtk_widget_translate_coordinates(stack, self.win, 0, 0, &mut ax, &mut ay) == 0 {
+                return false;
+            }
+            let mut a = Alloc::default();
+            gtk_widget_get_allocation(stack, &mut a);
+            inside(px, py, ax, ay, a.w, a.h)
+        }
+    }
+
+    /// The desktop popup, with "Switch to it" on the popup and as a
+    /// button; the tab's previous one goes first (Python
+    /// `_agent_notify_fire`).
+    fn desktop_notify(&mut self, id: &str, st: &str, urgency: c_int) {
+        let Some(body) = notify_text(st) else { return };
+        let title = self.tab_title_of(id);
+        let id_c = id.to_string();
+        let note = tabit_vte::optional::DesktopNote::new(&title, body, urgency, "Switch to it", move || {
+            let id = id_c.clone();
+            // libnotify may call from its own context: go through the main loop
+            idle_add(move || notify_switch_to(&id));
+        });
+        if let Some(old) = self.chrome.notes.desktop.remove(id) {
+            old.close();
+        }
+        if let Some(n) = note {
+            n.show();
+            self.chrome.notes.desktop.insert(id.to_string(), n);
+        }
     }
 
     /// The tab is in view now: its card and its blue dot go.
@@ -396,12 +647,11 @@ impl TabitApp {
         self.active_tab.as_deref() == Some(id) && unsafe { gtk_window_is_active(self.win) } != 0
     }
 
-    /// Once a second: fire armed cards, count down, redraw; the clock
-    /// every 30 s.
-    pub(crate) fn toasts_tick(&mut self, clock: bool) {
+    /// Once a second: fire armed cards, count down, redraw; the status
+    /// tips every 3 s (Python's status poll), the clock every 30 s.
+    pub(crate) fn toasts_tick(&mut self, ticks: u32) {
         let t = now();
         let notify_on = self.settings.get("ai_notify").and_then(|v| v.as_bool()).unwrap_or(true);
-        let sticky = crate::settings_extra::urgency_name(self.settings.get("ai_notify_urgency")) == "critical";
         let due: Vec<(String, String)> = self
             .chrome
             .notes
@@ -416,26 +666,31 @@ impl TabitApp {
             self.chrome.notes.armed.remove(&id);
             let still = self.tabs.iter().any(|x| x.id == id && x.last_status == st);
             // nothing pops for the tab you are looking at
-            if notify_on && still && !self.tab_visible(&id) {
+            if let Some(sticky) = card_for(level, active).filter(|_| notify_on && still && !self.tab_visible(&id)) {
                 self.chrome.notes.list.show(&id, &st, sticky);
                 self.chrome.notes.dirty = true;
             }
             if desktop_due(notify_on, still, active) {
-                if let Some(body) = notify_text(&st) {
-                    let title = self.tab_title_of(&id);
-                    let body = body.to_string();
-                    let urg = desktop_urgency(level);
-                    std::thread::spawn(move || {
-                        tabit_vte::optional::send_desktop_notification(&title, &body, urg);
-                    });
-                }
+                self.desktop_notify(&id, &st, desktop_urgency(level));
             }
         }
-        // only while tabit is in front: a card that runs out unseen was never shown
-        if unsafe { gtk_window_is_active(self.win) } != 0 && self.chrome.notes.list.tick() {
+        // a card that runs out unseen, or under the pointer, was never read
+        let expanded = self.chrome.notes.list.expanded;
+        if counts_down(active, !expanded && self.toasts_hovered(), expanded) && self.chrome.notes.list.tick() {
             self.chrome.notes.dirty = true;
         }
-        if clock && self.chrome.notes.clock != 0 {
+        if ticks.is_multiple_of(3) {
+            let idle: Vec<(String, String)> = self
+                .tabs
+                .iter()
+                .filter(|x| x.saved.is_ai() && matches!(x.last_status.as_str(), "idle" | "background"))
+                .map(|x| (x.id.clone(), x.last_status.clone()))
+                .collect();
+            for (id, st) in idle {
+                self.refresh_agent_tip(&id, &st);
+            }
+        }
+        if ticks.is_multiple_of(30) && self.chrome.notes.clock != 0 {
             unsafe { gtk_label_set_text(self.chrome.notes.clock as *mut c_void, cstr(&local_hhmm()).as_ptr()) };
         }
         self.refresh_counts();
@@ -470,7 +725,8 @@ impl TabitApp {
         // tabs closed since: their cards go
         let ids: std::collections::HashSet<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.chrome.notes.list.notes.retain(|n| ids.contains(&n.id));
-        container_clear(stack);
+        let cards = self.chrome.notes.cards as *mut c_void;
+        container_clear(cards);
         if self.chrome.notes.list.notes.is_empty() {
             self.chrome.notes.list.expanded = false;
             unsafe {
@@ -488,10 +744,31 @@ impl TabitApp {
             tabit_vte::gtk::gtk_widget_set_halign(stack, if self.chrome.layout == "right" { 2 } else { 1 });
             gtk_widget_set_no_show_all(stack, 0);
         }
+        if self.chrome.notes.list.notes.len() <= SHOWN {
+            // they all have cards, so there is no list to be open
+            self.chrome.notes.list.expanded = false;
+        }
+        let room = self.toasts_room();
+        self.chrome.notes.room_seen = room;
         let shown: Vec<Note> = self.chrome.notes.list.shown().to_vec();
+        // Python `_render_toasts`: the opened list scrolls once it outgrows
+        // its ceiling, and only then (a scroller asked to hold a shorter
+        // list keeps the box open at the ceiling anyway)
+        let inner = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, GAP) };
+        if list_scrolls(self.chrome.notes.list.expanded, shown.len(), room) {
+            unsafe {
+                let sw = tabit_vte::gtk::gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut());
+                tabit_vte::gtk::gtk_scrolled_window_set_policy(sw, 2, 1); // NEVER, AUTOMATIC
+                tabit_vte::gtk::gtk_widget_set_size_request(sw, -1, expanded_height(room));
+                tabit_vte::gtk::gtk_container_add(sw, inner);
+                gtk_box_pack_start(cards, sw, 0, 0, 0);
+            }
+        } else {
+            unsafe { gtk_box_pack_start(cards, inner, 0, 0, 0) };
+        }
         for n in &shown {
             let (card, open, close) = self.toast_card(n);
-            unsafe { gtk_box_pack_start(stack, card, 0, 0, 0) };
+            unsafe { gtk_box_pack_start(inner, card, 0, 0, 0) };
             let id_o = n.id.clone();
             connect_void(open, "clicked", move || {
                 if let Some(app) = crate::chrome::app_rc() {
@@ -514,43 +791,15 @@ impl TabitApp {
         let hidden = l.notes.len() - l.shown().len();
         let blocked = l.notes[..hidden].iter().filter(|n| n.status == "blocked").count();
         let more = more_label(hidden, blocked, l.expanded);
-        if !more.is_empty() || l.notes.len() > 1 {
-            // Python: the control row sits over the cards, at the right
-            let row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-            unsafe { tabit_vte::gtk::gtk_widget_set_halign(row, 2) }; // GTK_ALIGN_END
-            let flat = |label: &str| unsafe {
-                let b = gtk_button_new_with_label(cstr(label).as_ptr());
-                crate::chrome::ffi::gtk_button_set_relief(b, crate::chrome::ffi::GTK_RELIEF_NONE);
-                add_class(b, "ai-toast-clear");
-                gtk_widget_set_can_focus(b, 0);
-                b
-            };
-            if !more.is_empty() {
-                let b = flat(&more);
-                unsafe { gtk_box_pack_start(row, b, 0, 0, 0) };
-                connect_void(b, "clicked", || {
-                    if let Some(app) = crate::chrome::app_rc() {
-                        if let Ok(mut m) = app.try_borrow_mut() {
-                            m.chrome.notes.list.expanded = !m.chrome.notes.list.expanded;
-                            m.render_toasts();
-                        }
-                    }
-                });
+        let (show_more, show_clear) = (!more.is_empty(), l.notes.len() > 1);
+        let (more_btn, clear_btn) = (self.chrome.notes.more as *mut c_void, self.chrome.notes.clear as *mut c_void);
+        unsafe {
+            if show_more {
+                tabit_vte::gtk::gtk_button_set_label(more_btn, cstr(&more).as_ptr());
             }
-            let all = flat("Clear all");
-            unsafe { gtk_box_pack_start(row, all, 0, 0, 0) };
-            connect_void(all, "clicked", || {
-                if let Some(app) = crate::chrome::app_rc() {
-                    if let Ok(mut m) = app.try_borrow_mut() {
-                        m.chrome.notes.list = NoteList::default();
-                        m.render_toasts();
-                    }
-                }
-            });
-            unsafe {
-                gtk_box_pack_start(stack, row, 0, 0, 0);
-                gtk_box_reorder_child(stack, row, 0);
-            }
+            gtk_widget_set_visible(more_btn, show_more as c_int);
+            gtk_widget_set_visible(clear_btn, show_clear as c_int);
+            gtk_widget_set_visible(gtk_widget_get_parent(more_btn), (show_more || show_clear) as c_int);
         }
         unsafe { gtk_widget_show_all(stack) };
     }
@@ -638,6 +887,8 @@ impl TabitApp {
             self.toggle_group_collapse(&c); // unfold so the row can be selected
         }
         unsafe { gtk_list_box_select_row(self.listbox, row) };
+        // selected already (a tab behind the window), no row-selected comes
+        crate::chrome::scroll_to_row_soon(self.listbox, row);
         // row-selected cannot borrow the app now: show the tab here
         self.chrome_tab_shown(id);
         self.mount_tab(id);
@@ -659,21 +910,31 @@ impl TabitApp {
         let mut all: HashMap<&str, Vec<String>> = HashMap::new();
         let mut above: HashMap<&str, Vec<String>> = HashMap::new();
         let mut below: HashMap<&str, Vec<String>> = HashMap::new();
+        // Python `_ai_viewport_band`: a row not shown is in neither peek
+        let band_of = |row: *mut c_void| -> i8 {
+            if row.is_null() || unsafe { gtk_widget_get_mapped(row) } == 0 || unsafe { gtk_widget_is_visible(row) } == 0 {
+                return 0;
+            }
+            let mut a = Alloc::default();
+            unsafe { gtk_widget_get_allocation(row, &mut a) };
+            band(a.y, a.h, top, page)
+        };
+        let mut header_band: HashMap<String, i8> = HashMap::new();
         for t in self.tabs.iter().filter(|t| t.saved.is_ai()) {
             let Some(st) = ORDER.iter().find(|s| **s == t.last_status) else { continue };
             all.entry(st).or_default().push(t.id.clone());
-            // where the row is (a folded group: its header is not tracked, skip)
-            if page > 1.0 && unsafe { gtk_widget_get_mapped(t.row) } != 0 && unsafe { gtk_widget_is_visible(t.row) } != 0 {
-                let mut a = Alloc::default();
-                unsafe { gtk_widget_get_allocation(t.row, &mut a) };
-                if a.h > 1 {
-                    let mid = a.y as f64 + a.h as f64 / 2.0;
-                    if mid < top {
-                        above.entry(st).or_default().push(t.id.clone());
-                    } else if mid > top + page {
-                        below.entry(st).or_default().push(t.id.clone());
-                    }
-                }
+            // a folded group's tabs go where its header is (Python: "collapsed
+            // header scrolled away -> roll group into that edge peek")
+            let b = match t.saved.color.as_deref().filter(|c| self.collapsed_groups.contains(*c)) {
+                Some(c) => *header_band
+                    .entry(c.to_string())
+                    .or_insert_with(|| crate::groups_ui::header_row_of(c).map(band_of).unwrap_or(0)),
+                None => band_of(t.row),
+            };
+            match b {
+                -1 => above.entry(st).or_default().push(t.id.clone()),
+                1 => below.entry(st).or_default().push(t.id.clone()),
+                _ => {}
             }
         }
         let sig = format!(
@@ -734,6 +995,31 @@ impl TabitApp {
     }
 }
 
+/// Python `_raise_time`: the X server's own clock, which a window manager
+/// accepts as a timestamp; 0 ("none") would be refused by focus-stealing
+/// prevention, and GNOME would put up "tabit is ready" instead.
+fn raise_time(win: *mut c_void) -> u32 {
+    unsafe {
+        let gw = tabit_vte::gtk::gtk_widget_get_window(win);
+        if !gw.is_null() && g_type_check_instance_is_a(gw, gdk_x11_window_get_type()) != 0 {
+            return gdk_x11_get_server_time(gw);
+        }
+    }
+    0
+}
+
+/// Python `_notify_switch_to`: bring tabit forward on that tab, from a
+/// desktop popup.
+fn notify_switch_to(id: &str) {
+    let Some(app) = crate::chrome::app_rc() else { return };
+    let Ok(mut m) = app.try_borrow_mut() else { return };
+    if !m.tabs.iter().any(|t| t.id == id) {
+        return;
+    }
+    unsafe { gtk_window_present_with_time(m.win, raise_time(m.win)) };
+    m.jump_to_tab(id);
+}
+
 /// Python `_ai_agg_slot_widgets` + `_ai_agg_set_slot`: play/pause as a
 /// 14 px image, the others as a bold glyph, then the bold count.
 pub(crate) fn slot_widget(st: &str, n: usize, tip: &str) -> *mut c_void {
@@ -784,6 +1070,62 @@ mod tests {
         assert!(!desktop_due(false, true, false));
         assert!(!desktop_due(true, true, true));
         assert_eq!((desktop_urgency("low"), desktop_urgency("normal"), desktop_urgency("critical")), (0, 1, 2));
+    }
+
+    #[test]
+    fn urgency_decides_the_card() {
+        // low: the sidebar is enough
+        assert_eq!(card_for("low", true), None);
+        assert_eq!(card_for("low", false), None);
+        // critical always waits; normal waits only while tabit is behind
+        assert_eq!(card_for("critical", true), Some(true));
+        assert_eq!(card_for("normal", true), Some(false));
+        assert_eq!(card_for("normal", false), Some(true));
+        // the clock stops behind, under the pointer, and with the list open
+        assert!(counts_down(true, false, false));
+        assert!(!counts_down(false, false, false));
+        assert!(!counts_down(true, true, false));
+        assert!(!counts_down(true, false, true));
+        assert!(inside(10, 10, 0, 0, 20, 20));
+        assert!(!inside(20, 10, 0, 0, 20, 20));
+    }
+
+    #[test]
+    fn opened_list_scrolls_only_past_its_room() {
+        assert_eq!((list_height(0), list_height(1), list_height(3)), (0, 44, 140));
+        // capped at 334 less the control row, floored at one card
+        assert_eq!(expanded_height(1000), 334 - 17 - 4);
+        assert_eq!(expanded_height(200), 200 - 17 - 4);
+        assert_eq!(expanded_height(30), 44);
+        assert!(!list_scrolls(false, 20, 200), "folded never scrolls");
+        assert!(!list_scrolls(true, 4, 1000));
+        assert!(list_scrolls(true, 7, 1000));
+        assert!(list_scrolls(true, 4, 200));
+    }
+
+    #[test]
+    fn idle_tip_lists_servers() {
+        let items = vec![
+            serde_json::json!({"label": "npm run dev", "server": true, "ports": [3000, 3001]}),
+            serde_json::json!({"label": "sleep 99", "server": false, "ports": []}),
+        ];
+        let servers = server_lines(&items);
+        assert_eq!(servers, ["server :3000, :3001: npm run dev"]);
+        assert_eq!(agent_tip("idle", &servers), "\u{23f8} Idle \u{2014} waiting for prompt\n\u{2022} server :3000, :3001: npm run dev");
+        assert_eq!(agent_tip("idle", &[]), "\u{23f8} Idle \u{2014} waiting for prompt");
+        assert_eq!(agent_tip("background", &["build".into()]), "\u{21bb} Replied \u{2014} background work still running\n\u{2022} build");
+        assert_eq!(agent_tip("working", &servers), "\u{25b6} Working");
+    }
+
+    #[test]
+    fn rows_fall_above_or_below_the_view() {
+        // view 100..300
+        assert_eq!(band(40, 30, 100.0, 200.0), -1);
+        assert_eq!(band(150, 30, 100.0, 200.0), 0);
+        assert_eq!(band(320, 30, 100.0, 200.0), 1);
+        // not laid out yet, or no view
+        assert_eq!(band(320, 1, 100.0, 200.0), 0);
+        assert_eq!(band(320, 30, 100.0, 0.0), 0);
     }
 
     #[test]

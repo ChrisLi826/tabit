@@ -5,6 +5,13 @@ use std::cmp::Ordering;
 
 pub const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/ChrisLi826/tabit/";
 
+/// The version this build is, without the "v" (docs/releasing.md).
+/// rust/Cargo.toml holds the first three digits, since Cargo takes no
+/// fourth; a hotfix (v3.0.6.1) adds the fourth here, as tabit.py's
+/// APP_VERSION does. Shown in Settings, `--version` and the phone, and
+/// compared with the latest release by the update check.
+pub const APP_VERSION: &str = "3.0.6.1";
+
 /// The release codename (docs/releasing.md). Keep it equal to APP_CODENAME
 /// in tabit.py when cutting a release.
 pub const APP_CODENAME: &str = "Turkey Rice + Chicken Cutlet";
@@ -297,6 +304,17 @@ pub fn sha256_for(sums: &str, file_name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn app_version_starts_with_the_crate_version() {
+        // Cargo has the first three digits; a hotfix adds one more
+        let crate_v = env!("CARGO_PKG_VERSION");
+        let rest = APP_VERSION.strip_prefix(crate_v).expect("APP_VERSION starts with rust/Cargo.toml's version");
+        // "", ".1", or ".1-rc.1" (a hotfix's pre-release; the workflow takes those)
+        let digit = rest.strip_prefix('.').map(|r| r.split('-').next().unwrap_or(""));
+        assert!(rest.is_empty() || digit.is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())), "{APP_VERSION}");
+    }
+
     use super::*;
 
     #[test]

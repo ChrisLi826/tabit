@@ -171,6 +171,8 @@ extern "C" {
     pub fn gtk_list_box_set_selection_mode(lb: *mut c_void, mode: c_int);
     pub fn gtk_list_box_select_row(lb: *mut c_void, row: *mut c_void);
     pub fn gtk_list_box_get_selected_row(lb: *mut c_void) -> *mut c_void;
+    pub fn gtk_list_box_unselect_all(lb: *mut c_void);
+    pub fn gtk_list_box_row_is_selected(row: *mut c_void) -> c_int;
     pub fn gtk_list_box_invalidate_sort(lb: *mut c_void);
     pub fn gtk_list_box_row_new() -> *mut c_void;
     pub fn gtk_list_box_row_set_selectable(row: *mut c_void, selectable: c_int);
@@ -307,6 +309,18 @@ extern "C" {
     pub fn gdk_screen_get_default() -> *mut c_void;
     pub fn gdk_event_get_keyval(event: *const c_void, keyval: *mut c_uint) -> c_int;
     pub fn gdk_event_get_state(event: *const c_void, state: *mut c_uint) -> c_int;
+    pub fn gdk_event_get_keycode(event: *const c_void, keycode: *mut u16) -> c_int;
+    pub fn gdk_keymap_get_default() -> *mut c_void;
+    pub fn gdk_keymap_translate_keyboard_state(
+        keymap: *mut c_void,
+        hardware_keycode: c_uint,
+        state: c_uint,
+        group: c_int,
+        keyval: *mut c_uint,
+        effective_group: *mut c_int,
+        level: *mut c_int,
+        consumed: *mut c_uint,
+    ) -> c_int;
     pub fn gdk_event_get_button(event: *const c_void, button: *mut c_uint) -> c_int;
     pub fn gdk_keyval_name(keyval: c_uint) -> *const c_char;
     pub fn gtk_get_current_event() -> *mut c_void;
@@ -449,6 +463,23 @@ pub fn container_clear(container: *mut c_void) {
     }
 }
 
+/// Take every row out of a GtkListBox and return the row that was
+/// selected (NULL when none). GTK forgets the list's selected row when
+/// that row is removed, but the row keeps its own selected flag. Put back,
+/// it then looks selected while the list says nothing is, and
+/// `gtk_list_box_select_row` skips it because it is "already selected".
+/// So the selection is cleared first, while the rows are still in the list.
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or a live GtkListBox
+pub fn listbox_clear(listbox: *mut c_void) -> *mut c_void {
+    if listbox.is_null() {
+        return ptr::null_mut();
+    }
+    let sel = unsafe { gtk_list_box_get_selected_row(listbox) };
+    unsafe { gtk_list_box_unselect_all(listbox) };
+    container_clear(listbox);
+    sel
+}
+
 /// Rasterize an SVG byte buffer to PNG at `(size, size)` using `GdkPixbufLoader`.
 pub fn render_svg_to_png(svg: &[u8], size: i32) -> Option<Vec<u8>> {
     unsafe {
@@ -546,6 +577,38 @@ pub fn event_key(event: *const c_void) -> (u32, u32) {
         gdk_event_get_state(event, &mut st);
     }
     (kv, st)
+}
+
+/// The keyval of a key event's key in the first keyboard layout, so
+/// Ctrl+C on a Cyrillic layout still reads as c; the event's own keyval
+/// when GDK cannot tell; 0 for NULL.
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or the GdkEvent GTK passed to a handler
+pub fn event_key_first_layout(event: *const c_void) -> u32 {
+    if event.is_null() {
+        return 0;
+    }
+    unsafe {
+        let mut code = 0u16;
+        let mut kv = 0u32;
+        let keymap = gdk_keymap_get_default();
+        if gdk_event_get_keycode(event, &mut code) != 0
+            && !keymap.is_null()
+            && gdk_keymap_translate_keyboard_state(
+                keymap,
+                c_uint::from(code),
+                0,
+                0,
+                &mut kv,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+        {
+            return kv;
+        }
+        gdk_event_get_keyval(event, &mut kv);
+        kv
+    }
 }
 
 /// Button number and modifier state of a button event; (0, 0) for NULL.

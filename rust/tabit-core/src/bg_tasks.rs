@@ -330,15 +330,23 @@ pub fn task_lines(tasks: &[Value]) -> Vec<String> {
 /// Python `_bg_task_items`: live tasks and servers for the menu and the API,
 /// each `{id, type, description, command, label, server, ports, stoppable}`.
 pub fn task_items(tasks: Option<&Value>, session: &str, env: &BgEnv) -> Vec<Value> {
+    if !has_shell_output_files(tasks, session, env) {
+        return task_items_with_scan(tasks, session, env, &BgScan::default());
+    }
+    task_items_with_scan(tasks, session, env, &scan(env))
+}
+
+/// `task_items` with a `/proc` scan made earlier (a cache), so the GTK
+/// thread never scans `/proc` itself.
+pub fn task_items_with_scan(tasks: Option<&Value>, session: &str, env: &BgEnv, sc: &BgScan) -> Vec<Value> {
     let run = running_tasks(tasks);
     let files0 = output_files(&run, session, env);
     if files0.is_empty() {
         return items_of(&run, &HashMap::new(), &BgScan::default());
     }
-    let sc = scan(env);
-    let alive = filter_alive(run, &files0, &sc, true);
+    let alive = filter_alive(run, &files0, sc, true);
     let files = output_files(&alive, session, env);
-    items_of(&alive, &files, &sc)
+    items_of(&alive, &files, sc)
 }
 
 fn items_of(alive: &[Value], files: &HashMap<usize, String>, sc: &BgScan) -> Vec<Value> {
