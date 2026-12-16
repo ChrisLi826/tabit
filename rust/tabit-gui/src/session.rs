@@ -1406,27 +1406,99 @@ pub fn has_ssh_tool() -> bool {
     d.is_dir() && (d.join("connect.sh").is_file() || d.join("connect.py").is_file())
 }
 
+/// stdout of `cmd` within `limit`, stderr dropped (as Python's
+/// check_output); None on a timeout, a failure to start or a non-zero exit.
+fn stdout_within(cmd: &mut Command, limit: std::time::Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut so = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut so, &mut s);
+        s
+    });
+    let end = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let out = reader.join().unwrap_or_default();
+                return st.success().then_some(out);
+            }
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// The names in a `connect.py --list-*` answer: one per non-empty line
+/// (Python `_ssh_tool_envs` / `_ssh_tool_device_types`).
+pub fn names_of(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+/// `connect.py <flag>` in ssh_tool's folder, 8 s at most, as Python.
+fn ssh_tool_list(flag: &str) -> Vec<String> {
+    let dir = ssh_tool_dir();
+    stdout_within(
+        Command::new("python3").arg(dir.join("connect.py")).arg(flag).current_dir(&dir),
+        std::time::Duration::from_secs(8),
+    )
+    .map(|t| names_of(&t))
+    .unwrap_or_default()
+}
+
+/// (env names, device types) for the Connect form, each with Python's
+/// fallback when ssh_tool gives none (an older ssh_tool has no `--list-*`
+/// and prints its usage): ["prod"] and CONNECT_DEVICE_TYPES, so no choice
+/// is ever empty.
+fn connect_lists_now() -> (Vec<String>, Vec<String>) {
+    let envs = ssh_tool_list("--list-envs");
+    let types = ssh_tool_list("--list-device-types");
+    (
+        if envs.is_empty() { vec!["prod".to_string()] } else { envs },
+        if types.is_empty() { crate::serial::CONNECT_DEVICE_TYPES.iter().map(|s| s.to_string()).collect() } else { types },
+    )
+}
+
+type ConnectLists = (Vec<String>, Vec<String>, std::time::Instant);
+static CONNECT_LISTS: std::sync::Mutex<Option<ConnectLists>> = std::sync::Mutex::new(None);
+
+/// The Connect form's lists without asking ssh_tool on the GTK thread each
+/// time: they are read once (at start, by `prefetch_connect_lists`), and a
+/// copy older than 10 minutes is used once more while a worker reads them
+/// again. Only the very first open before that read waits for it.
+pub fn connect_lists() -> (Vec<String>, Vec<String>) {
+    let cached = CONNECT_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    if let Some((envs, types, at)) = cached {
+        if at.elapsed() > std::time::Duration::from_secs(600) {
+            std::thread::spawn(refresh_connect_lists);
+        }
+        return (envs, types);
+    }
+    refresh_connect_lists()
+}
+
+fn refresh_connect_lists() -> (Vec<String>, Vec<String>) {
+    let (envs, types) = connect_lists_now();
+    *CONNECT_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((envs.clone(), types.clone(), std::time::Instant::now()));
+    (envs, types)
+}
+
+/// Read the Connect lists on a worker at start, so the form opens at once.
+pub fn prefetch_connect_lists() {
+    if has_ssh_tool() {
+        std::thread::spawn(refresh_connect_lists);
+    }
+}
+
+/// `--env` names (Python `_ssh_tool_envs`), never empty.
 pub fn ssh_tool_envs() -> Vec<String> {
-    let py = ssh_tool_dir().join("connect.py");
-    if !py.is_file() {
-        return Vec::new();
-    }
-    let Ok(out) = Command::new("python3")
-        .arg(py)
-        .arg("--list-envs")
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
+    connect_lists().0
 }
 
 /// Resolve transcript JSONL path for a mirrored AI tab (hook `.tx` / line 2, Codex rollout, or Agy log).
@@ -1876,6 +1948,22 @@ mod tests {
 
 #[cfg(test)]
 mod screen_tests {
+
+    #[test]
+    fn ssh_tool_list_names_and_an_old_ssh_tool() {
+        assert_eq!(names_of("prod\n stage \n\ndev\n"), ["prod", "stage", "dev"]);
+        assert!(names_of("").is_empty());
+        // stderr is dropped and a failed run gives nothing: an older
+        // connect.py exits 2 with its usage, and the form then offers "prod"
+        let dir = std::env::temp_dir().join(format!("tabit-sshlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = stdout_within(Command::new("sh").args(["-c", "echo prod; echo warn >&2; echo stage"]).current_dir(&dir), std::time::Duration::from_secs(5));
+        assert_eq!(names_of(&ok.unwrap()), ["prod", "stage"]);
+        assert!(stdout_within(Command::new("sh").args(["-c", "echo usage; exit 2"]), std::time::Duration::from_secs(5)).is_none());
+        assert!(stdout_within(Command::new("sh").args(["-c", "sleep 5"]), std::time::Duration::from_millis(200)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

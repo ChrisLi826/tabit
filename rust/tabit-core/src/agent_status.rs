@@ -401,6 +401,97 @@ pub fn agy_bg_tasks_from_screen(screen: &str) -> Vec<String> {
     }
 }
 
+/// The work Claude Code runs beside its turn, read off the bottom of its
+/// screen while it works, one line each: "general-purpose: <what> · 6m 42s".
+/// Its agent list sits under a "● main" line (the selected one has ●):
+///   ● main
+///   ◯ general-purpose  Probing Xvfb and screenshot too… 6m 42s · ↓ 144.5k tokens
+/// A list line that does not split into kind and what is kept as it
+/// stands. The footer pill ("· 2 shells · enter to view", in the last lines
+/// other than the list) counts the background shells; those the list does
+/// not name are added as "shell: background shell #N" (tabit's words).
+/// Nothing is read above the bottom lines, so a reply that quotes such a
+/// list does not count.
+pub fn claude_bg_tasks_from_screen(screen: &str) -> Vec<String> {
+    static HEAD_RE: OnceLock<Regex> = OnceLock::new();
+    static BULLET_RE: OnceLock<Regex> = OnceLock::new();
+    static ROW_RE: OnceLock<Regex> = OnceLock::new();
+    static PILL_RE: OnceLock<Regex> = OnceLock::new();
+    let head_re = HEAD_RE.get_or_init(|| Regex::new(r"^[●◯]\s+main$").unwrap());
+    let bullet_re = BULLET_RE.get_or_init(|| Regex::new(r"^[●◯]\s+(\S.*)$").unwrap());
+    let row_re = ROW_RE.get_or_init(|| {
+        Regex::new(
+            r"^[●◯]\s+(\S+)\s{2,}(.+?)(?:\s+(\d+h(?:\s\d+m)?(?:\s\d+s)?|\d+m(?:\s\d+s)?|\d+s))?(?:\s+·\s+[↓↑].*)?$",
+        )
+        .unwrap()
+    });
+    let pill_re = PILL_RE.get_or_init(|| Regex::new(r"(?:^|·)\s*(\d+)\s+shells?\s*(?:·|$)").unwrap());
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let tail = &lines[lines.len().saturating_sub(24)..];
+    let mut out: Vec<String> = Vec::new();
+    let mut shells = 0usize;
+    // the list: "main" and the bullet lines right under it
+    let mut list = tail.len()..tail.len();
+    if let Some(h) = tail.iter().rposition(|l| head_re.is_match(l)) {
+        let mut end = h + 1;
+        for ln in &tail[h + 1..] {
+            let Some(b) = bullet_re.captures(ln) else { break };
+            end += 1;
+            let Some(cap) = row_re.captures(ln) else {
+                out.push(b[1].trim().to_string());
+                continue;
+            };
+            let kind = &cap[1];
+            if kind == "main" {
+                continue;
+            }
+            if kind.eq_ignore_ascii_case("shell") || kind.eq_ignore_ascii_case("bash") {
+                shells += 1;
+            }
+            let what = cap[2].trim();
+            out.push(match cap.get(3) {
+                Some(t) => format!("{kind}: {what} · {}", t.as_str()),
+                None => format!("{kind}: {what}"),
+            });
+        }
+        list = h..end;
+    }
+    let rest: Vec<&str> = tail
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !list.contains(i))
+        .map(|(_, l)| *l)
+        .collect();
+    let foot = &rest[rest.len().saturating_sub(4)..];
+    let pill = foot.iter().rev().find_map(|l| pill_re.captures(l).and_then(|c| c[1].parse::<usize>().ok()));
+    // capped first: a typed prompt line can look like "· 99999999 shells"
+    for i in shells..pill.unwrap_or(0).min(20) {
+        out.push(format!("shell: background shell #{}", i + 1));
+    }
+    out.truncate(20);
+    out
+}
+
+/// Whether the reply of a turn that ended with work still running is
+/// still unseen. Set on the way into "background" from a turn (working)
+/// or from an unseen ready, only while the tab is not watched; never again
+/// while it stays there, so a seen reply does not come back. A watched tab
+/// has seen it. A sub-agent's question (blocked) keeps it, and coming back
+/// from one does not set it. Any other state ends it (a new turn; the work
+/// done, where ready takes over).
+pub fn bg_unseen_step(prev_ui: Option<&str>, next_ui: &str, selected: bool, unseen: bool) -> bool {
+    if selected {
+        return false;
+    }
+    match next_ui {
+        "background" if prev_ui != Some("background") => {
+            unseen || matches!(prev_ui, Some("working" | "ready"))
+        }
+        "background" | "blocked" => unseen,
+        _ => false,
+    }
+}
+
 pub fn bottom_live_busy(text: &str, patterns: &PatternPack) -> bool {
     if text.trim().is_empty() {
         return false;
@@ -999,5 +1090,88 @@ $ cat build.log
 >
 ";
         assert!(agy_bg_tasks_from_screen(false_positive_log).is_empty());
+    }
+
+    #[test]
+    fn claude_bg_list_read_off_the_working_screen() {
+        let rule = "─".repeat(40);
+        // a real tab: two sub-agents under "● main", below the prompt box
+        let screen = format!(
+            "✻ Cogitating… (6m 50s · ↓ 12.1k tokens · esc to interrupt)\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n\n  ● main\n  ◯ general-purpose  Probing Xvfb and screenshot too… 6m 42s · ↓ 144.5k tokens\n  ◯ general-purpose  Editing note.rs struct and help… 6m 27s · ↓ 128.8k tokens\n"
+        );
+        assert_eq!(
+            claude_bg_tasks_from_screen(&screen),
+            [
+                "general-purpose: Probing Xvfb and screenshot too… · 6m 42s",
+                "general-purpose: Editing note.rs struct and help… · 6m 27s",
+            ]
+        );
+        // a sub-agent selected: main has the open circle and is not a task
+        let picked = "  ◯ main\n  ● opus-reviewer  Reading the diff 42s · ↓ 1.2k tokens\n  ◯ Explore  Find callers 1h 3m\n";
+        assert_eq!(
+            claude_bg_tasks_from_screen(picked),
+            ["opus-reviewer: Reading the diff · 42s", "Explore: Find callers · 1h 3m"]
+        );
+        // the shells pill: shells the list does not name
+        let pill = format!("{rule}\n❯ \n{rule}\n  ⏵⏵ bypass · 2 shells · enter to view");
+        assert_eq!(
+            claude_bg_tasks_from_screen(&pill),
+            ["shell: background shell #1", "shell: background shell #2"]
+        );
+        let both = format!("  ● main\n  ◯ general-purpose  Probing Xvfb 1m 2s · ↓ 3k tokens\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass · 1 shell · ↓ to manage");
+        assert_eq!(
+            claude_bg_tasks_from_screen(&both),
+            ["general-purpose: Probing Xvfb · 1m 2s", "shell: background shell #1"]
+        );
+        // the pill above a longer list still counts; a line that does not
+        // split stays as it is and the rows after it still count
+        let long = format!(
+            "{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage\n\n  ● main\n  ◯ general-purpose  One 1m · ↓ 1k tokens\n  ◯ general-purpose  Two 2m · ↓ 2k tokens\n  ◯ npm run dev\n  ◯ general-purpose  Four 4s · ↓ 4k tokens\n"
+        );
+        assert_eq!(
+            claude_bg_tasks_from_screen(&long),
+            [
+                "general-purpose: One · 1m",
+                "general-purpose: Two · 2m",
+                "npm run dev",
+                "general-purpose: Four · 4s",
+                "shell: background shell #1",
+                "shell: background shell #2",
+            ]
+        );
+        // a reply's own ● bullets, no "main" line, or the list far above: nothing
+        let reply = "● main\n\nSome reply text\n● general-purpose  done 3s\n❯ ";
+        assert!(claude_bg_tasks_from_screen(reply).is_empty());
+        assert!(claude_bg_tasks_from_screen("● I ran the general-purpose  agent 3s ago\n❯ ").is_empty());
+        let far = format!("  ● main\n  ◯ general-purpose  Old 6m 42s\n{}", "line\n".repeat(30));
+        assert!(claude_bg_tasks_from_screen(&far).is_empty());
+        // "2 shells" in a reply line is not the pill
+        assert!(claude_bg_tasks_from_screen("I started 2 shells for you\nmore\nlines\nhere\n❯ ").is_empty());
+    }
+
+    #[test]
+    fn unseen_reply_beside_background_work() {
+        // a turn ends with work running, nobody watching: unseen
+        assert!(bg_unseen_step(Some("working"), "background", false, false));
+        // watched at the end, or later: seen
+        assert!(!bg_unseen_step(Some("working"), "background", true, false));
+        assert!(!bg_unseen_step(Some("background"), "background", true, true));
+        // staying in background keeps it, and never sets it again once seen
+        assert!(bg_unseen_step(Some("background"), "background", false, true));
+        assert!(!bg_unseen_step(Some("background"), "background", false, false));
+        // an unseen ready that goes back to background keeps its ✓
+        assert!(bg_unseen_step(Some("ready"), "background", false, false));
+        // a restart or a seen idle tab: nothing to see
+        for prev in [None, Some("idle"), Some("unknown")] {
+            assert!(!bg_unseen_step(prev, "background", false, false), "{prev:?}");
+        }
+        // a sub-agent asks and is answered: kept, not set
+        assert!(bg_unseen_step(Some("background"), "blocked", false, true));
+        assert!(bg_unseen_step(Some("blocked"), "background", false, true));
+        assert!(!bg_unseen_step(Some("blocked"), "background", false, false));
+        // a new turn, the work done, the tab gone: ended
+        for next in ["working", "ready", "idle", "exited", "asleep"] {
+            assert!(!bg_unseen_step(Some("background"), next, false, true), "{next}");
+        }
     }
 }

@@ -952,16 +952,6 @@
     white-space: nowrap;
     flex: none;
   }
-  body.metro .bg-dot {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #73daca;
-    margin-right: 4px;
-    vertical-align: middle;
-    animation: bgPulse 1.1s ease-in-out infinite;
-  }
   body.metro .bg-spinner {
     position: relative;
     width: 22px;
@@ -990,6 +980,20 @@
     border-radius: 50%;
     background: #ffffff;
     animation: bgPulse 1.1s ease-in-out infinite;
+  }
+  body.metro .bg-spinner.has-n::after { display: none; }
+  /* replied, not seen, work still runs: the ring and the ✓ side by side */
+  body.metro .t-corner { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  body.metro .bg-spinner b {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffffff;
   }
   @keyframes bgPulse {
     0%, 100% { transform: scale(.75); opacity: .55; }
@@ -1021,12 +1025,11 @@
     100% { left: 105%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    body.metro .bg-dot,
     body.metro .bg-spinner::before,
     body.metro .bg-spinner::after,
     body.metro .wp-dots span,
-    body.metro .m-hav .m-hav-dots i,
-    body.metro .m-hav .m-hav-spin,
+    body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i,
+    body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin,
     body.metro .m-hav .hav-sweep span { animation: none; }
     body.metro .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #ffffff; }
     body.metro .card.mtile.sel.st-working::after,
@@ -1067,6 +1070,25 @@
     color: rgba(255, 255, 255, 0.96);
     vertical-align: 1px;
     letter-spacing: .04em;
+  }
+  body.metro .t-flip { display: grid; }
+  body.metro .t-flip > .t-q { grid-area: 1 / 1; animation: tFlipQ 10s ease-in-out var(--flip-at, 0ms) infinite; }
+  body.metro .t-flip > .t-a { animation-name: tFlipA; }
+  body.metro .a-tag { background: rgba(255, 255, 255, 0.26); }
+  @keyframes tFlipQ {
+    0%, 44%, 100% { opacity: 1; transform: none; }
+    50%, 94% { opacity: 0; transform: translateY(-10px); }
+  }
+  @keyframes tFlipA {
+    0%, 44%, 100% { opacity: 0; transform: translateY(10px); }
+    50%, 94% { opacity: 1; transform: none; }
+  }
+  body.metro .t-cli-flip { display: inline-grid; justify-items: center; overflow: hidden; max-width: 170px; vertical-align: middle; }
+  body.metro .t-cli-face { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; animation: tFlipQ 10s ease-in-out var(--flip-at, 0ms) infinite; }
+  body.metro .t-cli-model { animation-name: tFlipA; }
+  @media (prefers-reduced-motion: reduce) {
+    body.metro .t-flip > .t-q, body.metro .t-cli-face { animation: none; }
+    body.metro .t-flip > .t-a, body.metro .t-cli-model { display: none; }
   }
   body.metro .t-wait {
     margin-top: 3px;
@@ -1410,7 +1432,7 @@
   body.metro #dlg-av.m-hav { width: 32px; height: 32px; font-size: 12px; }
   body.metro .m-hav.st-asleep { background: #1c1c1c; border: 1px solid #333333; color: #b8b8b8; }
   body.metro .m-hav.st-exited { background: #1e1216; border: 1.5px dashed #e51400; color: #ffb3b3; }
-  body.metro .m-hav .m-hav-st {
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st {
     position: absolute;
     right: -3px;
     top: -3px;
@@ -1427,28 +1449,28 @@
     justify-content: center;
     z-index: 2;
   }
-  body.metro .m-hav .m-hav-st.working { background: #6a00ff; padding: 0 2px; }
-  body.metro .m-hav .m-hav-st.waiting { background: #e51400; }
-  body.metro .m-hav .m-hav-st.ready { background: #107c10; }
-  body.metro .m-hav .m-hav-st.background { background: #008a8e; padding: 0; }
-  body.metro .m-hav .m-hav-dots {
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.working { background: #6a00ff; padding: 0 2px; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.waiting { background: #e51400; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.ready { background: #107c10; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.background { background: #008a8e; padding: 0; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots {
     display: inline-flex;
     align-items: center;
     gap: 2px;
   }
-  body.metro .m-hav .m-hav-dots i {
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i {
     width: 2.5px;
     height: 2.5px;
     background: #ffffff;
     animation: havDot 1.1s ease-in-out infinite;
   }
-  body.metro .m-hav .m-hav-dots i:nth-child(2) { animation-delay: .18s; }
-  body.metro .m-hav .m-hav-dots i:nth-child(3) { animation-delay: .36s; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i:nth-child(2) { animation-delay: .18s; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i:nth-child(3) { animation-delay: .36s; }
   @keyframes havDot {
     0%, 60%, 100% { transform: translateY(0); opacity: .55; }
     30% { transform: translateY(-2px); opacity: 1; }
   }
-  body.metro .m-hav .m-hav-spin {
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin {
     width: 9px;
     height: 9px;
     border-radius: 50%;
@@ -1512,6 +1534,7 @@
     justify-content: center;
   }
   body.metro #pltoday .m-mgr-tile .ic svg { width: 15px; height: 15px; display: block; }
+  body.metro #plfab .m-hav-st { right: -2px; top: -2px; transform: scale(1.35); transform-origin: top right; }
   body.metro #pltoday .m-mgr-tile .bub {
     position: absolute;
     right: -9px;
@@ -2309,6 +2332,17 @@ function groupColorHex(c) {
 // which tabit group a mirrored chat's tab sits in; "" when it sits in none
 // "claude-sonnet-5-5" -> "sonnet 5.5"; an alias or an unknown id stays as it is
 const modelShort = (id) => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id || ""); return m ? `${m[1]} ${m[2]}${m[3] ? "." + m[3] : ""}` : (id || ""); };
+// a tab's model and effort for its tile, the same way for every AI:
+// "opus 5.5 · high" (Claude), "gpt 5.5 codex · high" (Codex), and
+// "gemini 4 neon · high" (Antigravity, whose id ends in its effort)
+const modelFace = (tab) => {
+  let model = String(tab.model || ""), effort = String(tab.effort || "");
+  if (!model) return "";
+  const tail = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model);
+  if (tab.cli === "agy" && tail) { model = tail[1]; effort = effort || tail[2]; }
+  const name = /^claude-/.test(model) ? modelShort(model) : model.replace(/-/g, " ");
+  return [name, effort].filter(Boolean).join(" · ");
+};
 // the login and the model a chat uses, as one small badge
 const usingBadge = (r) => {
   const model = (r.tab ? modelShort(r.tab.model) : (r.model || "default")) + ((r.tab ? r.tab.effort : r.effort) ? " " + (r.tab ? r.tab.effort : r.effort) : "");
@@ -2457,6 +2491,15 @@ function bub(r) {
   // body, then the tail at its lower left, pointing down at the picture
   return glyph ? `<span class="bub ${st}" title="${esc(st)}"><svg viewBox="0 0 30 26" aria-hidden="true"><path
     d="M7 1 H23 A6 6 0 0 1 29 7 V13 A6 6 0 0 1 23 19 H12 L5 25 L7 19 A6 6 0 0 1 1 13 V7 A6 6 0 0 1 7 1 Z"/></svg><b>${glyph}</b></span>` : "";
+}
+// the Metro look's state mark (the small square of the chat header's
+// picture): "" when idle
+function metroMark(r) {
+  const st = r.asks ? "waiting" : r.state;
+  const mark = st === "background" ? '<span class="m-hav-spin"></span>'
+    : st === "working" ? '<span class="m-hav-dots"><i></i><i></i><i></i></span>'
+    : esc({ waiting: "!", ready: "✓", exited: "×" }[st] || "");
+  return mark ? `<span class="m-hav-st ${esc(st)}">${mark}</span>` : "";
 }
 // [class, words] under a chat's name when it needs you; null otherwise: the
 // bubble on the picture says the state, and the last message shows here
@@ -2774,6 +2817,27 @@ function tileBadgeText(title) {
   }
   return graphemes(parts[0] || s).slice(0, 2).join("").toUpperCase();
 }
+// the ring with how many tasks run inside it; no count known: the dot
+function bgRingHtml(n) {
+  return n > 0
+    ? `<span class="bg-spinner has-n" aria-label="${n} running in the background"><b>${n}</b></span>`
+    : '<span class="bg-spinner" aria-label="Background running"></span>';
+}
+// the tile's top right for background work: the ring, and the ✓ beside it
+// while the reply is not seen yet
+function bgCornerHtml(r) {
+  const ring = bgRingHtml(+r.bg_count || 0);
+  return r.unseen ? `<span class="t-corner">${ring}<span class="t-badge-num">&#10003;</span></span>` : ring;
+}
+// the foot tag: "RUN · 2" while two tasks run beside the turn, "DONE · BG 2"
+// when the reply is not seen yet and the work still runs
+function tileFootTag(st, r, isGroup) {
+  const n = +r.bg_count || 0;
+  if (st === "working" && n > 0) return `RUN · ${n}`;
+  if (st === "background" && r.unseen) return n > 0 ? `DONE · BG ${n}` : "DONE · BG";
+  return { waiting: "ASK", working: "RUN", background: "BG", ready: "DONE", asleep: "WAKE", exited: "RESTORE" }[st]
+    || (isGroup ? "GROUP" : (r.tab && r.tab.group) || "IDLE");
+}
 function metroTileHtml(r) {
   const isGroup = kind === "groups" || Array.isArray(r.members);
   const st = (r.asks || r.state === "waiting")
@@ -2789,9 +2853,7 @@ function metroTileHtml(r) {
       ? "SLEEP"
       : st === "exited"
         ? "EXITED"
-        : st === "background"
-          ? `<span class="bg-dot"></span>BG · ${Math.max(1, r.bg_count || 1)}`
-          : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
+        : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
   const bypass = !isGroup && r.mode === "bypass" ? '<span class="t-bypass">BYPASS</span>' : "";
   const right = st === "waiting"
     ? '<span class="t-badge-num">!</span>'
@@ -2800,20 +2862,27 @@ function metroTileHtml(r) {
       : st === "exited"
         ? '<span class="t-badge-num">&times;</span>'
         : st === "background"
-          ? '<span class="bg-spinner" aria-label="Background running"></span>'
+          ? bgCornerHtml(r)
           : st === "asleep"
             ? '<span class="t-time">SLEEP</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
   const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
-  const qHtml = qRaw
+  const aRaw = String(r.last_ai || "").trim();
+  // a live tile: the question, then the AI's latest reply, 5 s each. The
+  // delay comes from the clock (plus the tile's id, so tiles do not all
+  // turn at once): the list redraws every 5 s without restarting it
+  const flipAt = (Date.now() + [...String(r.id)].reduce((h, c) => h * 31 + c.charCodeAt(0) | 0, 7) % 10000 + 10000) % 10000;
+  const qHtml = qRaw && aRaw
+    ? `<div class="t-flip" style="--flip-at:-${flipAt}ms"><div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>` +
+      `<div class="t-q t-a"><span class="q-tag a-tag">A</span>${esc(aRaw)}</div></div>`
+    : qRaw
     ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
     : r.last
       ? `<div class="t-q">${esc(r.last)}</div>`
       : `<div class="t-q t-empty">${st === "asleep" ? "Tap to wake · saved RAM" : st === "exited" ? "Session ended · Tap to restore" : "No messages yet"}</div>`;
   const waitHtml = st === "waiting" ? `<div class="t-wait">Needs OK: ${esc(r.ask_text || "needs your OK")}</div>` : "";
-  const footTag = { waiting: "ASK", working: "RUN", background: "BG", ready: "DONE", asleep: "WAKE", exited: "RESTORE" }[st]
-    || (isGroup ? "GROUP" : (r.tab && r.tab.group) || "IDLE");
+  const footTag = tileFootTag(st, r, isGroup);
   const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "working" ? "st-working" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
     .filter(Boolean).join(" ");
   const style = (st === "asleep" || st === "exited") ? "" : `--tc:${wp8TileColor(r)}`;
@@ -2823,7 +2892,13 @@ function metroTileHtml(r) {
   const ac = ak ? accountColor(ak) : "";
   const acFg = ac ? contrastInk(ac) : "#ffffff";
   const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
-  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
+  // the badge turns with the body: the CLI while the question shows, its
+  // model and effort ("opus 5.5 · high") while the reply shows
+  // only when the body turns too: a badge turning alone looks like a glitch
+  const modelLbl = qRaw && aRaw && !isGroup && r.tab && st !== "asleep" && st !== "exited" ? modelFace(r.tab) : "";
+  const cliFaces = modelLbl
+    ? `<span class="t-cli-face">${cli}</span><span class="t-cli-face t-cli-model">${esc(modelLbl)}</span>` : cli;
+  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}${modelLbl ? " t-cli-flip" : ""}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg};--flip-at:-${flipAt}ms" title="${esc(acTitle)}"`}>${cliFaces}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +
@@ -3088,7 +3163,7 @@ function renderPlanToday(p) {
   if (document.body.classList.contains("metro")) {
     const total = due + late;
     const mgrState = m ? (m.asks ? "waiting" : m.state || "idle") : "";
-    const mgrBub = m ? bub(m) : "";
+    const mgrBub = m ? metroMark(m) : "";
     const mgrIcon = m ? (wp8LogoSvg(m.emoji) || METRO_ICONS.chat) : "";
     const mgrTc = m ? wp8TileColor(m) : "";
     $("pltoday").innerHTML = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
@@ -3176,7 +3251,7 @@ function planFab(r) {
   const fab = $("plfab");
   if (document.body.classList.contains("metro")) {
     fab.style.setProperty("--tc", r ? wp8TileColor(r) : "#0078d7");
-    fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? bub(r) : ""}`;
+    fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? metroMark(r) : ""}`;
   } else {
     fab.style.removeProperty("--tc");
     fab.innerHTML = r ? `<span class="ic">${avOf(r).html}</span>${bub(r)}` : `<span class="ic">💬</span>`;
@@ -3563,7 +3638,8 @@ function take(me, d) {
   me.state = d.state;
   me.bg = d.bg;
   me.meta = d.meta;
-  if (d.state === "ready" && d.meta.tab && !document.hidden)
+  // seen here: a new reply, or one beside background work that still runs
+  if ((d.state === "ready" || (d.state === "background" && d.unseen)) && d.meta.tab && !document.hidden)
     api(`api/tabs/${encodeURIComponent(d.meta.tab.id)}/ack`, {}).catch(() => {});
   if (me.kind === "groups") d.meta.members.forEach((m) => { me.members[m.id] = m.alias; if (m.cli === "codex") me.codex.add(m.id); });
   else if (aiName(d.meta) === "Codex") me.codex.add("");
@@ -3726,6 +3802,18 @@ function liveSpot() {
   if (!l) { l = document.createElement("div"); l.id = "live"; l.style.display = "contents"; $("msgs").append(l); }
   return l;
 }
+// the work beside the turn, one line each. While it works: what its
+// screen shows ("general-purpose: … · 6m 42s"), nothing when none runs.
+// After its reply: what Claude said still runs ("shell: … (id)", with Stop)
+function bgNoteHtml(state, bg) {
+  const list = bg || [];
+  if (state === "working" && !list.length) return "";
+  return `<div class="note">↻ Background work ${state === "working" ? "running" : "still running"}` +
+    list.map((x) => {
+      const m = state === "background" && /^shell(?:: .+)? \(([A-Za-z0-9_-]+)\)$/.exec(x);
+      return `<br><span class="bgt">${esc(x)}</span>${m ? `<button type="button" class="bgstop" data-tid="${esc(m[1])}">Stop</button>` : ""}`;
+    }).join("") + '</div>';
+}
 function paintLive(me) {
   const l = liveSpot();
   const items = me.kind === "chats" ? (me.live ? { "": me.live } : {}) : me.live;
@@ -3734,14 +3822,11 @@ function paintLive(me) {
     const who = me.kind === "groups" ? me.members[cid] || "" : "";
     html += `<div class="b ai${me.codex.has(cid) ? " cx" : ""}">${who ? `<div class="who" style="color:${colorOf(who)}">${esc(who)}</div>` : ""}${md(text)}</div>`;
   }
-  if (!html && me.state === "working") html = '<div class="b ai"><span class="dots"><span></span><span></span><span></span></span></div>';
-  // what Claude said still runs, one line each: "shell: … (id)"
-  if (!html && me.state === "background")
-    html = '<div class="note">↻ Background work still running' +
-      (me.bg || []).map((x) => {
-        const m = /^shell(?:: .+)? \(([A-Za-z0-9_-]+)\)$/.exec(x);
-        return `<br><span class="bgt">${esc(x)}</span>${m ? `<button type="button" class="bgstop" data-tid="${esc(m[1])}">Stop</button>` : ""}`;
-      }).join("") + '</div>';
+  // working: the dots (or the reply being written), and under it what runs
+  // in the background, if anything
+  if (me.state === "working")
+    html = (html || '<div class="b ai"><span class="dots"><span></span><span></span><span></span></span></div>') + bgNoteHtml(me.state, me.bg);
+  if (!html && me.state === "background") html = bgNoteHtml(me.state, me.bg);
   // what the tab's Claude holds while it works: it reads it after its current step
   for (const q of me.queued || []) {
     const hoAt = (q.text || "").startsWith(HANDOFF_HEAD) ? q.text.indexOf(HANDOFF_SEP) : -1;
@@ -3984,7 +4069,9 @@ $("msgs").addEventListener("click", async (e) => {
     return;
   }
   const bubble = e.target.closest(".b[data-seq]");
-  if (bubble && !e.target.closest("a, pre, code, summary, button")) {       // a tap shows or hides "Reply"
+  // a finger's tap shows or hides "Reply"; with a mouse, hover shows it, and
+  // a click (to pick text, say) must not leave it stuck on the message
+  if (bubble && e.pointerType !== "mouse" && !e.target.closest("a, pre, code, summary, button")) {
     document.querySelectorAll("#msgs .b.sel").forEach((x) => { if (x !== bubble) x.classList.remove("sel"); });
     bubble.classList.toggle("sel");
   }

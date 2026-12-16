@@ -252,6 +252,64 @@ pub fn used_colors(slots: &[Slot]) -> HashSet<String> {
     slots.iter().filter_map(|(_, c)| c.clone()).collect()
 }
 
+/// Python `_relayout`: forget the names and folds of colours no tab uses
+/// now. Gives (names changed, folds changed).
+pub fn prune_groups(names: &mut Map<String, Value>, collapsed: &mut HashSet<String>, used: &HashSet<String>) -> (bool, bool) {
+    let (n0, c0) = (names.len(), collapsed.len());
+    names.retain(|c, _| used.contains(c));
+    collapsed.retain(|c| used.contains(c));
+    (names.len() != n0, collapsed.len() != c0)
+}
+
+/// A row of the tab list, for Ctrl+PageUp/Down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavItem {
+    Header(String),
+    Tab(String),
+}
+
+/// The rows the tab list shows, in order, as `rebuild_sidebar` adds
+/// them: a header before each group, its members only while unfolded or
+/// while a filter is typed. `tabs`: (id, colour, matches the filter).
+/// `keep`, the tab shown now, stays at its place even when hidden, so a
+/// step goes on from there (Python keeps `current` in its row list).
+pub fn shown_items(tabs: &[(&str, Option<&str>, bool)], collapsed: &HashSet<String>, filtering: bool, keep: Option<&str>) -> Vec<NavItem> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for &(id, color, matches) in tabs {
+        let kept = keep == Some(id);
+        if !matches && !kept {
+            continue;
+        }
+        if let Some(c) = color {
+            if matches && seen.insert(c) {
+                out.push(NavItem::Header(c.to_string()));
+            }
+            if collapsed.contains(c) && !filtering && !kept {
+                continue;
+            }
+        }
+        out.push(NavItem::Tab(id.to_string()));
+    }
+    out
+}
+
+/// Python `_navigate_session`: the row after (or before) `current`,
+/// round the end. A header is a stop of its own: landing on it opens
+/// nothing. With no current row, the first (or last) one.
+pub fn step_item(items: &[NavItem], current: Option<&NavItem>, delta: isize) -> Option<NavItem> {
+    if items.is_empty() {
+        return None;
+    }
+    let n = items.len() as isize;
+    let j = match current.and_then(|c| items.iter().position(|i| i == c)) {
+        Some(i) => (i as isize + delta).rem_euclid(n),
+        None if delta > 0 => 0,
+        None => n - 1,
+    };
+    Some(items[j as usize].clone())
+}
+
 /// A small random index (no rand crate): good enough to pick a colour.
 fn rand_index(n: usize) -> usize {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -776,9 +834,11 @@ pub fn install_listbox(listbox: *mut c_void) {
         }
         false
     });
-    connect_ptr(listbox, "drag-begin", move |_ctx| {
+    connect_ptr(listbox, "drag-begin", move |ctx| {
         let row = PRESS_ROW.with(|p| p.get());
         if let Some(k) = key_of(row) {
+            // the picture first, before the row dims as "dragging"
+            set_drag_ghost(ctx, listbox, row as *mut c_void, &k);
             DRAGGED.with(|d| *d.borrow_mut() = Some((k, row)));
             add_class(row as *mut c_void, "dragging");
         }
@@ -787,6 +847,7 @@ pub fn install_listbox(listbox: *mut c_void) {
         if let Some((_, row)) = DRAGGED.with(|d| d.borrow().clone()) {
             remove_class(row as *mut c_void, "dragging");
         }
+        drop_ghost_widget();
         clear_mark();
         // a cancelled drag leaves nothing behind
         idle_add(|| DRAGGED.with(|d| *d.borrow_mut() = None));
@@ -794,6 +855,145 @@ pub fn install_listbox(listbox: *mut c_void) {
     connect_raw(listbox, c"drag-motion", on_drag_motion as *const c_void);
     connect_raw(listbox, c"drag-drop", on_drag_drop as *const c_void);
     connect_raw(listbox, c"drag-leave", on_drag_leave as *const c_void);
+}
+
+// ---- The drag ghost: a picture of the dragged row under the pointer ----
+
+extern "C" {
+    fn gdk_pixbuf_get_from_window(win: *mut c_void, x: c_int, y: c_int, w: c_int, h: c_int) -> *mut c_void;
+    fn gdk_pixbuf_add_alpha(pb: *mut c_void, substitute: c_int, r: u8, g: u8, b: u8) -> *mut c_void;
+    fn gdk_pixbuf_get_pixels(pb: *mut c_void) -> *mut u8;
+    fn gdk_pixbuf_get_rowstride(pb: *mut c_void) -> c_int;
+    fn gdk_pixbuf_get_width(pb: *mut c_void) -> c_int;
+    fn gdk_pixbuf_get_height(pb: *mut c_void) -> c_int;
+    fn gtk_drag_set_icon_pixbuf(ctx: *mut c_void, pb: *mut c_void, hot_x: c_int, hot_y: c_int);
+    fn gtk_drag_set_icon_widget(ctx: *mut c_void, w: *mut c_void, hot_x: c_int, hot_y: c_int);
+}
+
+thread_local! {
+    /// The fallback ghost row while a drag shows it; GTK does not free it.
+    static GHOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Python `_pixbuf_with_alpha`: the whole picture at `alpha` opacity.
+/// `px`: RGBA rows of `rowstride` bytes.
+pub fn fade_rgba(px: &mut [u8], rowstride: usize, w: usize, h: usize, alpha: f64) {
+    let a = alpha.clamp(0.0, 1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * rowstride + x * 4 + 3;
+            px[i] = (px[i] as f64 * a).round() as u8;
+        }
+    }
+}
+
+/// Python `_on_row_drag_begin`: the hot spot near the left middle, so the
+/// colour stripe stays under the pointer.
+pub fn ghost_hot_spot(w: i32, h: i32) -> (i32, i32) {
+    ((w / 8).clamp(4, 16), (h / 2).max(4))
+}
+
+/// Python `_snapshot_widget_pixbuf`: what the row shows now, at 88%. A
+/// list row has no window of its own: it is cut from the list's.
+fn row_snapshot(row: *mut c_void) -> Option<*mut c_void> {
+    let win = unsafe { tabit_vte::gtk::gtk_widget_get_window(row) };
+    if win.is_null() {
+        return None;
+    }
+    let mut a = Alloc::default();
+    unsafe { gtk_widget_get_allocation(row, &mut a) };
+    if a.w < 8 || a.h < 8 {
+        return None;
+    }
+    let shot = unsafe { gdk_pixbuf_get_from_window(win, a.x, a.y, a.w, a.h) };
+    if shot.is_null() {
+        return None;
+    }
+    let pb = unsafe { gdk_pixbuf_add_alpha(shot, 0, 0, 0, 0) };
+    unsafe { tabit_vte::gtk::g_object_unref(shot) };
+    if pb.is_null() {
+        return None;
+    }
+    unsafe {
+        let (w, h, rs) = (gdk_pixbuf_get_width(pb) as usize, gdk_pixbuf_get_height(pb) as usize, gdk_pixbuf_get_rowstride(pb) as usize);
+        // the last row is only as long as its pixels
+        let len = rs * (h - 1) + w * 4;
+        fade_rgba(std::slice::from_raw_parts_mut(gdk_pixbuf_get_pixels(pb), len), rs, w, h, 0.88);
+    }
+    Some(pb)
+}
+
+/// Python's fallback ghost: a small row built for the drag, the group
+/// stripe, then the tab's icon and name or the group's name.
+fn ghost_row(listbox: *mut c_void, key: &RowKey) -> *mut c_void {
+    use tabit_vte::gtk::*;
+    let app = crate::chrome::app_rc();
+    let m = app.as_ref().and_then(|a| a.try_borrow().ok());
+    let (color, icon, text) = match key {
+        RowKey::Header(c) => {
+            let names = m.as_ref().map(|m| Value::Object(m.group_names.clone()));
+            (Some(c.clone()), None, format!("▾ {}", crate::theme::group_label(c, names.as_ref()).to_uppercase()))
+        }
+        RowKey::Tab(id) => {
+            let t = m.as_ref().and_then(|m| m.tabs.iter().find(|t| t.id == *id).map(|t| (t.saved.color.clone(), t.saved.icon.clone(), t.saved.label.clone())));
+            let (c, i, l) = t.unwrap_or((None, String::new(), "tab".into()));
+            (c, Some(if i.is_empty() { "utilities-terminal-symbolic".to_string() } else { i }), l)
+        }
+    };
+    drop(m);
+    unsafe {
+        let bx = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        add_class(bx, "drag-ghost");
+        let bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_size_request(bar, 4, 22);
+        add_class(bar, "group-bar");
+        if let Some(c) = color {
+            add_class(bar, &format!("grp-{c}"));
+        }
+        gtk_box_pack_start(bx, bar, 0, 0, 0);
+        if let Some(i) = icon {
+            gtk_box_pack_start(bx, crate::chrome::session_icon(&i), 0, 0, 0);
+        }
+        let lbl = gtk_label_new(cstr(&text).as_ptr());
+        gtk_label_set_ellipsize(lbl, 3);
+        gtk_label_set_max_width_chars(lbl, 28);
+        gtk_box_pack_start(bx, lbl, 0, 0, 0);
+        // about the list's width, so the ghost reads
+        gtk_widget_set_size_request(bx, (gtk_widget_get_allocated_width(listbox) - 8).max(160), -1);
+        gtk_widget_show_all(bx);
+        bx
+    }
+}
+
+/// Python `_build_drag_ghost_pixbuf` + `drag_set_icon_pixbuf`: the row's
+/// picture as the drag icon, else a small built row.
+fn set_drag_ghost(ctx: *mut c_void, listbox: *mut c_void, row: *mut c_void, key: &RowKey) {
+    drop_ghost_widget();
+    if let Some(pb) = row_snapshot(row) {
+        let (hx, hy) = unsafe { ghost_hot_spot(gdk_pixbuf_get_width(pb), gdk_pixbuf_get_height(pb)) };
+        unsafe {
+            gtk_drag_set_icon_pixbuf(ctx, pb, hx, hy);
+            tabit_vte::gtk::g_object_unref(pb);
+        }
+        return;
+    }
+    let w = ghost_row(listbox, key);
+    unsafe {
+        tabit_vte::gtk::g_object_ref_sink(w);
+        let (hx, hy) = ghost_hot_spot(tabit_vte::gtk::gtk_widget_get_allocated_width(listbox), 22);
+        gtk_drag_set_icon_widget(ctx, w, hx, hy);
+    }
+    GHOST.with(|g| g.set(w as usize));
+}
+
+fn drop_ghost_widget() {
+    let w = GHOST.with(|g| g.replace(0));
+    if w != 0 {
+        unsafe {
+            gtk_widget_destroy(w as *mut c_void);
+            tabit_vte::gtk::g_object_unref(w as *mut c_void);
+        }
+    }
 }
 
 fn popup(menu: *mut c_void, ev: *const c_void) {
@@ -869,7 +1069,7 @@ pub fn rename_group(app: &std::rc::Rc<RefCell<TabitApp>>, color: &str) {
     };
     let color = color.to_string();
     let c0 = color.clone();
-    crate::ai_dialog::show_rename_popover(row, &cur, None, Some(&c0), &used, &names, move |out| {
+    let pop = crate::ai_dialog::show_rename_popover(row, &cur, None, Some(&c0), &used, &names, move |out| {
         let Some(app) = crate::chrome::app_rc() else { return };
         let Ok(mut m) = app.try_borrow_mut() else { return };
         let name: String = out.name.trim().chars().take(40).collect();
@@ -885,6 +1085,18 @@ pub fn rename_group(app: &std::rc::Rc<RefCell<TabitApp>>, color: &str) {
             Some(_) => st.rename(&color, &name),
         }
         m.apply_group_state(st);
+    });
+    // the list was rebuilt: a header still selected takes the keyboard
+    // back, for Space / Enter. The popover is destroyed once it closes;
+    // from idle, as it may close before the change is applied.
+    connect_void(pop, "destroy", || {
+        idle_add(|| {
+            let Some(app) = crate::chrome::app_rc() else { return };
+            let Ok(mut m) = app.try_borrow_mut() else { return };
+            if let (_, Some(c)) = m.sidebar_selection() {
+                m.select_header(&c);
+            }
+        });
     });
 }
 
@@ -962,6 +1174,27 @@ impl TabitApp {
         }
         let mut old: Vec<Option<TabEntry>> = self.tabs.drain(..).map(Some).collect();
         self.tabs = order.into_iter().filter_map(|i| old[i].take()).collect();
+    }
+
+    /// Python `_relayout`: forget the names and folds of colours no tab
+    /// uses now, and save only what changed. Not when the tab list could
+    /// not be read: its groups are not here.
+    pub(crate) fn prune_unused_groups(&mut self) {
+        if self.sessions_unreadable {
+            return;
+        }
+        let used: HashSet<String> = self.tabs.iter().filter_map(|t| t.saved.color.clone()).collect();
+        let (names, folds) = prune_groups(&mut self.group_names, &mut self.collapsed_groups, &used);
+        let mut p = Map::new();
+        if names {
+            p.insert("group_names".into(), Value::Object(self.group_names.clone()));
+        }
+        if folds {
+            p.insert("collapsed_groups".into(), self.collapsed_groups.iter().map(|c| json!(c)).collect());
+        }
+        if !p.is_empty() {
+            let _ = save_settings(&self.cfg_dir.join("settings.json"), &p);
+        }
     }
 
     pub(crate) fn move_group_by(&mut self, color: &str, delta: isize) {
@@ -1061,6 +1294,61 @@ mod tests {
     fn sample() -> Vec<Slot> {
         // a, [red: b, d], c, [blue: e]
         vec![s("a", None), s("b", Some("red")), s("c", None), s("d", Some("red")), s("e", Some("blue"))]
+    }
+
+    #[test]
+    fn the_drag_ghost_is_the_row_at_88_percent_held_by_its_stripe() {
+        // two RGBA pixels a row, rows padded to 12 bytes
+        let mut px = vec![9u8; 12 * 2];
+        for i in [3, 7, 15, 19] {
+            px[i] = 255;
+        }
+        px[11] = 77; // padding stays as it is
+        fade_rgba(&mut px, 12, 2, 2, 0.88);
+        assert_eq!([px[3], px[7], px[15], px[19]], [224; 4]);
+        assert_eq!((px[0], px[11]), (9, 77));
+        assert_eq!(ghost_hot_spot(240, 40), (16, 20));
+        assert_eq!(ghost_hot_spot(64, 6), (8, 4));
+        assert_eq!(ghost_hot_spot(10, 10), (4, 5));
+    }
+
+    #[test]
+    fn unused_group_names_and_folds_are_forgotten() {
+        let mut names = Map::new();
+        names.insert("red".into(), json!("Work"));
+        names.insert("green".into(), json!("Old"));
+        let mut collapsed: HashSet<String> = ["blue".to_string(), "pink".to_string()].into();
+        let used: HashSet<String> = ["red".to_string(), "blue".to_string()].into();
+        assert_eq!(prune_groups(&mut names, &mut collapsed, &used), (true, true));
+        assert_eq!(names.keys().collect::<Vec<_>>(), vec!["red"]);
+        assert_eq!(collapsed, ["blue".to_string()].into());
+        // nothing more to forget: nothing to save
+        assert_eq!(prune_groups(&mut names, &mut collapsed, &used), (false, false));
+    }
+
+    #[test]
+    fn page_keys_walk_shown_rows_and_stop_on_headers() {
+        use NavItem::{Header as H, Tab as T};
+        // a, [red: b, c] folded, d, [blue: e]
+        let tabs = [("a", None, true), ("b", Some("red"), true), ("c", Some("red"), true), ("d", None, true), ("e", Some("blue"), true)];
+        let red: HashSet<String> = ["red".to_string()].into();
+        let items = shown_items(&tabs, &red, false, None);
+        assert_eq!(items, vec![T("a".into()), H("red".into()), T("d".into()), H("blue".into()), T("e".into())]);
+        // from a: the folded header, not its hidden tabs
+        assert_eq!(step_item(&items, Some(&T("a".into())), 1), Some(H("red".into())));
+        assert_eq!(step_item(&items, Some(&H("red".into())), 1), Some(T("d".into())));
+        // round the ends
+        assert_eq!(step_item(&items, Some(&T("e".into())), 1), Some(T("a".into())));
+        assert_eq!(step_item(&items, Some(&T("a".into())), -1), Some(T("e".into())));
+        assert_eq!(step_item(&items, None, -1), Some(T("e".into())));
+        // a filter hides d and shows the folded tabs that match
+        let tabs_f = [("a", None, false), ("b", Some("red"), true), ("c", Some("red"), false), ("d", None, false), ("e", Some("blue"), true)];
+        let items = shown_items(&tabs_f, &red, true, None);
+        assert_eq!(items, vec![H("red".into()), T("b".into()), H("blue".into()), T("e".into())]);
+        // the shown tab stays a stop even when hidden
+        let items = shown_items(&tabs, &red, false, Some("c"));
+        assert_eq!(step_item(&items, Some(&T("c".into())), 1), Some(T("d".into())));
+        assert!(step_item(&[], None, 1).is_none());
     }
 
     #[test]
@@ -1328,6 +1616,8 @@ pub fn status_glyph(st: &str) -> Option<&'static str> {
         "blocked" => "?",
         "ready" => "\u{2714}",
         "background" => "\u{21bb}",
+        // replied, not seen yet, and work still runs (app.rs `glyph_status`)
+        "background-unseen" => "\u{21bb}\u{2714}",
         "exited" | "done" | "asleep" => "\u{2715}",
         "unknown" => "\u{b7}",
         _ => return None,
@@ -1342,6 +1632,7 @@ pub fn status_tip(st: &str) -> &'static str {
         "blocked" => "? Needs input / approval",
         "ready" => "✓ Done — open tab to review",
         "background" => "↻ Replied — background work still running",
+        "background-unseen" => "↻✔ Replied (not seen yet) — background work still running",
         "exited" | "done" | "asleep" => "✕ Process exited",
         _ => "Status unknown",
     }
@@ -1360,7 +1651,7 @@ pub fn set_agent_status(glyph: *mut c_void, st: &str) {
         }
     }
     let css = match st {
-        "background" => "subagents",
+        "background" | "background-unseen" => "subagents",
         "exited" | "done" | "asleep" => "done",
         s => s,
     };
@@ -1616,6 +1907,8 @@ mod row_look_tests {
     fn status_glyphs_and_tips_follow_python() {
         assert_eq!(status_glyph("ready"), Some("\u{2714}"));
         assert_eq!(status_glyph("exited"), Some("\u{2715}"));
+        // an unseen reply beside background work: the ↻ and the ✔
+        assert_eq!(status_glyph("background-unseen"), Some("\u{21bb}\u{2714}"));
         assert_eq!(status_glyph("working"), None);
         assert_eq!(status_glyph("idle"), None);
         assert_eq!(status_tip("idle"), "⏸ Idle — waiting for prompt");

@@ -256,6 +256,7 @@ struct ChatRuntime {
     queued: VecDeque<(String, String)>,
     sent_queue: Vec<(String, String)>,
     tab_bg: Vec<Value>,
+    tab_unseen: bool, // background: the reply of the turn that ended is not seen yet
     asleep: bool,
     pending_handoff: Option<String>,
     proc_stdin: Option<ChildStdin>,
@@ -608,7 +609,9 @@ impl ChatService {
     }
 
     /// Update runtime status/background tasks for a mirrored chat; notifies SSE on change.
-    pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>, asleep: bool) {
+    /// `bg` is the work beside the turn (while working too); `unseen`: the
+    /// tab replied, the reply is not seen yet and work still runs.
+    pub fn update_mirror_runtime(&self, cid: &str, state: &str, bg: Vec<Value>, unseen: bool, asleep: bool) {
         let mut st = self.inner.lock().unwrap();
         let state_mut = &mut *st;
         // the states the page knows, as Python's mirror_poll maps them: every
@@ -630,9 +633,11 @@ impl ChatService {
             } else {
                 0
             };
-            if rt.state != mapped || rt.tab_bg != bg || rt.asleep != asleep {
+            let unseen = unseen && mapped == "background";
+            if rt.state != mapped || rt.tab_bg != bg || rt.tab_unseen != unseen || rt.asleep != asleep {
                 rt.state = mapped.to_string();
                 rt.tab_bg = bg;
+                rt.tab_unseen = unseen;
                 rt.asleep = asleep;
                 changed = true;
             }
@@ -2436,6 +2441,7 @@ when you have read it.",
                 if let Some(obj) = sum.as_object_mut() {
                     obj.insert("asleep".into(), json!(rt.is_some_and(|r| r.asleep)));
                     obj.insert("bg_count".into(), json!(rt.map(|r| r.tab_bg.len()).unwrap_or(0)));
+                    obj.insert("unseen".into(), json!(rt.is_some_and(|r| r.tab_unseen)));
                     obj.insert("ask_text".into(), json!(Self::ask_preview(rt)));
                 }
                 sum
@@ -2584,6 +2590,7 @@ when you have read it.",
         let live = rt.map(|r| r.live.as_str()).unwrap_or("");
         let suggest = rt.map(|r| r.suggest.clone()).unwrap_or_default();
         let bg = rt.map(|r| r.tab_bg.clone()).unwrap_or_default();
+        let unseen = rt.is_some_and(|r| r.tab_unseen);
         let pending: Vec<Value> = rt
             .map(|r| r.pending.values().map(|p| p.ev.clone()).collect())
             .unwrap_or_default();
@@ -2669,6 +2676,7 @@ when you have read it.",
             "seq": chat.log.seq,
             "suggest": suggest,
             "bg": bg,
+            "unseen": unseen,
             "pending": pending,
             "queued": queued,
             "meta": chat.summary(state, pending.len()),
@@ -2743,6 +2751,14 @@ when you have read it.",
             "updated": updated,
             "last": last_snip,
             "last_user": last_user_snip,
+            "last_ai": g
+                .log
+                .summary_last(&["say"])
+                .as_ref()
+                .and_then(|e| e.get("text"))
+                .and_then(|v| v.as_str())
+                .map(|s| clean_snip(s, 120))
+                .unwrap_or_default(),
             "asks": asks,
             "state": state,
             "paused": g.paused,

@@ -37,7 +37,104 @@ use tabit_vte::gtk::{
     GTK_FILE_CHOOSER_ACTION_SAVE, GTK_MESSAGE_ERROR, GTK_MESSAGE_WARNING, GTK_ORIENTATION_HORIZONTAL,
     GTK_ORIENTATION_VERTICAL, GTK_POLICY_AUTOMATIC, GTK_RESPONSE_OK, GTK_WRAP_NONE, GTK_WRAP_WORD_CHAR,
 };
-use tabit_vte::optional::{new_note_editor_widget, WebKitPreview};
+use tabit_vte::optional::{
+    new_note_editor_widget, note_buffer_language, note_buffer_set_language, note_guess_language, note_language_by_id,
+    note_not_undoable, note_view_highlight_line, NoteSearch, WebKitPreview,
+};
+
+/// Python `NOTE_BIG_CHARS` / `NOTE_LONG_LINE`: past either, GtkSourceView
+/// colours and the current-line highlight can freeze the editor.
+const NOTE_BIG_CHARS: usize = 200_000;
+const NOTE_LONG_LINE: usize = 8_000;
+
+/// Python `_note_tune_perf`: a note this big, or with a line this long,
+/// is shown without syntax colours or the current-line highlight.
+fn note_is_heavy(text: &str) -> bool {
+    text.chars().count() >= NOTE_BIG_CHARS || text.lines().any(|l| l.chars().count() >= NOTE_LONG_LINE)
+}
+
+/// Python `_update_note_search_status`: "" with no search text, "2/5"
+/// when the selection is a match, "5 matches" when it is not.
+fn find_status(needle: &str, all: &[(usize, usize)], sel: Option<(usize, usize)>) -> String {
+    if needle.is_empty() {
+        return String::new();
+    }
+    if all.is_empty() {
+        return "No matches".into();
+    }
+    match sel.and_then(|s| all.iter().position(|m| *m == s)) {
+        Some(i) => format!("{}/{}", i + 1, all.len()),
+        None => format!("{} matches", all.len()),
+    }
+}
+
+/// What the page find's answer shows in the count label; None when the
+/// page cannot mark matches and WebKit's own find must run (Python
+/// `_note_page_find_js` `done`).
+fn page_find_label(text: &str, out: Option<&str>) -> Option<String> {
+    match out {
+        None | Some("nohl") => None,
+        Some(_) if text.is_empty() => Some(String::new()),
+        Some("0") => Some("No matches".into()),
+        Some(out) => Some(out.to_string()),
+    }
+}
+
+/// A right-click menu label with its shortcut, as Python
+/// `_on_note_button` writes it.
+fn menu_label(label: &str, accel: &str) -> String {
+    if accel.is_empty() { label.to_string() } else { format!("{label}    {accel}") }
+}
+
+/// Python `PREVIEW_FIND_CSS`: tabit's colours for matches in a page.
+const PREVIEW_FIND_CSS: &str =
+    "::highlight(tabit-all){background-color:#e0af68;color:#1a1b26}::highlight(tabit-cur){background-color:#7dcfff;color:#1a1b26}";
+
+/// Python `PREVIEW_FIND_JS`: find in a page preview with CSS highlights.
+/// Called with [text, match case, whole word, step, highlight all, css];
+/// step 1 next, -1 previous, 0 again from the start. Returns "2/5", "0",
+/// or "nohl" where CSS highlights do not exist.
+const PREVIEW_FIND_JS: &str = r#"(function (a) {
+  const [q, cs, word, step, all, css] = a;
+  if (typeof Highlight === "undefined" || !window.CSS || !CSS.highlights) return "nohl";
+  const S = window.__tabitFind || (window.__tabitFind = {});
+  if (!S.sheet) {
+    S.sheet = new CSSStyleSheet(); S.sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, S.sheet];
+    // registered once and only emptied after: WebKit does not repaint
+    // when a highlight is taken out of the registry
+    S.all = new Highlight(); S.cur = new Highlight(); S.cur.priority = 1;
+    CSS.highlights.set("tabit-all", S.all); CSS.highlights.set("tabit-cur", S.cur);
+  }
+  const key = JSON.stringify([q, cs, word]);
+  if (S.key !== key || step === 0) {
+    S.key = key; S.ranges = []; S.i = -1;
+    if (q) {
+      const nq = cs ? q : q.toLowerCase(), isW = c => /[\p{L}\p{N}_]/u.test(c || "");
+      const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+        acceptNode: n => /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.parentNode.nodeName)
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+      for (let n; (n = tw.nextNode());) {
+        const t = cs ? n.data : n.data.toLowerCase();
+        for (let k = t.indexOf(nq); k >= 0; k = t.indexOf(nq, k + nq.length)) {
+          if (word && (isW(t[k - 1]) || isW(t[k + nq.length]))) continue;
+          const r = document.createRange(); r.setStart(n, k); r.setEnd(n, k + nq.length);
+          S.ranges.push(r);
+        }
+      }
+    }
+  }
+  const n = S.ranges.length;
+  S.all.clear(); S.cur.clear();
+  if (!n) return "0";
+  S.i = step === 0 || S.i < 0 ? (step < 0 ? n - 1 : 0) : (S.i + step + n) % n;
+  if (all) for (const r of S.ranges) S.all.add(r);
+  S.cur.add(S.ranges[S.i]);
+  const b = S.ranges[S.i].getBoundingClientRect();
+  if (b.top < 0 || b.bottom > innerHeight) window.scrollBy(0, b.top - innerHeight / 2);
+  if (b.left < 0 || b.right > innerWidth) window.scrollBy(b.left - innerWidth / 2, 0);
+  return (S.i + 1) + "/" + n;
+})"#;
 
 pub struct NotePane {
     pub container: *mut c_void,
@@ -66,6 +163,20 @@ pub struct NotePane {
     /// such a note is read-only and never written back.
     pub unloaded: Option<&'static str>,
     preview_pos_set: Cell<bool>,
+    /// The editor is a GtkSourceView: the source-only calls are safe.
+    is_src: bool,
+    /// Colours and the current-line highlight are off for size.
+    heavy: Cell<bool>,
+    /// The language to give back when the note is no longer heavy.
+    wanted_lang: Cell<*mut c_void>,
+    /// The pending 300 ms size check after an edit (0 = none).
+    tune_src: Cell<u32>,
+    /// Marks every match while Highlight is ticked (GtkSourceView only).
+    search: Option<NoteSearch>,
+    find_open: Cell<bool>,
+    /// False once a page showed it has no CSS highlights: WebKit's own
+    /// find runs instead (Python `_page_find_js`).
+    page_find_js: Rc<Cell<bool>>,
 }
 
 /// The note font from settings: the terminal font family and size
@@ -77,8 +188,9 @@ pub fn note_font(s: &Map<String, Value>) -> (String, i64) {
     (family.to_string(), size)
 }
 
-/// A note menu entry: label and the NotePane method it runs.
-type MenuEntry = (&'static str, fn(&NotePane));
+/// A note menu entry: label, the action whose key it shows, and the
+/// NotePane method it runs.
+type MenuEntry = (&'static str, &'static str, fn(&NotePane));
 
 /// The main window, for dialogs; NULL before it exists.
 fn parent_win() -> *mut c_void {
@@ -90,6 +202,15 @@ fn set_label(lbl: *mut c_void, text: &str) {
     unsafe { gtk_label_set_text(lbl, cs.as_ptr()) };
 }
 
+
+/// Emit a signal that takes no arguments and returns nothing.
+fn emit_signal(widget: *mut c_void, signal: &str) {
+    extern "C" {
+        fn g_signal_emit_by_name(instance: *mut c_void, signal: *const libc::c_char, ...);
+    }
+    let cs = cstr(signal);
+    unsafe { g_signal_emit_by_name(widget, cs.as_ptr()) };
+}
 
 /// Connect `clicked` (or another void signal) to a NotePane method through a Weak.
 fn on_note(widget: *mut c_void, signal: &str, note: &Rc<NotePane>, f: fn(&NotePane)) {
@@ -199,7 +320,7 @@ impl NotePane {
             gtk_box_pack_start(container, find_bar, 0, 0, 0);
         }
 
-        let (editor, _is_src_view) = new_note_editor_widget();
+        let (editor, is_src) = new_note_editor_widget();
         let buffer = unsafe {
             gtk_text_view_set_monospace(editor, 1);
             gtk_text_view_set_wrap_mode(editor, if wrap { GTK_WRAP_WORD_CHAR } else { GTK_WRAP_NONE });
@@ -259,6 +380,13 @@ impl NotePane {
             yaml_on: Cell::new(false),
             unloaded,
             preview_pos_set: Cell::new(false),
+            is_src,
+            heavy: Cell::new(false),
+            wanted_lang: Cell::new(ptr::null_mut()),
+            tune_src: Cell::new(0),
+            search: if is_src { NoteSearch::new(buffer) } else { None },
+            find_open: Cell::new(false),
+            page_find_js: Rc::new(Cell::new(true)),
         });
 
         if unloaded.is_some() {
@@ -271,19 +399,17 @@ impl NotePane {
             if !is_binary_render(&p.to_string_lossy()) {
                 match fs::read(p) {
                     Ok(raw) => {
-                        let text = String::from_utf8_lossy(&raw);
-                        note.set_text(&text);
-                        // syntax colours, unless the note is huge (Python
-                        // `_note_tune_perf`, NOTE_BIG_CHARS)
-                        if text.chars().count() <= 200_000 {
-                            tabit_vte::optional::note_editor_set_language(editor, &p.to_string_lossy());
-                        }
+                        note.load_text(&String::from_utf8_lossy(&raw));
+                        // syntax colours come from tune_perf below, unless
+                        // the note is heavy
+                        note.wanted_lang.set(note_guess_language(&p.to_string_lossy()));
                     }
                     Err(e) => set_label(status_lbl, &format!("open failed: {e}")),
                 }
             }
             note.set_modified(false);
         }
+        note.tune_perf();
 
         // Wire toolbar signals. Each closure holds only a Weak: the widgets
         // own the closures, so a strong Rc here would keep the NotePane
@@ -358,6 +484,28 @@ impl NotePane {
             }
         });
 
+        // Python `_note_schedule_tune`: check the size again 300 ms after
+        // the last edit; the Find count follows edits too
+        let w_tune = Rc::downgrade(&note);
+        connect_void(buffer, "changed", move || {
+            let Some(n) = w_tune.upgrade() else { return };
+            let old = n.tune_src.replace(0);
+            if old != 0 {
+                tabit_vte::events::source_remove(old);
+            }
+            let w2 = Rc::downgrade(&n);
+            n.tune_src.set(timeout_add(300, move || {
+                if let Some(n2) = w2.upgrade() {
+                    n2.tune_src.set(0);
+                    n2.tune_perf();
+                    if n2.find_open.get() && n2.page_find().is_none() {
+                        n2.refresh_find_status();
+                    }
+                }
+                false
+            }));
+        });
+
         // Lazy live refresh of the preview only while the WebKit view is open
         let w_chg = Rc::downgrade(&note);
         let refresh_pending = Rc::new(Cell::new(false));
@@ -419,6 +567,69 @@ impl NotePane {
         unsafe {
             gtk_text_buffer_set_text(self.buffer, cs.as_ptr(), -1);
         }
+    }
+
+    /// Fill the buffer from a file (or decoded text) as a step undo cannot
+    /// go back over: Ctrl+Z right after opening must not empty the note
+    /// (Python `begin_not_undoable_action`).
+    pub fn load_text(&self, txt: &str) {
+        if self.is_src {
+            note_not_undoable(self.buffer, || self.set_text(txt));
+        } else {
+            self.set_text(txt);
+        }
+    }
+
+    /// Python `_note_tune_perf`: colours and the current-line highlight off
+    /// while the note is heavy, back on (with the language it had, or one
+    /// guessed from its file name) once it is not.
+    fn tune_perf(&self) {
+        if !self.is_src {
+            return;
+        }
+        let heavy = note_is_heavy(&self.text());
+        let was_heavy = self.heavy.replace(heavy);
+        if heavy {
+            let lang = note_buffer_language(self.buffer);
+            if !lang.is_null() {
+                self.wanted_lang.set(lang);
+            }
+            note_buffer_set_language(self.buffer, ptr::null_mut());
+            note_view_highlight_line(self.editor, false);
+            return;
+        }
+        note_view_highlight_line(self.editor, true);
+        if was_heavy || note_buffer_language(self.buffer).is_null() {
+            if self.wanted_lang.get().is_null() {
+                self.wanted_lang.set(note_guess_language(&self.path_string()));
+            }
+            let lang = self.wanted_lang.get();
+            if !lang.is_null() {
+                note_buffer_set_language(self.buffer, lang);
+            }
+        }
+    }
+
+    /// A new language for the note (Save As, JSON Format); it shows now
+    /// unless the note is heavy, and comes back when it is not.
+    fn set_language(&self, lang: *mut c_void) {
+        if !self.is_src {
+            return;
+        }
+        self.wanted_lang.set(lang);
+        if !self.heavy.get() {
+            note_buffer_set_language(self.buffer, lang);
+        }
+    }
+
+    /// The copy key in a note (Python `view.emit("copy-clipboard")`).
+    pub fn copy_clipboard(&self) {
+        emit_signal(self.editor, "copy-clipboard");
+    }
+
+    /// The paste key in a note (Python `view.emit("paste-clipboard")`).
+    pub fn paste_clipboard(&self) {
+        emit_signal(self.editor, "paste-clipboard");
     }
 
     pub fn is_modified(&self) -> bool {
@@ -499,6 +710,8 @@ impl NotePane {
         if !self.write_to(&p) {
             return false;
         }
+        // Python `_save_note`: the language follows the new file name
+        self.set_language(note_guess_language(&p.to_string_lossy()));
         *self.file_path.borrow_mut() = Some(p);
         true
     }
@@ -521,10 +734,23 @@ impl NotePane {
             gtk_widget_grab_focus(self.find_entry);
             gtk_editable_select_region(self.find_entry, 0, -1);
         }
+        // closing cleared the marks: put them back for the text kept
+        self.find_open.set(true);
+        self.sync_search();
     }
 
     /// Close the find bar (Esc or its close button), back to the editor.
     pub fn close_find(&self) {
+        self.find_open.set(false);
+        if let Some(s) = &self.search {
+            s.set_text("");
+        }
+        if let Some(wv) = self.page_find() {
+            wv.find("", true);
+            if self.page_find_js.get() {
+                self.page_find_run(&wv, "", 0); // empty text: clears the marks
+            }
+        }
         unsafe {
             gtk_widget_set_no_show_all(self.find_bar, 1);
             gtk_widget_hide(self.find_bar);
@@ -533,8 +759,98 @@ impl NotePane {
         }
     }
 
+    /// The entry text and the boxes, as the search settings that mark the
+    /// matches (Python `search_settings`, `search_context.set_highlight`).
+    fn sync_search(&self) {
+        let Some(s) = &self.search else { return };
+        let (case, word, hl) = self.find_flags();
+        s.set_options(case, word, hl);
+        s.set_text(&self.find_text());
+    }
+
+    fn find_text(&self) -> String {
+        unsafe { ptr_to_string(gtk_entry_get_text(self.find_entry)) }
+    }
+
+    /// Match Case, Whole Word, Highlight.
+    fn find_flags(&self) -> (bool, bool, bool) {
+        let on = |w: *mut c_void| unsafe { tabit_vte::gtk::gtk_toggle_button_get_active(w) } != 0;
+        (on(self.find_opts[0]), on(self.find_opts[1]), on(self.find_opts[2]))
+    }
+
+    /// The selection's bounds as offsets, if any.
+    fn selection(&self) -> Option<(usize, usize)> {
+        let mut s = GtkTextIter::default();
+        let mut e = GtkTextIter::default();
+        unsafe {
+            (gtk_text_buffer_get_selection_bounds(self.buffer, &mut s, &mut e) != 0)
+                .then(|| (gtk_text_iter_get_offset(&s).max(0) as usize, gtk_text_iter_get_offset(&e).max(0) as usize))
+        }
+    }
+
+    /// Python `_update_note_search_status` for the editor.
+    fn refresh_find_status(&self) {
+        let needle = self.find_text();
+        let (case, word, _) = self.find_flags();
+        let all = if needle.is_empty() { Vec::new() } else { crate::note_tools::all_matches(&self.text(), &needle, case, word) };
+        set_label(self.status_lbl, &find_status(&needle, &all, self.selection()));
+    }
+
+    /// The page preview, when it stands in for the source (HTML,
+    /// Markdown): Find searches the page (Python `_note_find_page`).
+    fn page_find(&self) -> Option<Rc<WebKitPreview>> {
+        if self.preview_on.get() && opens_full_width(&self.path_string()) {
+            self.webview()
+        } else {
+            None
+        }
+    }
+
+    /// Python `_note_page_find_js`: mark the matches in tabit's colours and
+    /// count them "2/5". Where the page has no CSS highlights (or WebKit is
+    /// older than 2.40), WebKit's own find runs from then on.
+    fn page_find_run(&self, wv: &Rc<WebKitPreview>, needle: &str, step: i32) {
+        let (case, word, hl) = self.find_flags();
+        let args = serde_json::json!([needle, case, word, step, hl, PREVIEW_FIND_CSS]);
+        let script = format!("{PREVIEW_FIND_JS}({args})");
+        // the label lives until the answer comes, even if the tab closes
+        let lbl = unsafe { tabit_vte::gtk::g_object_ref(self.status_lbl) } as usize;
+        let (flag, wv2, text) = (Rc::clone(&self.page_find_js), Rc::clone(wv), needle.to_string());
+        let ran = wv.evaluate_js(&script, "tabit-find", move |out| {
+            let lbl = lbl as *mut c_void;
+            match page_find_label(&text, out.as_deref()) {
+                Some(shown) => set_label(lbl, &shown),
+                None => {
+                    flag.set(false);
+                    if !text.is_empty() {
+                        wv2.find(&text, step >= 0);
+                    }
+                }
+            }
+            unsafe { g_object_unref(lbl) };
+        });
+        if !ran {
+            unsafe { g_object_unref(lbl as *mut c_void) };
+            self.page_find_js.set(false);
+            if !needle.is_empty() {
+                wv.find(needle, step >= 0);
+            }
+        }
+    }
+
     /// Typing or a box ticked: search from the selection's start.
     fn find_again(&self) {
+        self.sync_search();
+        if let Some(wv) = self.page_find() {
+            // a page's marks are made once: make them again
+            let needle = self.find_text();
+            if self.page_find_js.get() {
+                self.page_find_run(&wv, &needle, 0);
+            } else {
+                wv.find(&needle, true);
+            }
+            return;
+        }
         unsafe {
             let mut s = GtkTextIter::default();
             let mut e = GtkTextIter::default();
@@ -566,20 +882,26 @@ impl NotePane {
     }
 
     fn find_step(&self, forward: bool) {
-        let needle = unsafe { ptr_to_string(gtk_entry_get_text(self.find_entry)) };
-        if needle.is_empty() {
+        let needle = self.find_text();
+        // A page preview standing in for the source searches the page.
+        if let Some(wv) = self.page_find() {
+            if self.page_find_js.get() {
+                self.page_find_run(&wv, &needle, if forward { 1 } else { -1 });
+            } else {
+                wv.find(&needle, forward);
+                if needle.is_empty() {
+                    set_label(self.status_lbl, "");
+                }
+            }
             return;
         }
-        // A page preview standing in for the source searches the page.
-        if self.preview_on.get() && opens_full_width(&self.path_string()) {
-            if let Some(wv) = self.webview() {
-                wv.find(&needle, forward);
-                return;
-            }
+        if needle.is_empty() {
+            // the search emptied: no count (Python `_update_note_search_status`)
+            set_label(self.status_lbl, "");
+            return;
         }
         let hay = self.text();
-        let on = |w: *mut c_void| unsafe { tabit_vte::gtk::gtk_toggle_button_get_active(w) } != 0;
-        let (case, word) = (on(self.find_opts[0]), on(self.find_opts[1]));
+        let (case, word, _) = self.find_flags();
         unsafe {
             let mut s = GtkTextIter::default();
             let mut e = GtkTextIter::default();
@@ -605,8 +927,7 @@ impl NotePane {
                 return;
             };
             // Python `_update_note_search_status`: "2/5"
-            let pos = all.iter().position(|m| m.0 == ms).map(|i| i + 1).unwrap_or(0);
-            set_label(self.status_lbl, &format!("{pos}/{}", all.len()));
+            set_label(self.status_lbl, &find_status(&needle, &all, Some((ms, me))));
             let mut it_s = GtkTextIter::default();
             let mut it_e = GtkTextIter::default();
             gtk_text_buffer_get_iter_at_offset(self.buffer, &mut it_s, ms as c_int);
@@ -697,7 +1018,14 @@ impl NotePane {
             return;
         }
         match json_format(&text) {
-            Ok(out) => self.replace_range(s, e, &out),
+            Ok(out) => {
+                self.replace_range(s, e, &out);
+                // Python: the note is JSON now
+                let lang = note_language_by_id("json");
+                if !lang.is_null() {
+                    self.set_language(lang);
+                }
+            }
             Err(err) => {
                 unsafe {
                     let base = gtk_text_iter_get_offset(&s);
@@ -730,15 +1058,16 @@ impl NotePane {
     fn show_menu(self: &Rc<Self>, ev: *mut c_void) {
         let menu = unsafe { gtk_menu_new() };
         let items: [MenuEntry; 4] = [
-            ("Markdown Preview", |n| {
+            ("Markdown Preview", "note_preview", |n| {
                 n.toggle_preview();
             }),
-            ("Base64 Encode", NotePane::b64_encode),
-            ("Base64 Decode", NotePane::b64_decode),
-            ("JSON Format", NotePane::json_format),
+            ("Base64 Encode", "note_b64_enc", NotePane::b64_encode),
+            ("Base64 Decode", "note_b64_dec", NotePane::b64_decode),
+            ("JSON Format", "note_json_fmt", NotePane::json_format),
         ];
-        for (label, f) in items {
-            let cs = cstr(label);
+        for (label, action, f) in items {
+            // each item with its key from the current key map (Python)
+            let cs = cstr(&menu_label(label, &crate::chrome::action_accel_label(action)));
             let item = unsafe { gtk_menu_item_new_with_label(cs.as_ptr()) };
             on_note(item, "activate", self, f);
             unsafe { gtk_menu_shell_append(menu, item) };
@@ -1056,6 +1385,140 @@ mod tests {
         find_prev_and_next_walk_matches();
         set_wrap_rewraps_an_open_note();
         terminal_links_and_webkit_smoke();
+        a_loaded_file_is_not_undoable();
+        heavy_notes_lose_colours_until_they_shrink();
+        language_follows_save_as_and_json_format();
+        find_count_label_follows_python();
+    }
+
+    #[test]
+    fn heavy_note_limits_match_python() {
+        assert!(!note_is_heavy(""));
+        assert!(!note_is_heavy(&"a\n".repeat(1000)));
+        // 200,000 characters, counted as characters, not bytes
+        assert!(!note_is_heavy(&"é\n".repeat(99_999)));
+        assert!(note_is_heavy(&"é\n".repeat(100_000)));
+        // one line of 8,000 characters is enough
+        assert!(!note_is_heavy(&format!("x\n{}\ny", "z".repeat(7_999))));
+        assert!(note_is_heavy(&format!("x\n{}\ny", "z".repeat(8_000))));
+    }
+
+    #[test]
+    fn find_status_text_matches_python() {
+        let all = [(0, 2), (5, 7), (10, 12)];
+        assert_eq!(find_status("", &all, None), "");
+        assert_eq!(find_status("ab", &[], None), "No matches");
+        assert_eq!(find_status("ab", &all, None), "3 matches");
+        assert_eq!(find_status("ab", &all, Some((5, 7))), "2/3");
+        // a selection that is not exactly a match only counts
+        assert_eq!(find_status("ab", &all, Some((5, 6))), "3 matches");
+    }
+
+    #[test]
+    fn page_find_answers_become_labels() {
+        assert_eq!(page_find_label("word", Some("2/4")).as_deref(), Some("2/4"));
+        assert_eq!(page_find_label("word", Some("0")).as_deref(), Some("No matches"));
+        // an emptied search only clears the marks
+        assert_eq!(page_find_label("", Some("0")).as_deref(), Some(""));
+        // no CSS highlights, or a script error: WebKit's find takes over
+        assert_eq!(page_find_label("word", Some("nohl")), None);
+        assert_eq!(page_find_label("word", None), None);
+    }
+
+    #[test]
+    fn menu_labels_show_their_keys() {
+        assert_eq!(menu_label("JSON Format", "Ctrl+Shift+J"), "JSON Format    Ctrl+Shift+J");
+        assert_eq!(menu_label("JSON Format", ""), "JSON Format");
+    }
+
+    fn buffer_lang(n: &NotePane) -> *mut c_void {
+        note_buffer_language(n.buffer)
+    }
+
+    fn a_loaded_file_is_not_undoable() {
+        let d = temp_dir("undo");
+        let f = d.join("a.txt");
+        fs::write(&f, "hello").unwrap();
+        let n = NotePane::new(Some(f), true, false);
+        if !n.is_src {
+            return; // a plain GtkTextView has no undo at all
+        }
+        emit_signal(n.editor, "undo");
+        assert_eq!(n.text(), "hello", "Ctrl+Z right after opening emptied the note");
+        // an edit is still undoable, back to the loaded text only
+        // (set_text is two steps: delete, then insert)
+        n.set_text("edited");
+        for _ in 0..3 {
+            emit_signal(n.editor, "undo");
+        }
+        assert_eq!(n.text(), "hello");
+        // decoded content loads the same way
+        n.load_text("decoded");
+        emit_signal(n.editor, "undo");
+        assert_eq!(n.text(), "decoded");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn heavy_notes_lose_colours_until_they_shrink() {
+        let d = temp_dir("heavy");
+        let f = d.join("a.py");
+        fs::write(&f, "x = 1\n").unwrap();
+        let n = NotePane::new(Some(f), true, false);
+        if !n.is_src {
+            return;
+        }
+        let py = note_guess_language("a.py");
+        assert!(!py.is_null());
+        assert_eq!(buffer_lang(&n), py);
+        // a long line (a big paste): colours off
+        n.set_text(&format!("x = '{}'\n", "q".repeat(NOTE_LONG_LINE)));
+        n.tune_perf();
+        assert!(n.heavy.get() && buffer_lang(&n).is_null());
+        // shrunk again: the language comes back
+        n.set_text("x = 2\n");
+        n.tune_perf();
+        assert!(!n.heavy.get());
+        assert_eq!(buffer_lang(&n), py);
+        // a file heavy at open starts with no colours
+        let big = d.join("big.py");
+        fs::write(&big, "y\n".repeat(NOTE_BIG_CHARS / 2)).unwrap();
+        let n2 = NotePane::new(Some(big), true, false);
+        assert!(n2.heavy.get() && buffer_lang(&n2).is_null());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn language_follows_save_as_and_json_format() {
+        let d = temp_dir("lang");
+        let n = NotePane::new(None, true, false);
+        if !n.is_src {
+            return;
+        }
+        n.set_text("print(1)\n");
+        assert!(n.save_to_new_path(d.join("x.py")));
+        assert_eq!(buffer_lang(&n), note_guess_language("x.py"));
+        n.set_text("[1,2]");
+        n.json_format();
+        assert_eq!(buffer_lang(&n), note_language_by_id("json"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn find_count_label_follows_python() {
+        let label = |n: &NotePane| unsafe { ptr_to_string(tabit_vte::gtk::gtk_label_get_text(n.status_lbl)) };
+        let n = NotePane::new(None, true, false);
+        n.set_text("ab x ab y AB");
+        unsafe { gtk_entry_set_text(n.find_entry, cstr("ab").as_ptr()) };
+        n.refresh_find_status();
+        assert_eq!(label(&n), "3 matches");
+        n.find_next();
+        assert_eq!(label(&n), "1/3");
+        n.find_next();
+        assert_eq!(label(&n), "2/3");
+        // emptying the search clears the count
+        unsafe { gtk_entry_set_text(n.find_entry, cstr("").as_ptr()) };
+        n.find_again();
+        assert_eq!(label(&n), "");
+        n.show_find();
+        n.close_find();
     }
 
     fn set_wrap_rewraps_an_open_note() {

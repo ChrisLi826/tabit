@@ -104,3 +104,32 @@ fn bg_stop_through_the_tabs_screen_or_refused_adds_no_notice() {
     assert_eq!(bridge.ops.lock().unwrap().len(), n);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn work_beside_the_turn_and_an_unseen_reply_reach_the_page() {
+    let (base, _bridge, chat, cid) = setup("unseen");
+    let row = |chat: &Arc<ChatService>| {
+        let (_, l) = chat.handle_chats_api("GET", &[], &json!({}));
+        l["chats"].as_array().unwrap().iter().find(|c| c["id"] == cid.as_str()).unwrap().clone()
+    };
+    // working: the list read off the tab's screen is its count and its lines
+    let work = vec![json!("general-purpose: Probing Xvfb and screenshot too… · 6m 42s")];
+    chat.update_mirror_runtime(&cid, "working", work.clone(), false, false);
+    let r = row(&chat);
+    assert_eq!((r["state"].as_str(), r["bg_count"].as_u64(), r["unseen"].as_bool()), (Some("working"), Some(1), Some(false)));
+    let (_, v) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    assert_eq!((v["state"].as_str(), &v["bg"]), (Some("working"), &json!(work)));
+    // replied, not seen, work still runs
+    chat.update_mirror_runtime(&cid, "background", vec![json!("shell: npm run dev (b7)")], true, false);
+    let r = row(&chat);
+    assert_eq!((r["state"].as_str(), r["bg_count"].as_u64(), r["unseen"].as_bool()), (Some("background"), Some(1), Some(true)));
+    let (_, v) = chat.handle_chats_api("GET", &[&cid], &json!({}));
+    assert_eq!(v["unseen"], true);
+    // seen: only the flag changes
+    chat.update_mirror_runtime(&cid, "background", vec![json!("shell: npm run dev (b7)")], false, false);
+    assert_eq!(row(&chat)["unseen"], false);
+    // the flag means nothing outside background
+    chat.update_mirror_runtime(&cid, "ready", vec![], true, false);
+    assert_eq!(row(&chat)["unseen"], false);
+    let _ = fs::remove_dir_all(&base);
+}

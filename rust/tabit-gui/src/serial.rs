@@ -3,7 +3,7 @@
 //! phone's `GET /api/new-options` answer (`_remote_new_options`).
 
 use crate::app::TabitApp;
-use crate::session::{detect_serial_ports, expand_tilde, has_ssh_tool, shlex_split, ssh_tool_dir, ssh_tool_envs, SavedTab};
+use crate::session::{detect_serial_ports, expand_tilde, has_ssh_tool, shlex_split, SavedTab};
 use libc::{c_char, c_void};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
@@ -549,37 +549,14 @@ pub fn load_connect_last(path: &Path) -> Value {
 
 /// Python `_ssh_tool_device_types` (connect.py --list-device-types).
 pub fn ssh_tool_device_types() -> Vec<String> {
-    let dir = ssh_tool_dir();
-    let out = Command::new("python3")
-        .arg(dir.join("connect.py"))
-        .arg("--list-device-types")
-        .current_dir(&dir)
-        .stderr(std::process::Stdio::null())
-        .output();
-    let types: Vec<String> = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => Vec::new(),
-    };
-    if types.is_empty() {
-        CONNECT_DEVICE_TYPES.iter().map(|s| s.to_string()).collect()
-    } else {
-        types
-    }
+    crate::session::connect_lists().1
 }
 
 /// The live `GET /api/new-options` answer. Runs off the GTK thread.
 pub fn remote_new_options(cfg_dir: &Path) -> Value {
     let form = has_ssh_tool().then(|| {
-        let mut envs = ssh_tool_envs();
-        if envs.is_empty() {
-            envs = vec!["prod".into()]; // Python `_ssh_tool_envs` fallback
-        }
-        connect_public(&load_connect_last(&cfg_dir.join("connect_last.json")), &envs, &ssh_tool_device_types())
+        let (envs, types) = crate::session::connect_lists();
+        connect_public(&load_connect_last(&cfg_dir.join("connect_last.json")), &envs, &types)
     });
     new_options_reply(detect_serial_ports(), form)
 }
