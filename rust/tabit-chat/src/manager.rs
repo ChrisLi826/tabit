@@ -76,6 +76,15 @@ impl ChatRecord {
             .and_then(|v| v.as_str())
             .map(|s| clean_snip(s, 120))
             .unwrap_or_default();
+        // the AI's latest reply: a tile shows it in turn with the question
+        let last_ai_snip = self
+            .log
+            .summary_last(&["text"])
+            .as_ref()
+            .and_then(|e| e.get("text"))
+            .and_then(|v| v.as_str())
+            .map(|s| clean_snip(s, 120))
+            .unwrap_or_default();
         let account = if self.mirrored() {
             self.meta
                 .get("tab")
@@ -102,6 +111,7 @@ impl ChatRecord {
             "updated": updated,
             "last": last_snip,
             "last_user": last_user_snip,
+            "last_ai": last_ai_snip,
             "asks": asks,
             "default": self.meta.get("default").and_then(|v| v.as_bool()).unwrap_or(false),
             "emoji": self.meta.get("emoji").cloned().unwrap_or_else(|| json!("")),
@@ -755,6 +765,7 @@ To only mention a member, write its name without @. Only talk to them when you n
         let sum = rec.summary("idle", 0);
         assert_eq!(sum["last_user"], "Fix codex enter");
         assert_eq!(sum["last"], "[from @peer]: ping");
+        assert_eq!(sum["last_ai"], "Done patching paste.");
 
         // Falls back to peer relay if no direct user question exists.
         let dir2 = temp_dir("last-user-fallback");

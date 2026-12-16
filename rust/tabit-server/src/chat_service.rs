@@ -2743,6 +2743,14 @@ when you have read it.",
             "updated": updated,
             "last": last_snip,
             "last_user": last_user_snip,
+            "last_ai": g
+                .log
+                .summary_last(&["say"])
+                .as_ref()
+                .and_then(|e| e.get("text"))
+                .and_then(|v| v.as_str())
+                .map(|s| clean_snip(s, 120))
+                .unwrap_or_default(),
             "asks": asks,
             "state": state,
             "paused": g.paused,
