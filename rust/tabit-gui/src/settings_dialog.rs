@@ -683,7 +683,7 @@ where
     let sock = crate::chrome::app_rc()
         .and_then(|a| a.try_borrow().ok().and_then(|b| b.server.as_ref().and_then(|s| s.unix_sock.clone())))
         .unwrap_or_default();
-    let ts_alive = crate::remote_panel::build(remote_box, dlg, sock);
+    let ts_alive = crate::remote_panel::build(remote_box, dlg, sock, chk_rem);
     let local_link = crate::settings_extra::local_link_row();
     // as the dialog opens (it does not follow later changes), like Python
     let (rem_url, rem_pending, rem_detail) = crate::chrome::app_rc()
