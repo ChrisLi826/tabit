@@ -1081,9 +1081,12 @@
     0%, 44%, 100% { opacity: 0; transform: translateY(10px); }
     50%, 94% { opacity: 1; transform: none; }
   }
+  body.metro .t-cli-flip { display: inline-grid; justify-items: center; overflow: hidden; max-width: 170px; vertical-align: middle; }
+  body.metro .t-cli-face { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; animation: tFlipQ 10s ease-in-out var(--flip-at, 0ms) infinite; }
+  body.metro .t-cli-model { animation-name: tFlipA; }
   @media (prefers-reduced-motion: reduce) {
-    body.metro .t-flip > .t-q { animation: none; }
-    body.metro .t-flip > .t-a { display: none; }
+    body.metro .t-flip > .t-q, body.metro .t-cli-face { animation: none; }
+    body.metro .t-flip > .t-a, body.metro .t-cli-model { display: none; }
   }
   body.metro .t-wait {
     margin-top: 3px;
@@ -2326,6 +2329,17 @@ function groupColorHex(c) {
 // which tabit group a mirrored chat's tab sits in; "" when it sits in none
 // "claude-sonnet-5-5" -> "sonnet 5.5"; an alias or an unknown id stays as it is
 const modelShort = (id) => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id || ""); return m ? `${m[1]} ${m[2]}${m[3] ? "." + m[3] : ""}` : (id || ""); };
+// a tab's model and effort for its tile, the same way for every AI:
+// "opus 5.5 · high" (Claude), "gpt 5.5 codex · high" (Codex), and
+// "gemini 4 neon · high" (Antigravity, whose id ends in its effort)
+const modelFace = (tab) => {
+  let model = String(tab.model || ""), effort = String(tab.effort || "");
+  if (!model) return "";
+  const tail = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model);
+  if (tab.cli === "agy" && tail) { model = tail[1]; effort = effort || tail[2]; }
+  const name = /^claude-/.test(model) ? modelShort(model) : model.replace(/-/g, " ");
+  return [name, effort].filter(Boolean).join(" · ");
+};
 // the login and the model a chat uses, as one small badge
 const usingBadge = (r) => {
   const model = (r.tab ? modelShort(r.tab.model) : (r.model || "default")) + ((r.tab ? r.tab.effort : r.effort) ? " " + (r.tab ? r.tab.effort : r.effort) : "");
@@ -2828,9 +2842,9 @@ function metroTileHtml(r) {
   // a live tile: the question, then the AI's latest reply, 5 s each. The
   // delay comes from the clock (plus the tile's id, so tiles do not all
   // turn at once): the list redraws every 5 s without restarting it
-  const flipAt = () => (Date.now() + [...String(r.id)].reduce((h, c) => h * 31 + c.charCodeAt(0) | 0, 7) % 10000 + 10000) % 10000;
+  const flipAt = (Date.now() + [...String(r.id)].reduce((h, c) => h * 31 + c.charCodeAt(0) | 0, 7) % 10000 + 10000) % 10000;
   const qHtml = qRaw && aRaw
-    ? `<div class="t-flip" style="--flip-at:-${flipAt()}ms"><div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>` +
+    ? `<div class="t-flip" style="--flip-at:-${flipAt}ms"><div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>` +
       `<div class="t-q t-a"><span class="q-tag a-tag">A</span>${esc(aRaw)}</div></div>`
     : qRaw
     ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
@@ -2849,7 +2863,12 @@ function metroTileHtml(r) {
   const ac = ak ? accountColor(ak) : "";
   const acFg = ac ? contrastInk(ac) : "#ffffff";
   const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
-  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
+  // the badge turns with the body: the CLI while the question shows, its
+  // model and effort ("opus 5.5 · high") while the reply shows
+  const modelLbl = !isGroup && r.tab && st !== "asleep" && st !== "exited" ? modelFace(r.tab) : "";
+  const cliFaces = modelLbl
+    ? `<span class="t-cli-face">${cli}</span><span class="t-cli-face t-cli-model">${esc(modelLbl)}</span>` : cli;
+  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}${modelLbl ? " t-cli-flip" : ""}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg};--flip-at:-${flipAt}ms" title="${esc(acTitle)}"`}>${cliFaces}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +
