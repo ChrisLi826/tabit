@@ -338,9 +338,9 @@ pub fn stop_bg_task(env: &BgEnv, session: &str, task_id: &str, note_output: bool
     (200, json!({ "ok": true, "stopped": sent }))
 }
 
-fn tmux_capture(target: &str, ansi: bool) -> Vec<String> {
+fn tmux_capture(sock: &[String], target: &str, ansi: bool) -> Vec<String> {
     let mut cmd = Command::new("tmux");
-    cmd.arg("capture-pane");
+    cmd.args(sock).arg("capture-pane");
     if ansi {
         cmd.arg("-e");
     }
@@ -350,8 +350,8 @@ fn tmux_capture(target: &str, ansi: bool) -> Vec<String> {
     }
 }
 
-fn tmux_key(target: &str, key: &str) {
-    let _ = Command::new("tmux").args(["send-keys", "-t", target, key]).output();
+fn tmux_key(sock: &[String], target: &str, key: &str) {
+    let _ = Command::new("tmux").args(sock).args(["send-keys", "-t", target, key]).output();
 }
 
 /// Stop a background shell through Claude Code's own Background tasks panel,
@@ -366,24 +366,25 @@ pub fn stop_bg_via_ui(env: &BgEnv, tmux_sess: &str, task: &Value, out_path: &str
     let (d, c, i) = (s("description"), s("command"), s("id"));
     let needles = [d.as_str(), c.as_str(), i.as_str()];
     let target = crate::session::tmux_exact(tmux_sess);
-    let cap = || tmux_capture(&target, false);
+    let sock = crate::session::tmux_sock(tmux_sess);
+    let cap = || tmux_capture(&sock, &target, false);
     let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
     let me = std::process::id() as i32;
 
-    if !bg_tasks::prompt_empty(&tmux_capture(&target, true)) {
+    if !bg_tasks::prompt_empty(&tmux_capture(&sock, &target, true)) {
         return false;
     }
-    tmux_key(&target, "Down");
+    tmux_key(&sock, &target, "Down");
     nap(350);
     let mut st = bg_tasks::panel_match(&cap(), &needles);
     if !st.open && st.pill_selected {
-        tmux_key(&target, "Enter");
+        tmux_key(&sock, &target, "Enter");
         nap(350);
         st = bg_tasks::panel_match(&cap(), &needles);
     }
     if !st.open {
         if st.pill_selected {
-            tmux_key(&target, "Escape");
+            tmux_key(&sock, &target, "Escape");
         }
         return false;
     }
@@ -392,19 +393,19 @@ pub fn stop_bg_via_ui(env: &BgEnv, tmux_sess: &str, task: &Value, out_path: &str
             if st.selected_matches || !st.has_match || !st.in_list {
                 break;
             }
-            tmux_key(&target, "Down");
+            tmux_key(&sock, &target, "Down");
             nap(150);
             st = bg_tasks::panel_match(&cap(), &needles);
         }
         if st.selected_matches && st.kill_key.is_empty() {
-            tmux_key(&target, "Enter");
+            tmux_key(&sock, &target, "Enter");
             nap(350);
             st = bg_tasks::panel_match(&cap(), &needles);
         }
         if !st.selected_matches || st.kill_key.is_empty() {
             return false;
         }
-        tmux_key(&target, &st.kill_key);
+        tmux_key(&sock, &target, &st.kill_key);
         for _ in 0..15 {
             nap(200);
             if bg_tasks::output_writer_pids(&env.proc_root, out_path, me).is_empty() {
@@ -424,7 +425,7 @@ pub fn stop_bg_via_ui(env: &BgEnv, tmux_sess: &str, task: &Value, out_path: &str
         false
     })();
     if bg_tasks::panel_match(&cap(), &needles).open {
-        tmux_key(&target, "Escape");
+        tmux_key(&sock, &target, "Escape");
     }
     done
 }
@@ -487,6 +488,7 @@ pub fn agent_hook_bg_stop(
 /// the AI itself, as its wrapper `exec`s it).
 pub fn tmux_pane_pid(session: &str) -> Option<i32> {
     let out = Command::new("tmux")
+        .args(crate::session::tmux_sock(session))
         .args(["display-message", "-p", "-t", &crate::session::tmux_exact(session), "#{pane_pid}"])
         .output()
         .ok()?;

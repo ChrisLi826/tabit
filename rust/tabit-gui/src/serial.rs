@@ -507,16 +507,20 @@ pub fn ssh_tool_has_pexpect() -> bool {
 }
 
 /// Python `_tmux_apply_user_conf`: load ~/.tmux.conf on the running tmux
-/// server (it may have started with another HOME). No file: nothing.
+/// servers, the user's and the AI tabs' (they may have started with
+/// another HOME). No file: nothing.
 pub fn tmux_apply_user_conf() {
     let conf = expand_tilde("~/.tmux.conf");
     if Path::new(&conf).is_file() {
-        let _ = Command::new("tmux")
-            .args(["source-file", &conf])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        for sock in [&[][..], &crate::session::TMUX_AI_SOCKET[..]] {
+            let _ = Command::new("tmux")
+                .args(sock)
+                .args(["source-file", &conf])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
     }
 }
 

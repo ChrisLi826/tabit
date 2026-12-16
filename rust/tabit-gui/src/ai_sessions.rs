@@ -193,20 +193,24 @@ pub fn url_quote(s: &str, safe: &str) -> String {
 /// path, attached). They outlive tabit, so after a restart they are the
 /// only trace of an agent that still runs.
 pub fn tmux_ai_sessions() -> Vec<(String, String, String, bool)> {
-    let Some((true, out)) = run_timeout(
-        Command::new("tmux").args(["list-sessions", "-F", "#{session_name}\t#{pane_current_path}\t#{session_attached}"]),
-        Duration::from_secs(2),
-    ) else {
-        return Vec::new();
-    };
-    parse_tmux_ai_sessions(&out)
+    use crate::session::{tmux_lines, TMUX_AI_SOCKET, TMUX_OLD_SOCKET};
+    let fmt = ["list-sessions", "-F", "#{session_name}\t#{pane_current_path}\t#{session_attached}"];
+    // the tabit socket first, then an older tabit's sessions on the default one
+    let mut lines = Vec::new();
+    for sock in [TMUX_AI_SOCKET, TMUX_OLD_SOCKET] {
+        lines.extend(tmux_lines(&[&sock[..], &fmt[..]].concat()));
+    }
+    parse_tmux_ai_sessions(&lines.join("\n"))
 }
 
+/// The ai-* rows of `list-sessions` output; a name seen twice (both
+/// servers have it) keeps its first row.
 pub fn parse_tmux_ai_sessions(out: &str) -> Vec<(String, String, String, bool)> {
+    let mut seen = HashSet::new();
     out.lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 3 || !parts[0].starts_with("ai-") {
+            if parts.len() < 3 || !parts[0].starts_with("ai-") || !seen.insert(parts[0]) {
                 return None;
             }
             let cli = parts[0][3..].split('-').next().filter(|c| !c.is_empty()).unwrap_or("ai");
@@ -349,6 +353,10 @@ mod tests {
     fn tmux_hooks_and_dates() {
         let rows = parse_tmux_ai_sessions("ai-claude-w-abc\t/w\t1\nwork\t/x\t0\nai-codex-1-2\t/y\t0\n");
         assert_eq!(rows, [("ai-claude-w-abc".into(), "claude".into(), "/w".into(), true), ("ai-codex-1-2".into(), "codex".into(), "/y".into(), false)]);
+        // tabit socket lines, then the default one's: a name on both keeps the first
+        let rows = parse_tmux_ai_sessions("ai-new\t/p/tabit\t0\nai-both\t/p/tabit\t0\nstray\t/p/tabit\t0\nai-old\t/p/default\t0\nai-both\t/p/default\t1\nwork\t/p/default\t0");
+        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.2.as_str())).collect();
+        assert_eq!(got, [("ai-new", "/p/tabit"), ("ai-both", "/p/tabit"), ("ai-old", "/p/default")]);
         let hooks = tmp("hooks");
         fs::write(hooks.join("k1"), format!("idle\n/p/{A}.jsonl\n")).unwrap();
         fs::write(hooks.join("k2"), format!("idle\n/g/{B}/updates.jsonl\n")).unwrap();

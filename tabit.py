@@ -1012,6 +1012,12 @@ AI_TMUX_OPTS = (
     ("prefix", "C-a"),
 )
 USER_TMUX_CONF = os.path.expanduser("~/.tmux.conf")
+# AI tabs run on a tmux server of their own, so `tmux kill-server` on the
+# user's server does not take every agent with it. An ai-* session an older
+# tabit started stays on the default socket and is still found there.
+TMUX_AI_SOCKET = ("-L", "tabit")
+TMUX_OLD_SOCKET = ("-L", "default")
+TMUX_AI_SERVER_UNIT = "tabit-tmux-tabit.scope"   # tabit-tmux.scope holds the old server
 
 
 def _tty_shim_cmd():
@@ -1050,17 +1056,17 @@ def _guard_tmux_client(argv):
         return [*cmd, *argv]
     if (len(argv) == 3 and argv[0] == "/bin/sh" and argv[1] == "-c"
             and isinstance(argv[2], str)):
-        needle = "exec tmux attach-session "
         script = argv[2]
         # the attach is the last command; a quoted program text can contain
-        # the same words, so take the rightmost one
-        at = script.rfind(needle)
+        # the same words, so take the rightmost one ($S: the AI wrapper)
+        at, needle = max((script.rfind(n), n) for n in (
+            "exec tmux attach-session ", "exec tmux $S attach-session "))
         if at == -1:
             return argv
         if any(c in script for c in cmd if os.path.basename(c).startswith("tty_shim")):
             return argv
         prefix = " ".join(shlex.quote(c) for c in cmd)
-        wrapped = f"exec {prefix} tmux attach-session "
+        wrapped = f"exec {prefix} " + needle[len("exec "):]
         return ["/bin/sh", "-c", script[:at] + wrapped + script[at + len(needle):]]
     return argv
 
@@ -1074,15 +1080,16 @@ def _tmux_apply_user_conf():
     """
     if not os.path.isfile(USER_TMUX_CONF):
         return
-    try:
-        subprocess.run(
-            ["tmux", "source-file", USER_TMUX_CONF],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for sock in ((), TMUX_AI_SOCKET):
+        try:
+            subprocess.run(
+                ["tmux", *sock, "source-file", USER_TMUX_CONF],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 # Clickable terminal links. VTE matches with PCRE2, not Python `re`, and
@@ -1388,11 +1395,41 @@ def _tmux_exact(name):
     return f"={name}:"
 
 
+def _tmux_sock(name):
+    """Socket args for the tmux session `name`.
+
+    ai-*: the tabit socket, or the default one while an older tabit's
+    session still runs there; a new one goes on the tabit socket. Any
+    other name is the user's own: no args, as before.
+    """
+    if not (name or "").startswith("ai-"):
+        return []
+    for sock in (TMUX_AI_SOCKET, TMUX_OLD_SOCKET):
+        try:
+            if subprocess.run(["tmux", *sock, "has-session", "-t", _tmux_exact(name)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=2).returncode == 0:
+                return list(sock)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return list(TMUX_AI_SOCKET)
+
+
+def _tmux_lines(args, timeout=2):
+    """stdout lines of `tmux ARGS`; [] with no server or on any error."""
+    try:
+        out = subprocess.run(["tmux", *args], capture_output=True, text=True,
+                             timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return out.stdout.splitlines() if out.returncode == 0 else []
+
+
 def _tmux_kill_session(name):
     """Drop one tmux session now; missing session is not an error."""
     try:
         subprocess.run(
-            ["tmux", "kill-session", "-t", _tmux_exact(name)],
+            ["tmux", *_tmux_sock(name), "kill-session", "-t", _tmux_exact(name)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=2,
@@ -2774,9 +2811,10 @@ def _stop_claude_bg_via_ui(tmux_sess, task, out_path):
         return False
     needles = [task.get("description"), task.get("command"), task.get("id")]
     target = f"={tmux_sess}:"
+    sock = _tmux_sock(tmux_sess)
 
     def _cap(ansi=False):
-        cmd = ["tmux", "capture-pane"] + (["-e"] if ansi else []) + ["-t", target, "-p", "-S", "-40"]
+        cmd = ["tmux", *sock, "capture-pane"] + (["-e"] if ansi else []) + ["-t", target, "-p", "-S", "-40"]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
             return r.stdout.splitlines() if r.returncode == 0 else []
@@ -2785,7 +2823,7 @@ def _stop_claude_bg_via_ui(tmux_sess, task, out_path):
 
     def _key(*keys):
         for k in keys:
-            subprocess.run(["tmux", "send-keys", "-t", target, k],
+            subprocess.run(["tmux", *sock, "send-keys", "-t", target, k],
                            capture_output=True, timeout=2)
 
     if not _claude_prompt_empty(_cap(ansi=True)):
@@ -7670,14 +7708,9 @@ if (data !== null) {{
         """
         panes = {}
         if any(sess for _r, _c, sess, _p in jobs):
-            try:
-                out = subprocess.run(
-                    ["tmux", "list-panes", "-a", "-F",
-                     "#{session_name} #{pane_pid}"],
-                    capture_output=True, text=True, timeout=3).stdout
-            except (OSError, subprocess.SubprocessError):
-                out = ""
-            for line in out.splitlines():
+            fmt = ["list-panes", "-a", "-F", "#{session_name} #{pane_pid}"]
+            for line in (_tmux_lines([*TMUX_AI_SOCKET, *fmt], 3)
+                         + _tmux_lines([*TMUX_OLD_SOCKET, *fmt], 3)):
                 name, _sp, pid = line.rpartition(" ")
                 if pid.isdigit():
                     panes.setdefault(name, int(pid))
@@ -8594,8 +8627,8 @@ if (data !== null) {{
             return False
         try:
             out = subprocess.run(
-                ["tmux", "display-message", "-p", "-t", _tmux_exact(session),
-                 "#{pane_in_mode}"],
+                ["tmux", *_tmux_sock(session), "display-message", "-p",
+                 "-t", _tmux_exact(session), "#{pane_in_mode}"],
                 capture_output=True, text=True, timeout=1).stdout
         except (OSError, subprocess.SubprocessError):
             return False
@@ -8610,7 +8643,8 @@ if (data !== null) {{
             return
         session = cls._ai_tmux_unwrap(row.argv)[1]
         try:
-            subprocess.run(["tmux", "send-keys", "-X", "-t", _tmux_exact(session), "cancel"],
+            subprocess.run(["tmux", *_tmux_sock(session), "send-keys", "-X",
+                            "-t", _tmux_exact(session), "cancel"],
                            capture_output=True, timeout=1)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -14499,16 +14533,17 @@ if (data !== null) {{
         back: also this many lines of scrollback above the visible pane
         (agents draw inline, so their old output is in tmux's history).
         """
+        sock = _tmux_sock(name)
         try:
             size = subprocess.run(
-                ["tmux", "display-message", "-p", "-t", _tmux_exact(name),
+                ["tmux", *sock, "display-message", "-p", "-t", _tmux_exact(name),
                  "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag}"
                  " #{alternate_on}"],
                 capture_output=True, text=True, timeout=2).stdout.split()
             # A program on the alternate screen (Claude's fullscreen TUI)
             # keeps its old lines itself: tmux has none to give
             full = size[5:6] == ["1"]
-            cmd = ["tmux", "capture-pane", "-p", "-e", "-t", _tmux_exact(name)]
+            cmd = ["tmux", *sock, "capture-pane", "-p", "-e", "-t", _tmux_exact(name)]
             if back > 0 and not full:
                 cmd += ["-S", str(-back)]
             ansi = subprocess.run(cmd, capture_output=True, timeout=3).stdout
@@ -16344,7 +16379,7 @@ if (data !== null) {{
         row._tmux_session_killed = True
         try:
             subprocess.run(
-                ["tmux", "kill-session", "-t", _tmux_exact(name)],
+                ["tmux", *_tmux_sock(name), "kill-session", "-t", _tmux_exact(name)],
                 capture_output=True, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -16411,21 +16446,18 @@ if (data !== null) {{
         label (SN / agent·cwd — not only cryptic `conn-*` / `ai-*` names),
         tab_label / tab_sub for Attach.
         """
-        try:
-            out = subprocess.run(
-                ["tmux", "list-sessions", "-F",
-                 "#{session_name}\t#{pane_current_path}\t#{session_attached}"],
-                capture_output=True, text=True, timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            return []
-        if out.returncode != 0:  # no server running / no sessions
-            return []
-        rows = []
-        for line in out.stdout.splitlines():
+        fmt = ["list-sessions", "-F",
+               "#{session_name}\t#{pane_current_path}\t#{session_attached}"]
+        # ai-* from the tabit socket, then all of the user's default one
+        lines = [l for l in _tmux_lines([*TMUX_AI_SOCKET, *fmt])
+                 if l.startswith("ai-")] + _tmux_lines(fmt)
+        rows, seen = [], set()
+        for line in lines:
             parts = line.split("\t")
-            if not parts or not parts[0]:
+            if not parts or not parts[0] or parts[0] in seen:
                 continue
             name = parts[0]
+            seen.add(name)
             path = parts[1] if len(parts) > 1 else ""
             attached = (len(parts) > 2 and parts[2] not in ("", "0"))
             cat = self._tmux_session_category(name)
@@ -16532,7 +16564,8 @@ if (data !== null) {{
             if new and new != name:
                 try:
                     r = subprocess.run(
-                        ["tmux", "rename-session", "-t", _tmux_exact(name), new],
+                        ["tmux", *_tmux_sock(name), "rename-session", "-t",
+                         _tmux_exact(name), new],
                         capture_output=True, text=True, timeout=5)
                 except (OSError, subprocess.SubprocessError) as e:
                     r = subprocess.CompletedProcess([], 1, "", str(e))
@@ -16547,7 +16580,8 @@ if (data !== null) {{
         def do_kill(name):
             if self._tmux_confirm_kill(dialog, name):
                 try:
-                    subprocess.run(["tmux", "kill-session", "-t", _tmux_exact(name)],
+                    subprocess.run(["tmux", *_tmux_sock(name), "kill-session",
+                                    "-t", _tmux_exact(name)],
                                    capture_output=True, timeout=5)
                 except (OSError, subprocess.SubprocessError):
                     pass
@@ -17836,22 +17870,18 @@ if (data !== null) {{
         These outlive tabit on purpose, so after a restart they are the only
         trace of an agent that is still running.
         """
-        try:
-            out = subprocess.run(
-                ["tmux", "list-sessions", "-F",
-                 "#{session_name}\t#{pane_current_path}\t#{session_attached}"],
-                capture_output=True, text=True, timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            return []
-        if out.returncode != 0:  # no server / no sessions
-            return []
+        fmt = ["list-sessions", "-F",
+               "#{session_name}\t#{pane_current_path}\t#{session_attached}"]
         prefix = "ai-"
-        rows = []
-        for line in out.stdout.splitlines():
+        rows, seen = [], set()
+        for line in (_tmux_lines([*TMUX_AI_SOCKET, *fmt])
+                     + _tmux_lines([*TMUX_OLD_SOCKET, *fmt])):
             parts = line.split("\t")
-            if len(parts) < 3 or not parts[0].startswith(prefix):
+            if (len(parts) < 3 or not parts[0].startswith(prefix)
+                    or parts[0] in seen):
                 continue
             name = parts[0]
+            seen.add(name)
             rest = name[len(prefix):]
             bits = rest.split("-")
             cli = bits[0] if bits and bits[0] else "ai"
@@ -17965,43 +17995,51 @@ if (data !== null) {{
         inner = shlex.quote(argv[2])
         name = shlex.quote(session)
         tgt = shlex.quote(_tmux_exact(session))
+        new_sock, old_sock = (" ".join(x) for x in (TMUX_AI_SOCKET, TMUX_OLD_SOCKET))
+        # $S: the tabit socket, unless only the default one (an older
+        # tabit's server) has this session. Both named with -L: a $TMUX in
+        # the environment would win over a bare tmux and hide the old one.
+        pick = (f"tmux {new_sock} has-session -t {tgt} 2>/dev/null"
+                f" || ! tmux {old_sock} has-session -t {tgt} 2>/dev/null"
+                f" && S='{new_sock}' || S='{old_sock}' ; ")
         opts = " ".join(
-            f"tmux set-option -t {tgt} {shlex.quote(k)} {shlex.quote(v)}"
+            f"tmux $S set-option -t {tgt} {shlex.quote(k)} {shlex.quote(v)}"
             f" >/dev/null 2>&1;"
             for k, v in AI_TMUX_OPTS)
         src = ""
         if os.path.isfile(USER_TMUX_CONF):
-            src = (f"tmux source-file {shlex.quote(USER_TMUX_CONF)}"
+            src = (f"tmux $S source-file {shlex.quote(USER_TMUX_CONF)}"
                    f" >/dev/null 2>&1; ")
         # keep ";" a separate word — glued to the quoted command it becomes
         # part of that token and the unwrap parses "claude;" as the CLI name
         if not _ai_scopes_on():
             return ["/bin/sh", "-c",
-                    f"{src}tmux has-session -t {tgt} 2>/dev/null"
-                    f" || tmux new-session -d -s {name} {inner} ;"
+                    f"{pick}{src}tmux $S has-session -t {tgt} 2>/dev/null"
+                    f" || tmux $S new-session -d -s {name} {inner} ;"
                     f" {opts}"
-                    f" exec tmux attach-session -t {tgt}"]
+                    f" exec tmux $S attach-session -t {tgt}"]
         # systemd-oomd kills a whole cgroup: each agent gets a scope of its
-        # own, and a tmux server this starts goes in tabit-tmux.scope, not
+        # own, and a tmux server this starts goes in TMUX_AI_SERVER_UNIT, not
         # in tabit's (unit names as ai-scopes gives them). A scope that is
         # still up (an old agent's leftovers) is left alone: the agent then
         # starts without one. Two tabs starting the server at once: the one
         # whose scope is refused starts its session plainly.
         unit = shlex.quote(_ai_scope_unit(session))
+        srv = TMUX_AI_SERVER_UNIT
         run = "systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes"
         return ["/bin/sh", "-c",
-                f"{src}tmux has-session -t {tgt} 2>/dev/null || {{"
+                f"{pick}{src}tmux $S has-session -t {tgt} 2>/dev/null || {{"
                 f" set -- /bin/sh -c {inner} ;"
-                f" systemctl --user reset-failed {unit} tabit-tmux.scope >/dev/null 2>&1 ;"
+                f" systemctl --user reset-failed {unit} {srv} >/dev/null 2>&1 ;"
                 f" systemctl --user is-active --quiet {unit}"
                 f' || set -- {run} --unit={unit} -- "$@" ;'
-                f" tmux list-sessions >/dev/null 2>&1"
-                f" || {run} --unit=tabit-tmux.scope --"
-                f' tmux new-session -d -s {name} "$@" ;'
-                f" tmux has-session -t {tgt} 2>/dev/null"
-                f' || tmux new-session -d -s {name} "$@" ; }} ;'
+                f" tmux $S list-sessions >/dev/null 2>&1"
+                f" || {run} --unit={srv} --"
+                f' tmux $S new-session -d -s {name} "$@" ;'
+                f" tmux $S has-session -t {tgt} 2>/dev/null"
+                f' || tmux $S new-session -d -s {name} "$@" ; }} ;'
                 f" {opts}"
-                f" exec tmux attach-session -t {tgt}"]
+                f" exec tmux $S attach-session -t {tgt}"]
 
     @classmethod
     def _ai_launch_pair(cls, cli, cwd, tries, bypass=False, tmux=False,
@@ -18230,7 +18268,7 @@ if (data !== null) {{
         string search finds the inner markers and parses the wrong thing.
         """
         if (len(argv) != 3 or argv[0] != "/bin/sh"
-                or "tmux new-session" not in argv[2]
+                or " new-session " not in argv[2]
                 or not re.match(r"\s*(?:exec\s+)?tmux\s", argv[2])):
             return argv, None
         try:
@@ -18776,7 +18814,8 @@ if (data !== null) {{
             if not self._confirm_kill(dialog, f"Kill AI session “{name}”?"):
                 return
             try:
-                subprocess.run(["tmux", "kill-session", "-t", _tmux_exact(name)],
+                subprocess.run(["tmux", *_tmux_sock(name), "kill-session",
+                                "-t", _tmux_exact(name)],
                                capture_output=True, timeout=5)
             except (OSError, subprocess.SubprocessError):
                 pass
@@ -21547,28 +21586,23 @@ def _ensure_tmux_path():
     the server may have been started from a real terminal whose PATH is
     the richer one.
     """
-    try:
-        out = subprocess.run(["tmux", "show-environment", "-g", "PATH"],
-                             capture_output=True, text=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        return
-    if out.returncode != 0:
-        return  # no server yet; the one tabit starts inherits our env
-    line = out.stdout.strip()
-    if not line.startswith("PATH="):
-        return
-    server_path = line[len("PATH="):]
-    have = server_path.split(":")
-    add = [d for d in os.environ.get("PATH", "").split(":")
-           if d and d not in have]
-    if not add:
-        return
-    merged = ":".join(add) + (":" + server_path if server_path else "")
-    try:
-        subprocess.run(["tmux", "set-environment", "-g", "PATH", merged],
-                       capture_output=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for sock in ((), TMUX_AI_SOCKET):
+        # no server yet: the one tabit starts inherits our env
+        line = "".join(_tmux_lines([*sock, "show-environment", "-g", "PATH"], 3)).strip()
+        if not line.startswith("PATH="):
+            continue
+        server_path = line[len("PATH="):]
+        have = server_path.split(":")
+        add = [d for d in os.environ.get("PATH", "").split(":")
+               if d and d not in have]
+        if not add:
+            continue
+        merged = ":".join(add) + (":" + server_path if server_path else "")
+        try:
+            subprocess.run(["tmux", *sock, "set-environment", "-g", "PATH", merged],
+                           capture_output=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def _uptime_s():

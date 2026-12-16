@@ -736,7 +736,7 @@ impl TabitApp {
 
 /// Python `_ai_agg_slot_widgets` + `_ai_agg_set_slot`: play/pause as a
 /// 14 px image, the others as a bold glyph, then the bold count.
-fn slot_widget(st: &str, n: usize, tip: &str) -> *mut c_void {
+pub(crate) fn slot_widget(st: &str, n: usize, tip: &str) -> *mut c_void {
     use crate::chrome::ffi;
     let css = if st == "background" { "subagents" } else { st };
     unsafe {

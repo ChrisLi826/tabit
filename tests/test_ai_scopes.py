@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Each AI tab starts in a systemd scope of its own, so systemd-oomd,
 which kills a whole cgroup, takes one tab and not tabit with all of them.
-The tmux server tabit starts goes in tabit-tmux.scope."""
+The tmux server tabit starts (socket -L tabit) goes in tabit-tmux-tabit.scope."""
 import os
 import subprocess
 import sys
@@ -32,14 +32,14 @@ class TestArgv(unittest.TestCase):
     def test_scoped_command(self):
         cmd = wrap(True)[2]
         self.assertIn("--unit=tabit-ai-claude-w-123456.scope -- \"$@\"", cmd)
-        self.assertIn("--unit=tabit-tmux.scope -- tmux new-session -d -s ai-claude-w-123456", cmd)
+        self.assertIn("--unit=tabit-tmux-tabit.scope -- tmux $S new-session -d -s ai-claude-w-123456", cmd)
         self.assertIn("-p Delegate=yes", cmd)
         self.assertTrue(cmd.startswith("tmux ") or cmd.startswith("tmux source-file"))
 
     def test_without_systemd_it_is_the_plain_command(self):
         cmd = wrap(False)[2]
         self.assertNotIn("systemd", cmd)
-        self.assertIn(" || tmux new-session -d -s ai-claude-w-123456 ", cmd)
+        self.assertIn(" || tmux $S new-session -d -s ai-claude-w-123456 ", cmd)
 
     def test_round_trip(self):
         for on in (True, False):
@@ -86,12 +86,14 @@ class TestScopesOn(unittest.TestCase):
 
 
 FAKE = r"""#!/bin/sh
-# fake %(prog)s: log the call; answer from files in $FAKE
+# fake %(prog)s: log the call; answer from files in $FAKE, one set per -L
 echo "%(prog)s $*" >> "$FAKE/log"
+L=default
+[ "%(prog)s $1" = "tmux -L" ] && { L=$2; shift 2; }
 case "%(prog)s $1 $2" in
-  "tmux has-session"*) [ -e "$FAKE/session" ] ;;
-  "tmux list-sessions"*) [ -e "$FAKE/server" ] ;;
-  "tmux new-session"*) touch "$FAKE/server" "$FAKE/session" ;;
+  "tmux has-session"*) [ -e "$FAKE/$L.session" ] ;;
+  "tmux list-sessions"*) [ -e "$FAKE/$L.server" ] ;;
+  "tmux new-session"*) touch "$FAKE/$L.server" "$FAKE/$L.session" ;;
   "systemctl --user is-active") [ -e "$FAKE/active" ] ;;
   "systemd-run"*)
     [ -e "$FAKE/refuse" ] && exit 1
@@ -113,16 +115,24 @@ class TestShell(unittest.TestCase):
                 f.write(FAKE % {"prog": prog})
             os.chmod(path, 0o755)
 
-    def run_it(self, *have):
+    def run_it(self, *have, raw=False):
+        # "server" / "session" stand for the tabit socket; "default.*" for
+        # the server an older tabit started
         for name in have:
+            if name in ("server", "session"):
+                name = "tabit." + name
             open(os.path.join(self.d, name), "w").close()
         env = dict(os.environ, FAKE=self.d, PATH=self.d + ":/usr/bin:/bin")
         with mock.patch.object(tabit, "USER_TMUX_CONF", "/nonexistent"):
             cmd = wrap(True, ["/bin/sh", "-c", "exec claude"], "ai-a")[2]
         subprocess.run(["/bin/sh", "-c", cmd], env=env, check=False)
         with open(os.path.join(self.d, "log")) as f:
-            return [l for l in f.read().splitlines()
-                    if not l.startswith(("tmux set-option", "tmux attach-session"))]
+            log = f.read().splitlines()
+        if raw:
+            return log
+        pick = ("tmux -L tabit has-session -t =ai-a:", "tmux -L default has-session -t =ai-a:")
+        return [l for l in log[1:] if l not in pick[1:]
+                and " set-option " not in l and " attach-session " not in l]
 
     UNIT = ("systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes"
             " --unit=tabit-ai-a.scope -- /bin/sh -c exec claude")
@@ -130,31 +140,47 @@ class TestShell(unittest.TestCase):
     def test_no_server_starts_it_in_its_scope_and_the_tab_in_its_own(self):
         log = self.run_it()
         self.assertIn("systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes"
-                      " --unit=tabit-tmux.scope -- tmux new-session -d -s ai-a " + self.UNIT, log)
-        self.assertIn("tmux new-session -d -s ai-a " + self.UNIT, log)
-        self.assertEqual(sum(l.startswith("tmux new-session") for l in log), 1)
+                      " --unit=tabit-tmux-tabit.scope -- tmux -L tabit new-session -d -s ai-a "
+                      + self.UNIT, log)
+        self.assertIn("tmux -L tabit new-session -d -s ai-a " + self.UNIT, log)
+        self.assertEqual(sum(l.startswith("tmux -L tabit new-session") for l in log), 1)
 
     def test_a_running_server_only_gets_the_tab_scope(self):
         log = self.run_it("server")
-        self.assertNotIn("tabit-tmux.scope --", " ".join(log))
-        self.assertIn("tmux new-session -d -s ai-a " + self.UNIT, log)
+        self.assertNotIn("tabit-tmux-tabit.scope --", " ".join(log))
+        self.assertIn("tmux -L tabit new-session -d -s ai-a " + self.UNIT, log)
 
     def test_an_open_session_is_only_attached(self):
         log = self.run_it("server", "session")
-        self.assertEqual(log, ["tmux has-session -t =ai-a:"])
+        self.assertEqual(log, ["tmux -L tabit has-session -t =ai-a:"])
+
+    def test_a_session_an_older_tabit_started_is_attached_where_it_runs(self):
+        log = self.run_it("default.server", "default.session", raw=True)
+        self.assertFalse(any(" new-session " in l for l in log), log)
+        self.assertEqual(log[-1], "tmux -L default attach-session -t =ai-a:")
+
+    def test_the_tabit_socket_wins_when_both_have_it(self):
+        log = self.run_it("server", "session", "default.server", "default.session", raw=True)
+        self.assertEqual(log[-1], "tmux -L tabit attach-session -t =ai-a:")
+        self.assertFalse(any(" new-session " in l for l in log), log)
+
+    def test_a_new_session_goes_on_the_tabit_socket_next_to_an_old_server(self):
+        log = self.run_it("default.server", raw=True)
+        self.assertIn("tmux -L tabit new-session -d -s ai-a " + self.UNIT, log)
+        self.assertEqual(log[-1], "tmux -L tabit attach-session -t =ai-a:")
 
     def test_a_scope_still_up_starts_the_tab_without_one(self):
         log = self.run_it("server", "active")
-        self.assertIn("tmux new-session -d -s ai-a /bin/sh -c exec claude", log)
+        self.assertIn("tmux -L tabit new-session -d -s ai-a /bin/sh -c exec claude", log)
         self.assertFalse(any(l.startswith("systemd-run") for l in log))
 
     def test_a_refused_server_scope_still_starts_the_session(self):
         log = self.run_it("refuse")
-        self.assertIn("tmux new-session -d -s ai-a " + self.UNIT, log)
+        self.assertIn("tmux -L tabit new-session -d -s ai-a " + self.UNIT, log)
 
     def test_failed_scopes_are_reset_first(self):
         log = self.run_it()
-        self.assertIn("systemctl --user reset-failed tabit-ai-a.scope tabit-tmux.scope", log)
+        self.assertIn("systemctl --user reset-failed tabit-ai-a.scope tabit-tmux-tabit.scope", log)
 
 
 if __name__ == "__main__":

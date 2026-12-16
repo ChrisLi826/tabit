@@ -7,7 +7,7 @@
 
 use crate::app::TabitApp;
 use crate::serial::{held_by, open_tag, tab_title};
-use crate::session::{expand_tilde, tmux_exact, SavedTab};
+use crate::session::{expand_tilde, tmux_exact, tmux_sock, SavedTab};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::process::Command;
@@ -80,11 +80,13 @@ pub struct TmuxRow {
 
 /// Python `_tmux_sessions`, from `tmux list-sessions -F
 /// '#{session_name}\t#{pane_current_path}\t#{session_attached}'`.
+/// A name seen twice (both servers have it) keeps its first row.
 pub fn parse_sessions(out: &str) -> Vec<TmuxRow> {
     let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for line in out.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
-        let Some(name) = parts.first().filter(|n| !n.is_empty()) else {
+        let Some(name) = parts.first().filter(|n| !n.is_empty() && seen.insert(**n)) else {
             continue;
         };
         let path = parts.get(1).copied().unwrap_or("").to_string();
@@ -143,14 +145,18 @@ pub fn held_or_all(held: Option<Vec<(String, String)>>, names: &[String]) -> Vec
     held.unwrap_or_else(|| names.iter().map(|n| (n.clone(), "a tab".to_string())).collect())
 }
 
+/// The `list-sessions` lines + tmux shows: ai-* from the tabit socket,
+/// then all of the user's default one (no server: no lines).
+pub fn plus_tmux_lines(tabit: &[String], default: &[String]) -> String {
+    let ai = tabit.iter().filter(|l| l.starts_with("ai-"));
+    ai.chain(default).cloned().collect::<Vec<_>>().join("\n")
+}
+
 fn list_sessions() -> Vec<TmuxRow> {
-    let out = Command::new("tmux")
-        .args(["list-sessions", "-F", "#{session_name}\t#{pane_current_path}\t#{session_attached}"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => parse_sessions(&String::from_utf8_lossy(&o.stdout)),
-        _ => Vec::new(), // no server running / no sessions
-    }
+    use crate::session::{tmux_lines, TMUX_AI_SOCKET};
+    let fmt = ["list-sessions", "-F", "#{session_name}\t#{pane_current_path}\t#{session_attached}"];
+    let tabit = tmux_lines(&[&TMUX_AI_SOCKET[..], &fmt[..]].concat());
+    parse_sessions(&plus_tmux_lines(&tabit, &tmux_lines(&fmt)))
 }
 
 /// None when the app is borrowed right now (its tabs cannot be read).
@@ -168,11 +174,77 @@ fn held_now(app: &Rc<RefCell<TabitApp>>) -> Option<Vec<(String, String)>> {
     Some(held_sessions(&facts))
 }
 
+/// A plain tmux tab's icon (Python `ICON_TMUX`).
+pub const ICON_TMUX: &str = "view-grid-symbolic";
+
+/// Tabs saved by tabit 3.0.3 and older got the shell icon from "+tmux": give
+/// them the tmux icon back (a tmux argv with the "tmux" sub, nothing else).
+pub fn fix_tmux_icon(t: &mut SavedTab) {
+    if t.icon == "utilities-terminal-symbolic" && t.sub == "tmux" && t.argv.first().map(String::as_str) == Some("tmux") {
+        t.icon = ICON_TMUX.into();
+    }
+}
+
+/// Python `_add_session` before the row is made: drop a " [tmux]" sub
+/// tag, then `_normalize_tmux_hosted_tab`: a generic tmux tab on an `ai-*`
+/// or `conn-*` session gets the AI / Connect tmux icon and a readable name.
+pub fn normalize_hosted(t: &mut SavedTab) {
+    use crate::ai_launch::{ICON_AI, ICON_AI_TMUX};
+    use crate::serial::{ICON_CONNECT, ICON_CONNECT_TMUX};
+    let ai_icon = |i: &str| i == ICON_AI || i == ICON_AI_TMUX;
+    if let Some(s) = t.sub.strip_suffix(" [tmux]") {
+        t.sub = s.trim_end().to_string();
+        if ai_icon(&t.icon) {
+            t.icon = ICON_AI_TMUX.into();
+        }
+    }
+    let Some(name) = crate::ai_launch::ai_tmux_unwrap(&t.argv).1.or_else(|| t.tmux_session()) else {
+        return;
+    };
+    match category(&name) {
+        "ai" if !ai_icon(&t.icon) => {
+            t.icon = ICON_AI_TMUX.into();
+            if t.label.is_empty() || t.label == name || t.label.starts_with("ai-") {
+                t.label = ai_cli(&name);
+            }
+            if t.sub.is_empty() {
+                t.sub = "tmux".into();
+            }
+        }
+        // conn-* only runs under tmux; ICON_CONNECT covers tabs restored
+        // after the " [tmux]" sub is gone
+        "connect" if [ICON_TMUX, ICON_CONNECT, ""].contains(&t.icon.as_str()) => {
+            t.icon = ICON_CONNECT_TMUX.into();
+            let sn = connect_sn(&name);
+            let pretty = if sn.chars().any(char::is_uppercase) { sn } else { sn.to_uppercase() };
+            if t.label.is_empty() || t.label == name || t.label.starts_with("conn-") {
+                t.label = format!("{pretty} (connect)");
+            }
+            if t.sub.is_empty() {
+                t.sub = "tmux".into();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Python `_add_tmux_tab` for an `ai-*` session: the agent's own wrapped
+/// command, its folder as cwd and sub (home when the folder is gone), as
+/// the +AI dialog attaches it.
+fn ai_attach_tab(label: &str, name: &str, path: &str, bypass: bool) -> SavedTab {
+    use crate::ai_launch::{ai_argv, ai_tmux_wrap, AiOpts, AiTokens, ICON_AI_TMUX};
+    let cli = ai_cli(name);
+    let spath = if !path.is_empty() && std::path::Path::new(path).is_dir() { path.to_string() } else { expand_tilde("~") };
+    let inner = ai_argv(&cli, &spath, &[], &AiOpts { bypass, ..Default::default() }, &AiTokens::real());
+    let argv = ai_tmux_wrap(&inner, name);
+    crate::ai_dialog::ai_tab(if label.is_empty() { &cli } else { label }, argv, ICON_AI_TMUX, &spath, false)
+}
+
 fn tab_for(label: &str, argv: Vec<String>, sub: &str, cat: &str, path: &str) -> SavedTab {
     let icon = match cat {
         "ai" => "tabit-ai-tmux",
         "connect" => "tabit-connect-tmux",
-        _ => "utilities-terminal-symbolic",
+        _ => ICON_TMUX,
     };
     SavedTab {
         label: label.into(),
@@ -193,7 +265,9 @@ fn tab_for(label: &str, argv: Vec<String>, sub: &str, cat: &str, path: &str) -> 
 
 /// The "+tmux" dialog.
 pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
-    let Ok(win) = app.try_borrow().map(|b| b.win) else {
+    let Ok((win, bypass)) =
+        app.try_borrow().map(|b| (b.win, b.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false)))
+    else {
         return;
     };
     let dlg = unsafe { gtk_dialog_new() };
@@ -335,13 +409,11 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
             let ch = Rc::clone(&ch_r);
             let r_att = r.clone();
             connect_void(att, "clicked", move || {
-                *ch.borrow_mut() = Some(tab_for(
-                    &r_att.tab_label,
-                    attach_argv(&r_att.name),
-                    &r_att.tab_sub,
-                    r_att.category,
-                    &r_att.path,
-                ));
+                *ch.borrow_mut() = Some(if r_att.category == "ai" {
+                    ai_attach_tab(&r_att.tab_label, &r_att.name, &r_att.path, bypass)
+                } else {
+                    tab_for(&r_att.tab_label, attach_argv(&r_att.name), &r_att.tab_sub, r_att.category, &r_att.path)
+                });
                 unsafe { gtk_dialog_response(dlg, GTK_RESPONSE_OK) };
             });
             let w1 = weak.clone();
@@ -354,7 +426,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 if new.is_empty() || new == name1 {
                     return;
                 }
-                let out = Command::new("tmux").args(rename_args(&name1, &new)).output();
+                let out = Command::new("tmux").args(tmux_sock(&name1)).args(rename_args(&name1, &new)).output();
                 let err = match out {
                     Ok(o) if o.status.success() => None,
                     Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
@@ -375,7 +447,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 if !crate::ui_util::confirm(dlg, "Kill session", &format!("{q}\nIts running programs will be terminated."), "Kill") {
                     return;
                 }
-                let _ = Command::new("tmux").args(kill_args(&name2)).output();
+                let _ = Command::new("tmux").args(tmux_sock(&name2)).args(kill_args(&name2)).output();
                 if let Some(f) = w2.upgrade().and_then(|c| c.borrow().clone()) {
                     f();
                 }
@@ -393,7 +465,13 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
         let label = if name.is_empty() { "tmux".to_string() } else { name.clone() };
         // unnamed: still give it a name, or each restart leaves one more behind
         let name = if name.is_empty() { format!("tabit-{}", rand_hex6()) } else { name };
-        *ch_c.borrow_mut() = Some(tab_for(&label, attach_argv(&name), "tmux", "other", ""));
+        // Python: the category comes from the name, so a typed ai-* name
+        // runs the agent too
+        *ch_c.borrow_mut() = Some(if category(&name) == "ai" {
+            ai_attach_tab(&label, &name, "", bypass)
+        } else {
+            tab_for(&label, attach_argv(&name), "tmux", "other", "")
+        });
         unsafe { gtk_dialog_response(dlg, GTK_RESPONSE_OK) };
     };
     let create_new = Rc::new(create_new);
@@ -443,6 +521,86 @@ mod tests {
     }
 
     #[test]
+    fn plain_tmux_tabs_get_the_tmux_icon() {
+        assert_eq!(tab_for("w", attach_argv("w"), "tmux", "other", "").icon, "view-grid-symbolic");
+        let mut old = tab_for("w", attach_argv("w"), "tmux", "other", "");
+        old.icon = "utilities-terminal-symbolic".into();
+        fix_tmux_icon(&mut old);
+        assert_eq!(old.icon, "view-grid-symbolic");
+        // a shell tab, or a tmux started some other way, keeps its icon
+        let mut sh = tab_for("s", vec!["/bin/bash".into()], "tmux", "other", "");
+        sh.icon = "utilities-terminal-symbolic".into();
+        fix_tmux_icon(&mut sh);
+        assert_eq!(sh.icon, "utilities-terminal-symbolic");
+        let mut other = tab_for("t", attach_argv("t"), "~/x", "other", "");
+        other.icon = "utilities-terminal-symbolic".into();
+        fix_tmux_icon(&mut other);
+        assert_eq!(other.icon, "utilities-terminal-symbolic");
+    }
+
+    #[test]
+    fn hosted_tmux_tabs_get_ai_and_connect_chrome() {
+        let shown = |t: &SavedTab| (t.icon.clone(), t.label.clone(), t.sub.clone());
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        // a generic tmux tab on an ai-* session: AI tmux icon, the CLI as name
+        let mut a = tab_for("ai-claude-proj-1", attach_argv("ai-claude-proj-1"), "", "other", "");
+        normalize_hosted(&mut a);
+        assert_eq!(shown(&a), s("tabit-ai-tmux", "claude", "tmux"));
+        // a name and sub of its own stay
+        let mut a2 = tab_for("mine", attach_argv("ai-claude-proj-1"), "~/p", "other", "");
+        normalize_hosted(&mut a2);
+        assert_eq!(shown(&a2), s("tabit-ai-tmux", "mine", "~/p"));
+        // conn-*: Connect tmux icon, the SN upper case
+        let mut c = tab_for("conn-ab12", attach_argv("conn-ab12"), "", "other", "");
+        normalize_hosted(&mut c);
+        assert_eq!(shown(&c), s("tabit-connect-tmux", "AB12 (connect)", "tmux"));
+        // restored with the plain Connect icon
+        let mut c2 = tab_for("AB12 (connect)", attach_argv("conn-ab12"), "cloud (prod)", "other", "");
+        c2.icon = crate::serial::ICON_CONNECT.into();
+        normalize_hosted(&mut c2);
+        assert_eq!(shown(&c2), s("tabit-connect-tmux", "AB12 (connect)", "cloud (prod)"));
+        // Connect in tmux: the " [tmux]" tag goes
+        let mut c3 = tab_for("AB12 (connect)", attach_argv("conn-ab12"), "cloud (prod) [tmux]", "connect", "");
+        normalize_hosted(&mut c3);
+        assert_eq!(shown(&c3), s("tabit-connect-tmux", "AB12 (connect)", "cloud (prod)"));
+        // an AI tab with the tag gets the AI tmux icon
+        let mut ai = tab_for("claude", vec!["claude".into()], "~/p [tmux]", "other", "");
+        ai.icon = "tabit-ai".into();
+        normalize_hosted(&mut ai);
+        assert_eq!(shown(&ai), s("tabit-ai-tmux", "claude", "~/p"));
+        // other sessions and plain tabs keep what they have
+        let mut w = tab_for("work", attach_argv("work"), "tmux", "other", "");
+        normalize_hosted(&mut w);
+        assert_eq!(shown(&w), s(ICON_TMUX, "work", "tmux"));
+        let mut sh = tab_for("shell", vec!["/bin/bash".into()], "", "other", "");
+        sh.icon = "utilities-terminal-symbolic".into();
+        normalize_hosted(&mut sh);
+        assert_eq!(shown(&sh), s("utilities-terminal-symbolic", "shell", ""));
+    }
+
+    #[test]
+    fn attaching_an_ai_session_runs_the_agent_in_its_folder() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let t = ai_attach_tab("claude", "ai-claude-tmp-1", &dir, false);
+        assert_eq!((t.icon.as_str(), t.label.as_str(), t.cwd.as_str()), ("tabit-ai-tmux", "claude", dir.as_str()));
+        let (inner, sess) = crate::ai_launch::ai_tmux_unwrap(&t.argv);
+        assert_eq!(sess.as_deref(), Some("ai-claude-tmp-1"));
+        assert!(inner[2].contains("claude"), "{inner:?}");
+        assert_eq!(t.sub, crate::ai_dialog::ai_tab("x", vec![], "", &dir, false).sub);
+        // the folder is gone: home, as Python
+        let home = expand_tilde("~");
+        let g = ai_attach_tab("", "ai-codex-x-1", "/no/such/dir", false);
+        assert_eq!((g.label.as_str(), g.cwd.as_str()), ("codex", home.as_str()));
+        // Create with a typed ai-* name: that name as label, in home
+        let c = ai_attach_tab("ai-claude-new", "ai-claude-new", "", false);
+        assert_eq!((c.label.as_str(), c.cwd.as_str(), c.icon.as_str()), ("ai-claude-new", home.as_str(), "tabit-ai-tmux"));
+        // and add_tab leaves it as it is
+        let mut n = t.clone();
+        normalize_hosted(&mut n);
+        assert_eq!(n.to_json_value(), t.to_json_value());
+    }
+
+    #[test]
     fn categories_and_labels_follow_python() {
         assert_eq!(category("ai-claude-proj-ab12"), "ai");
         assert_eq!(category("conn-ab12"), "connect");
@@ -456,6 +614,19 @@ mod tests {
         assert_eq!((rows[0].label.as_str(), rows[0].tab_label.as_str(), rows[0].attached), ("claude · /srv/p", "claude", true));
         assert_eq!((rows[1].label.as_str(), rows[1].tab_label.as_str()), ("AB12", "AB12 (connect)"));
         assert_eq!((rows[2].label.as_str(), rows[2].tab_sub.as_str(), rows[2].attached), ("work · /srv", "/srv", false));
+    }
+
+    #[test]
+    fn plus_tmux_lists_ai_from_both_servers_and_the_users_own() {
+        let l = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let tabit = l(&["ai-new\t/p/tabit\t0", "ai-both\t/p/tabit\t0", "stray\t/p/tabit\t0"]);
+        let default = l(&["ai-old\t/p/default\t0", "ai-both\t/p/default\t1", "work\t/p/default\t0", "conn-sn1\t/p/default\t0"]);
+        let rows = parse_sessions(&plus_tmux_lines(&tabit, &default));
+        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.path.as_str())).collect();
+        assert_eq!(got, [("ai-new", "/p/tabit"), ("ai-both", "/p/tabit"), ("ai-old", "/p/default"), ("work", "/p/default"), ("conn-sn1", "/p/default")]);
+        // one server down still lists the other
+        assert_eq!(parse_sessions(&plus_tmux_lines(&[], &default[..1])).len(), 1);
+        assert_eq!(parse_sessions(&plus_tmux_lines(&tabit, &[])).len(), 2);
     }
 
     #[test]

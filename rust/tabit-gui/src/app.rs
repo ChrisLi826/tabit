@@ -521,7 +521,7 @@ impl TabitApp {
                 win,
                 "Tabit Chat is off",
                 "Tabit Chat runs on tabit's web server, which is off.\n\
-                 Turn on \"Enable Remote & Tabit Chat web server\" in Settings > AI & Remote.",
+                 Turn on \"Show tabit in a browser: this computer and my Tailscale devices\" in Settings > Remote.",
             );
             return;
         }
@@ -595,7 +595,7 @@ impl TabitApp {
         ));
         let chat = ChatService::new(Arc::clone(&bridge), sock.clone(), owner.clone());
         let router = Arc::new(AppRouter::new(Arc::clone(&bridge), Arc::clone(&chat)));
-        if let Ok(srv) = TabitServer::start(
+        let started = TabitServer::start(
             router,
             ServerConfig {
                 unix_sock: Some(sock.clone()),
@@ -603,7 +603,14 @@ impl TabitApp {
                 local_bind,
                 local_key: local_key.unwrap_or_default(),
             },
-        ) {
+        );
+        if let Err(e) = &started {
+            // say so: a ticked Remote that does nothing looks like no setup at all
+            eprintln!("[remote] server did not start: {e}");
+            self.remote_show("failed", &format!("the Remote server did not start: {e}"));
+        }
+        if let Ok(srv) = started {
+            self.remote_clear_failure();
             let mp = MirrorPoller::start(Arc::clone(&bridge), Arc::clone(&chat), Some(hooks_dir()));
             self.mirror_poller = Some(mp);
             self.server = Some(srv);
@@ -655,6 +662,7 @@ impl TabitApp {
             let migrate = self.settings.get("ai_fresh_on_restore").and_then(|v| v.as_bool()).unwrap_or(false)
                 && !self.settings.get("ai_resume_per_tab").and_then(|v| v.as_bool()).unwrap_or(false);
             for mut s in saved {
+                crate::tmux_ui::fix_tmux_icon(&mut s);
                 if s.is_ai() {
                     // each AI tab runs its own saved choice, rewrapped so an
                     // older wrapper gets exact targets and its own scope
@@ -679,6 +687,9 @@ impl TabitApp {
     }
 
     pub fn add_tab(&mut self, mut saved: SavedTab, spawn_now: bool) -> String {
+        // Python `_add_session`: no " [tmux]" in the sub, and a tmux tab on
+        // an ai-*/conn-* session gets the AI / Connect look
+        crate::tmux_ui::normalize_hosted(&mut saved);
         let candidate = saved.tg_id().map(str::to_string);
         let id = match candidate {
             Some(c) if !self.tabs.iter().any(|t| t.id == c) => c,
@@ -744,7 +755,11 @@ impl TabitApp {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             let path = saved.note_path().map(PathBuf::from);
-            Some(TabContent::Note(NotePane::new(path, wrap, saved.preview)))
+            let note = NotePane::new(path, wrap, saved.preview);
+            // the terminal font, as Python `_apply_editor_font()` means to
+            let (font, font_sz) = crate::note::note_font(&self.settings);
+            note.set_font(&font, font_sz);
+            Some(TabContent::Note(note))
         } else if spawn_now {
             Some(TabContent::Terminal(self.build_and_spawn_terminal(&id, &saved)))
         } else {
@@ -874,7 +889,7 @@ impl TabitApp {
         for t in &self.tabs {
             let matches_filter = filter.is_empty()
                 || t.saved.label.to_ascii_lowercase().contains(&filter)
-                || t.saved.sub.to_ascii_lowercase().contains(&filter);
+                || crate::chrome::shown_sub(&t.saved).to_ascii_lowercase().contains(&filter);
             if !matches_filter {
                 continue;
             }
@@ -901,6 +916,7 @@ impl TabitApp {
             }
         }
         unsafe { gtk_widget_show_all(self.listbox) };
+        self.refresh_group_ai_summaries();
     }
 
     pub fn toggle_group_collapse(&mut self, color: &str) {
@@ -1060,7 +1076,6 @@ impl TabitApp {
             .unwrap_or(10) as i32;
         tabit_vte::gtk::load_css(self.css_provider, &build_theme_css(theme_key, ui_sz));
 
-        let theme = get_theme(theme_key);
         let font = updated
             .get("term_font")
             .and_then(|v| v.as_str())
@@ -1078,12 +1093,45 @@ impl TabitApp {
             if let Some(vte) = t.vte() {
                 vte.set_font(font, font_sz);
                 vte.set_cell_height_scale(line_sp);
-                vte.set_colors(theme.fg, theme.bg, &theme.palette);
             }
         }
+        self.recolor_terminals(theme_key);
+        // Python Save: `_apply_note_wrap_setting` and `_apply_editor_font`
+        let wrap = updated.get("note_wrap").and_then(|v| v.as_bool()).unwrap_or(true);
+        for np in self.open_notes() {
+            np.set_wrap(wrap);
+        }
+        let (note_font, note_sz) = crate::note::note_font(updated);
+        self.apply_note_font(&note_font, note_sz);
         if !self.no_remote {
             self.sync_server();
         }
+    }
+
+    /// Color every open terminal with theme `theme_key` (Python
+    /// `_apply_term_colors`); Save and the theme preview both use it.
+    pub fn recolor_terminals(&self, theme_key: &str) {
+        let theme = get_theme(theme_key);
+        for t in &self.tabs {
+            if let Some(vte) = t.vte() {
+                vte.set_colors(theme.fg, theme.bg, &theme.palette);
+            }
+        }
+    }
+
+    /// Show every open note in `family` at `size` pt (Python
+    /// `_apply_editor_font`).
+    pub fn apply_note_font(&self, family: &str, size: i64) {
+        for np in self.open_notes() {
+            np.set_font(family, size);
+        }
+    }
+
+    fn open_notes(&self) -> impl Iterator<Item = &Rc<NotePane>> {
+        self.tabs.iter().filter_map(|t| match &t.content {
+            Some(TabContent::Note(np)) => Some(np),
+            _ => None,
+        })
     }
 
     pub fn tick_ai_monitor(&mut self) {
@@ -1124,6 +1172,7 @@ impl TabitApp {
             }
         }
         self.toasts_status_changes(changes);
+        self.refresh_group_ai_summaries();
 
         self.type_held_lines();
         self.ai_follow_sessions();
@@ -1802,7 +1851,8 @@ impl TabitApp {
         let cwd = app.borrow().new_tab_folder();
         let saved = SavedTab {
             label: "shell".into(),
-            sub: cwd.clone(),
+            // Python `_on_add_shell`: no sub; the row shows the live folder
+            sub: String::new(),
             icon: "utilities-terminal-symbolic".into(),
             argv: vec![default_shell()],
             cwd,
@@ -2816,7 +2866,8 @@ impl TabitApp {
             }
             _ => SavedTab {
                 label: if name.is_empty() { "bash".into() } else { name.into() },
-                sub: cwd.into(),
+                // a shell's row shows its live folder (chrome::shown_sub)
+                sub: String::new(),
                 icon: "utilities-terminal-symbolic".into(),
                 argv: vec![default_shell()],
                 cwd: cwd.into(),
@@ -2854,7 +2905,7 @@ impl TabitApp {
                     let mut obj = json!({
                         "id": t.id,
                         "title": t.saved.label,
-                        "sub": t.saved.sub,
+                        "sub": crate::chrome::shown_sub(&t.saved),
                         "type": kind,
                         "group": color,
                         "exited": t.exited,
@@ -2920,7 +2971,7 @@ impl TabitApp {
                     let mut out = json!({
                         "id": t.id,
                         "title": t.saved.label,
-                        "sub": t.saved.sub,
+                        "sub": crate::chrome::shown_sub(&t.saved),
                         "ai_status": t.last_status,
                         "lines": vte_lines.unwrap_or_default(),
                     });

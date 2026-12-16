@@ -7,7 +7,9 @@
 //! so a restart goes on with its own conversation. Both use Python's text, so
 //! a tab saved here still resumes after a rollback to Python tabit.
 
-use crate::session::{expand_tilde, sh_quote, shlex_split, tmux_exact, AI_TMUX_OPTS};
+use crate::session::{
+    expand_tilde, sh_quote, shlex_split, tmux_exact, AI_TMUX_OPTS, TMUX_AI_SERVER_UNIT, TMUX_AI_SOCKET, TMUX_OLD_SOCKET,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -339,32 +341,41 @@ pub fn ai_tmux_wrap_with(argv: &[String], session: &str, scopes: bool, conf: Opt
     let inner = sh_quote(&argv[2]);
     let name = sh_quote(session);
     let tgt = sh_quote(&tmux_exact(session));
+    let (new_sock, old_sock) = (TMUX_AI_SOCKET.join(" "), TMUX_OLD_SOCKET.join(" "));
+    // $S: the tabit socket, unless only the default one (an older tabit's
+    // server) has this session. Both named with -L: a $TMUX in the
+    // environment would win over a bare tmux and hide the old one.
+    let pick = format!(
+        "tmux {new_sock} has-session -t {tgt} 2>/dev/null || ! tmux {old_sock} has-session -t {tgt} 2>/dev/null \
+&& S='{new_sock}' || S='{old_sock}' ; "
+    );
     let opts: Vec<String> = AI_TMUX_OPTS
         .iter()
-        .map(|(k, v)| format!("tmux set-option -t {tgt} {} {} >/dev/null 2>&1;", sh_quote(k), sh_quote(v)))
+        .map(|(k, v)| format!("tmux $S set-option -t {tgt} {} {} >/dev/null 2>&1;", sh_quote(k), sh_quote(v)))
         .collect();
     let opts = opts.join(" ");
-    let src = conf.map(|c| format!("tmux source-file {} >/dev/null 2>&1; ", sh_quote(c))).unwrap_or_default();
+    let src = conf.map(|c| format!("tmux $S source-file {} >/dev/null 2>&1; ", sh_quote(c))).unwrap_or_default();
     if !scopes {
         return vec![
             "/bin/sh".into(),
             "-c".into(),
             format!(
-                "{src}tmux has-session -t {tgt} 2>/dev/null || tmux new-session -d -s {name} {inner} ; {opts} exec tmux attach-session -t {tgt}"
+                "{pick}{src}tmux $S has-session -t {tgt} 2>/dev/null || tmux $S new-session -d -s {name} {inner} ; {opts} exec tmux $S attach-session -t {tgt}"
             ),
         ];
     }
     let unit = sh_quote(&ai_scope_unit(session));
+    let srv = TMUX_AI_SERVER_UNIT;
     let run = "systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes";
     vec![
         "/bin/sh".into(),
         "-c".into(),
         format!(
-            "{src}tmux has-session -t {tgt} 2>/dev/null || {{ set -- /bin/sh -c {inner} ; \
-systemctl --user reset-failed {unit} tabit-tmux.scope >/dev/null 2>&1 ; \
+            "{pick}{src}tmux $S has-session -t {tgt} 2>/dev/null || {{ set -- /bin/sh -c {inner} ; \
+systemctl --user reset-failed {unit} {srv} >/dev/null 2>&1 ; \
 systemctl --user is-active --quiet {unit} || set -- {run} --unit={unit} -- \"$@\" ; \
-tmux list-sessions >/dev/null 2>&1 || {run} --unit=tabit-tmux.scope -- tmux new-session -d -s {name} \"$@\" ; \
-tmux has-session -t {tgt} 2>/dev/null || tmux new-session -d -s {name} \"$@\" ; }} ; {opts} exec tmux attach-session -t {tgt}"
+tmux $S list-sessions >/dev/null 2>&1 || {run} --unit={srv} -- tmux $S new-session -d -s {name} \"$@\" ; \
+tmux $S has-session -t {tgt} 2>/dev/null || tmux $S new-session -d -s {name} \"$@\" ; }} ; {opts} exec tmux $S attach-session -t {tgt}"
         ),
     ]
 }
@@ -376,7 +387,9 @@ pub fn ai_tmux_wrap(argv: &[String], session: &str) -> Vec<String> {
 
 /// Python `_ai_tmux_unwrap`: (inner argv, tmux session) of a wrapped AI tab.
 pub fn ai_tmux_unwrap(argv: &[String]) -> (Vec<String>, Option<String>) {
-    if !is_sh_c3(argv) || !argv[2].contains("tmux new-session") || !crate::session::runs_local_tmux(&argv[2]) {
+    // " new-session ", not "tmux new-session": the wrapper now says
+    // "tmux $S new-session", and an older saved one still unwraps
+    if !is_sh_c3(argv) || !argv[2].contains(" new-session ") || !crate::session::runs_local_tmux(&argv[2]) {
         return (argv.to_vec(), None);
     }
     let got = (|| {
@@ -1026,23 +1039,110 @@ mod tests {
         let s = ai_tmux_wrap_with(&inner, "ai-claude-w-abc123", true, None);
         assert_eq!(
             s[2],
-            "tmux has-session -t =ai-claude-w-abc123: 2>/dev/null || { set -- /bin/sh -c 'cd /w || exit 1; exec claude --settings /h/claude-hooks.json' ; \
-systemctl --user reset-failed tabit-ai-claude-w-abc123.scope tabit-tmux.scope >/dev/null 2>&1 ; \
+            "tmux -L tabit has-session -t =ai-claude-w-abc123: 2>/dev/null || ! tmux -L default has-session -t =ai-claude-w-abc123: 2>/dev/null \
+&& S='-L tabit' || S='-L default' ; \
+tmux $S has-session -t =ai-claude-w-abc123: 2>/dev/null || { set -- /bin/sh -c 'cd /w || exit 1; exec claude --settings /h/claude-hooks.json' ; \
+systemctl --user reset-failed tabit-ai-claude-w-abc123.scope tabit-tmux-tabit.scope >/dev/null 2>&1 ; \
 systemctl --user is-active --quiet tabit-ai-claude-w-abc123.scope || set -- systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes --unit=tabit-ai-claude-w-abc123.scope -- \"$@\" ; \
-tmux list-sessions >/dev/null 2>&1 || systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes --unit=tabit-tmux.scope -- tmux new-session -d -s ai-claude-w-abc123 \"$@\" ; \
-tmux has-session -t =ai-claude-w-abc123: 2>/dev/null || tmux new-session -d -s ai-claude-w-abc123 \"$@\" ; } ; \
-tmux set-option -t =ai-claude-w-abc123: set-titles on >/dev/null 2>&1; tmux set-option -t =ai-claude-w-abc123: set-titles-string '#{pane_title}' >/dev/null 2>&1; \
-tmux set-option -t =ai-claude-w-abc123: status off >/dev/null 2>&1; tmux set-option -t =ai-claude-w-abc123: prefix C-a >/dev/null 2>&1; exec tmux attach-session -t =ai-claude-w-abc123:"
+tmux $S list-sessions >/dev/null 2>&1 || systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes --unit=tabit-tmux-tabit.scope -- tmux $S new-session -d -s ai-claude-w-abc123 \"$@\" ; \
+tmux $S has-session -t =ai-claude-w-abc123: 2>/dev/null || tmux $S new-session -d -s ai-claude-w-abc123 \"$@\" ; } ; \
+tmux $S set-option -t =ai-claude-w-abc123: set-titles on >/dev/null 2>&1; tmux $S set-option -t =ai-claude-w-abc123: set-titles-string '#{pane_title}' >/dev/null 2>&1; \
+tmux $S set-option -t =ai-claude-w-abc123: status off >/dev/null 2>&1; tmux $S set-option -t =ai-claude-w-abc123: prefix C-a >/dev/null 2>&1; exec tmux $S attach-session -t =ai-claude-w-abc123:"
         );
         assert_eq!(ai_tmux_unwrap(&s), (inner.clone(), Some("ai-claude-w-abc123".into())));
         let plain = ai_tmux_wrap_with(&inner, "ai-x", false, Some("/u/.tmux.conf"));
-        assert!(plain[2].starts_with("tmux source-file /u/.tmux.conf >/dev/null 2>&1; tmux has-session -t =ai-x: 2>/dev/null || tmux new-session -d -s ai-x 'cd /w"));
+        assert!(plain[2].contains("S='-L default' ; tmux $S source-file /u/.tmux.conf >/dev/null 2>&1; tmux $S has-session -t =ai-x: 2>/dev/null || tmux $S new-session -d -s ai-x 'cd /w"));
         assert_eq!(ai_tmux_unwrap(&plain).0, inner);
         // the session reader of SavedTab finds it in both forms
         let tab = |argv: Vec<String>| crate::session::SavedTab::from_json_value(&json!({"argv": argv, "icon": "tabit-ai-tmux"})).unwrap();
         assert_eq!(tab(s).tmux_session().as_deref(), Some("ai-claude-w-abc123"));
         assert_eq!(tab(plain).tmux_session().as_deref(), Some("ai-x"));
         assert_eq!(ai_scope_unit("ai-a b"), "tabit-ai-a_b.scope");
+    }
+
+    /// The exact strings tests/test_tmux_socket.py pins for Python
+    /// (`test_exact_plain_wrapper`, `test_exact_scoped_wrapper`).
+    #[test]
+    fn wrapper_strings_equal_python_pins() {
+        let sh = |c: &str| vec!["/bin/sh".to_string(), "-c".to_string(), c.to_string()];
+        let t = "=ai-claude-w-123456:";
+        let opts: String = [("set-titles", "on"), ("set-titles-string", "'#{pane_title}'"), ("status", "off"), ("prefix", "C-a")]
+            .iter()
+            .map(|(k, v)| format!(" tmux $S set-option -t {t} {k} {v} >/dev/null 2>&1;"))
+            .collect();
+        assert_eq!(
+            ai_tmux_wrap_with(&sh("cd /w || exit 1; exec claude"), "ai-claude-w-123456", false, None)[2],
+            format!(
+                "tmux -L tabit has-session -t {t} 2>/dev/null || ! tmux -L default has-session -t {t} 2>/dev/null \
+&& S='-L tabit' || S='-L default' ; tmux $S has-session -t {t} 2>/dev/null \
+|| tmux $S new-session -d -s ai-claude-w-123456 'cd /w || exit 1; exec claude' ;{opts} exec tmux $S attach-session -t {t}"
+            )
+        );
+        let t = "=ai-a:";
+        let opts = opts.replace("=ai-claude-w-123456:", t);
+        let run = "systemd-run --user --scope -q --collect --slice=app.slice -p Delegate=yes";
+        assert_eq!(
+            ai_tmux_wrap_with(&sh("exec claude"), "ai-a", true, None)[2],
+            format!(
+                "tmux -L tabit has-session -t {t} 2>/dev/null || ! tmux -L default has-session -t {t} 2>/dev/null \
+&& S='-L tabit' || S='-L default' ; tmux $S has-session -t {t} 2>/dev/null || {{ set -- /bin/sh -c 'exec claude' ; \
+systemctl --user reset-failed tabit-ai-a.scope tabit-tmux-tabit.scope >/dev/null 2>&1 ; \
+systemctl --user is-active --quiet tabit-ai-a.scope || set -- {run} --unit=tabit-ai-a.scope -- \"$@\" ; \
+tmux $S list-sessions >/dev/null 2>&1 || {run} --unit=tabit-tmux-tabit.scope -- tmux $S new-session -d -s ai-a \"$@\" ; \
+tmux $S has-session -t {t} 2>/dev/null || tmux $S new-session -d -s ai-a \"$@\" ; }} ;{opts} exec tmux $S attach-session -t {t}"
+            )
+        );
+        // every tmux call names its socket: a bare one follows $TMUX
+        for scopes in [false, true] {
+            let cmd = &ai_tmux_wrap_with(&sh("exec claude"), "ai-x", scopes, Some("/u/.tmux.conf"))[2];
+            let words: Vec<&str> = cmd.split_whitespace().collect();
+            let after: Vec<&str> = words.windows(2).filter(|w| w[0] == "tmux").map(|w| w[1]).collect();
+            assert!(!after.is_empty());
+            assert!(after.iter().all(|a| *a == "-L" || *a == "$S"), "{cmd}");
+        }
+    }
+
+    /// A wrapper an older tabit saved ("tmux new-session", no $S) still
+    /// unwraps, and is rebuilt in the new form; so is the new one.
+    #[test]
+    fn old_and_new_wrappers_unwrap() {
+        let sh = |c: &str| vec!["/bin/sh".to_string(), "-c".to_string(), c.to_string()];
+        let old = sh("tmux has-session -t =ai-x: 2>/dev/null || tmux new-session -d -s ai-x 'exec claude' ; exec tmux attach-session -t =ai-x:");
+        let (inner, sess) = ai_tmux_unwrap(&old);
+        assert_eq!((inner.clone(), sess.as_deref()), (sh("exec claude"), Some("ai-x")));
+        let rebuilt = ai_tmux_wrap_with(&inner, "ai-x", false, None);
+        assert!(rebuilt[2].starts_with("tmux -L tabit has-session -t =ai-x:"));
+        assert_eq!(crate::session::ai_inner_cmd(&old), "exec claude");
+        // an older scoped one and an old tabit-rust one
+        let old_scoped = sh("tmux has-session -t =ai-a: 2>/dev/null || { set -- /bin/sh -c 'exec claude' ; \
+tmux list-sessions >/dev/null 2>&1 || systemd-run --user --scope --unit=tabit-tmux.scope -- tmux new-session -d -s ai-a \"$@\" ; \
+tmux has-session -t =ai-a: 2>/dev/null || tmux new-session -d -s ai-a \"$@\" ; } ; exec tmux attach-session -t =ai-a:");
+        assert_eq!(ai_tmux_unwrap(&old_scoped), (sh("exec claude"), Some("ai-a".into())));
+        let rs = crate::session::ai_tmux_argv(&["claude".into()], "/w", "ai-r");
+        assert_eq!(ai_tmux_unwrap(&rs), (sh("cd /w || exit 1; exec claude"), Some("ai-r".into())));
+        // the new forms, with and without a scope or a conf
+        for (scopes, conf) in [(false, None), (true, None), (false, Some("/u/.tmux.conf")), (true, Some("/u/.tmux.conf"))] {
+            let w = ai_tmux_wrap_with(&sh("cd /w || exit 1; exec claude"), "ai-n", scopes, conf);
+            assert_eq!(ai_tmux_unwrap(&w), (sh("cd /w || exit 1; exec claude"), Some("ai-n".into())));
+            assert_eq!(crate::session::ai_inner_cmd(&w), "cd /w || exit 1; exec claude");
+            let tab = crate::session::SavedTab::from_json_value(&json!({"argv": w, "icon": "tabit-ai-tmux"})).unwrap();
+            assert_eq!(tab.tmux_session().as_deref(), Some("ai-n"));
+            // tty_shim wraps it: it runs local tmux
+            assert!(crate::session::runs_local_tmux(&w[2]));
+        }
+        // a quoted program text with "new-session" in it is not a wrapper
+        assert_eq!(ai_tmux_unwrap(&sh("echo tmux new-session -s x")).1, None);
+    }
+
+    /// Prints the wrapper for the live check script (not run by default):
+    /// TABIT_WRAP_SESSION=ai-x TABIT_WRAP_INNER='sleep 60' cargo test
+    /// -p tabit-gui print_wrapper -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn print_wrapper() {
+        let v = |k: &str| std::env::var(k).unwrap_or_default();
+        let inner = vec!["/bin/sh".to_string(), "-c".to_string(), v("TABIT_WRAP_INNER")];
+        println!("WRAPPER:{}", ai_tmux_wrap_with(&inner, &v("TABIT_WRAP_SESSION"), v("TABIT_WRAP_SCOPES") == "1", None)[2]);
     }
 
     #[test]
