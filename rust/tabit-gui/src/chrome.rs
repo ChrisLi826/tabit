@@ -1278,6 +1278,26 @@ mod cwd_tests {
         assert_eq!(short_cwd("/etc"), "/etc");
         assert_eq!(short_cwd("/usr/local/share/x"), "/usr/.../x");
     }
+
+    #[test]
+    fn new_shell_row_shows_its_short_folder() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if home.is_empty() {
+            return;
+        }
+        // "+ Terminal" and the phone API make a shell with no sub
+        let mut t = crate::session::SavedTab::from_json_value(&serde_json::json!({
+            "label": "shell", "sub": "", "icon": "utilities-terminal-symbolic",
+            "argv": ["/bin/bash"], "cwd": format!("{home}/a/b/c"), "track_cwd": true
+        }))
+        .unwrap();
+        assert_eq!(shown_sub(&t), "~/a/.../c");
+        t.cwd = "~".into();
+        assert_eq!(shown_sub(&t), "~");
+        // a shell saved by an older tabit 3 with its first folder as sub
+        t.sub = "/old/folder".into();
+        assert_eq!(shown_sub(&t), "~");
+    }
 }
 
 // ---- Terminal button bar ---------------------------------------------
@@ -1334,7 +1354,9 @@ impl TabitApp {
 
 /// The subtitle a running tab shows: its saved one, or a shell's folder.
 pub fn shown_sub(saved: &SavedTab) -> String {
-    if saved.track_cwd && saved.sub.is_empty() {
+    // a folder-tracking tab always shows its live folder, also when an older
+    // tabit 3 saved the folder it was opened in as its sub
+    if saved.track_cwd {
         short_cwd(&crate::session::expand_tilde(&saved.cwd))
     } else {
         saved.sub.clone()

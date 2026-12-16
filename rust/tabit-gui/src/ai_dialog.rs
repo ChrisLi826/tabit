@@ -562,7 +562,7 @@ pub enum NewAi {
     Attach(SavedTab),
 }
 
-fn ai_tab(label: &str, argv: Vec<String>, icon: &str, cwd: &str, hunt: bool) -> SavedTab {
+pub(crate) fn ai_tab(label: &str, argv: Vec<String>, icon: &str, cwd: &str, hunt: bool) -> SavedTab {
     SavedTab {
         label: label.into(),
         sub: crate::session::expand_tilde(cwd).replacen(&crate::session::expand_tilde("~"), "~", 1),

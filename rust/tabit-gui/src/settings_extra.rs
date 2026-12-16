@@ -296,15 +296,18 @@ extern "C" {
     fn g_free(p: *mut c_void);
 }
 
-/// Preview a theme on the open window (Python "Preview Theme"); Cancel
-/// calls it again with the saved theme.
-pub fn preview_theme(key: &str, ui_sz: i32) {
+/// Preview a theme on the open window (Python "Preview Theme" through
+/// `_apply_theme` and `_apply_editor_font`): the CSS, the terminal colors,
+/// and the note font. Cancel calls it again with the saved values.
+pub fn preview_theme(key: &str, ui_sz: i32, note_font: &str, note_sz: i64) {
     if key.is_empty() {
         return;
     }
     if let Some(app) = crate::chrome::app_rc() {
         if let Ok(b) = app.try_borrow() {
             tabit_vte::gtk::load_css(b.css_provider, &crate::theme::build_theme_css(key, ui_sz));
+            b.recolor_terminals(key);
+            b.apply_note_font(note_font, note_sz);
         }
     }
 }
@@ -329,6 +332,28 @@ pub fn local_link_row() -> Option<*mut c_void> {
     let copy = crate::ui_util::copy_name_button(&url);
     unsafe { gtk_box_pack_start(row, copy, 0, 0, 0) };
     Some(row)
+}
+
+/// "Setup waits for you: <what> at <page>", with Copy (Python
+/// `remote_link` while `_remote_pending` is set and Remote is not online).
+pub fn pending_link_row(what: &str, page: &str) -> *mut c_void {
+    let row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
+    crate::ui_util::set_margin(row, 0);
+    unsafe { crate::ui_util::ffi::gtk_widget_set_margin_start(row, 22) };
+    let l = crate::ui_util::label_left("");
+    let esc = crate::remote_setup::markup_escape;
+    unsafe {
+        crate::ui_util::ffi::gtk_label_set_markup(
+            l,
+            cstr(&format!("Setup waits for you: {} at <a href=\"{}\">{}</a>", esc(what), esc(page), esc(page))).as_ptr(),
+        );
+        gtk_label_set_line_wrap(l, 1);
+        crate::ui_util::ffi::gtk_label_set_max_width_chars(l, 52);
+        gtk_box_pack_start(row, l, 0, 0, 0);
+    }
+    let copy = crate::ui_util::copy_name_button(page);
+    unsafe { gtk_box_pack_start(row, copy, 0, 0, 0) };
+    row
 }
 
 /// The uploads part of the Remote page (Python `up_lbl` / `up_row`): the

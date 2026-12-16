@@ -1422,11 +1422,97 @@ fn set_row_agent_tip(glyph: *mut c_void, tip: &str) {
 thread_local! {
     /// The group header rows of the list as last built, by colour.
     static HEADERS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+    /// What the header AI summaries show now (skip a redraw when same).
+    static SUMMARY_SIG: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+const SUMMARY_KEY: &std::ffi::CStr = c"tabit-ai-summary";
+
+/// One folded group's AI tabs: (status, tab names), statuses with tabs
+/// only, in `toasts::ORDER`.
+pub type GroupAiBuckets = Vec<(&'static str, Vec<String>)>;
+
+/// Python `_refresh_ai_summaries` (`by_group`): the AI tabs of each folded
+/// group by status. `tabs` is (group colour, status, name) per AI tab;
+/// a status outside `toasts::ORDER` is not counted.
+pub fn group_ai_buckets(tabs: &[(Option<&str>, &str, &str)], collapsed: &HashSet<String>) -> HashMap<String, GroupAiBuckets> {
+    let mut out: HashMap<String, GroupAiBuckets> = HashMap::new();
+    for st in crate::toasts::ORDER {
+        for (color, s, name) in tabs {
+            let Some(c) = color.filter(|c| collapsed.contains(*c)) else { continue };
+            if *s != st {
+                continue;
+            }
+            let b = out.entry(c.to_string()).or_default();
+            match b.last_mut() {
+                Some((last, names)) if *last == st => names.push(name.to_string()),
+                _ => b.push((st, vec![name.to_string()])),
+            }
+        }
+    }
+    out
+}
+
+/// Python `_fill_group_header_ai_summaries`: the summary tooltip,
+/// "Working×2: a, b · Idle×1: c" (four names per status).
+pub fn group_ai_tip(buckets: &GroupAiBuckets) -> String {
+    buckets
+        .iter()
+        .map(|(st, names)| {
+            let shown: Vec<&str> = names.iter().take(4).map(String::as_str).collect();
+            format!("{}\u{d7}{}: {}", crate::toasts::slot_tip(st), names.len(), shown.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
+impl TabitApp {
+    /// Python `_fill_group_header_ai_summaries`: on each folded group's
+    /// header, one slot per status with its count. UI only.
+    pub(crate) fn refresh_group_ai_summaries(&self) {
+        let tabs: Vec<(Option<&str>, &str, &str)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.saved.is_ai())
+            .map(|t| (t.saved.color.as_deref(), t.last_status.as_str(), if t.saved.label.is_empty() { "?" } else { t.saved.label.as_str() }))
+            .collect();
+        let by_group = group_ai_buckets(&tabs, &self.collapsed_groups);
+        let mut heads: Vec<(String, usize)> = HEADERS.with(|h| h.borrow().iter().map(|(c, r)| (c.clone(), *r)).collect());
+        heads.sort();
+        let sig = format!("{:?}", heads.iter().map(|(c, r)| (c, r, by_group.get(c))).collect::<Vec<_>>());
+        if SUMMARY_SIG.with(|s| *s.borrow() == sig) {
+            return;
+        }
+        SUMMARY_SIG.with(|s| *s.borrow_mut() = sig);
+        for (color, row) in heads {
+            let sum = unsafe { ffi::g_object_get_data(row as *mut c_void, SUMMARY_KEY.as_ptr()) };
+            if sum.is_null() {
+                continue;
+            }
+            tabit_vte::gtk::container_clear(sum);
+            let buckets = by_group.get(&color).filter(|_| self.collapsed_groups.contains(&color));
+            unsafe {
+                use tabit_vte::gtk::*;
+                let Some(b) = buckets.filter(|b| !b.is_empty()) else {
+                    gtk_widget_set_no_show_all(sum, 1);
+                    gtk_widget_hide(sum);
+                    continue;
+                };
+                for (st, names) in b {
+                    gtk_box_pack_start(sum, crate::toasts::slot_widget(st, names.len(), crate::toasts::slot_tip(st)), 0, 0, 0);
+                }
+                gtk_widget_set_tooltip_text(sum, cstr(&group_ai_tip(b)).as_ptr());
+                gtk_widget_set_no_show_all(sum, 0);
+                gtk_widget_show_all(sum);
+            }
+        }
+    }
 }
 
 /// Drop the header rows of the last build (the list is being rebuilt).
 pub fn forget_headers() {
     HEADERS.with(|h| h.borrow_mut().clear());
+    SUMMARY_SIG.with(|s| s.borrow_mut().clear());
     let mut header_addrs = Vec::new();
     ROWS.with(|r| {
         let mut map = r.borrow_mut();
@@ -1478,6 +1564,14 @@ pub fn build_group_header(color: &str, name: &str, collapsed: bool, members: usi
         gtk_box_pack_start(bx, lbl, 0, 0, 0);
         // Python's spacer: an empty row label, which also sets the height
         gtk_box_pack_start(bx, gtk_label_new(std::ptr::null()), 1, 1, 0);
+        // AI status summary on the right, folded groups only; filled by
+        // `refresh_group_ai_summaries`
+        let sum = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        add_class(sum, "group-ai-summary");
+        gtk_widget_set_halign(sum, 2); // GTK_ALIGN_END
+        gtk_widget_set_no_show_all(sum, 1);
+        gtk_box_pack_start(bx, sum, 0, 0, 0);
+        ffi::g_object_set_data(row, SUMMARY_KEY.as_ptr(), sum);
         gtk_container_add(row, bx);
         gtk_widget_set_tooltip_text(
             row,
@@ -1500,6 +1594,38 @@ mod row_look_tests {
         assert_eq!(status_glyph("idle"), None);
         assert_eq!(status_tip("idle"), "⏸ Idle — waiting for prompt");
         assert_eq!(status_icon_name("working"), "media-playback-start-symbolic");
+    }
+
+    #[test]
+    fn group_ai_summary_counts_folded_groups_in_python_order() {
+        let collapsed: HashSet<String> = ["red".to_string(), "blue".to_string()].into_iter().collect();
+        let tabs = [
+            (Some("red"), "idle", "a"),
+            (Some("red"), "working", "b"),
+            (Some("red"), "blocked", "c"),
+            (Some("red"), "working", "d"),
+            (Some("red"), "exited", "e"),
+            (Some("green"), "ready", "f"),
+            (None, "ready", "g"),
+            (Some("blue"), "asleep", "h"),
+        ];
+        let by = group_ai_buckets(&tabs, &collapsed);
+        let red = &by["red"];
+        assert_eq!(
+            red,
+            &vec![
+                ("blocked", vec!["c".to_string()]),
+                ("working", vec!["b".to_string(), "d".to_string()]),
+                ("idle", vec!["a".to_string()]),
+            ]
+        );
+        // open group, loose tab, and a group with no counted status: no summary
+        assert!(!by.contains_key("green"));
+        assert!(!by.contains_key("blue"));
+        assert_eq!(by.len(), 1);
+        assert_eq!(group_ai_tip(red), "Needs input\u{d7}1: c \u{b7} Working\u{d7}2: b, d \u{b7} Idle\u{d7}1: a");
+        let many = vec![("ready", (1..=6).map(|i| i.to_string()).collect())];
+        assert_eq!(group_ai_tip(&many), "Done \u{2014} review\u{d7}6: 1, 2, 3, 4");
     }
 
     #[test]

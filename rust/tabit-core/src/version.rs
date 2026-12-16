@@ -7,7 +7,7 @@ pub const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/ChrisLi826/tabit/";
 
 /// The release codename (docs/releasing.md). Keep it equal to APP_CODENAME
 /// in tabit.py when cutting a release.
-pub const APP_CODENAME: &str = "Turkey Rice + Tangyuan";
+pub const APP_CODENAME: &str = "Turkey Rice + Peanut Soup";
 
 /// "v3.0.3 · Turkey Rice + Tangyuan"; a pre-release says "Develop Preview".
 pub fn version_label(version: &str) -> String {

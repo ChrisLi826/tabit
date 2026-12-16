@@ -208,6 +208,7 @@ impl SavedTab {
         }
         if self.track_cwd {
             m.insert("track_cwd".into(), json!(true));
+            m.insert("sub".into(), json!("")); // the live folder; found again on reload
         }
         Value::Object(m)
     }
@@ -394,7 +395,7 @@ pub fn tmux_capture_pane(session: &str, ansi: bool, back_lines: usize) -> Option
         start_flag = format!("-{back_lines}");
         args.extend(["-S", &start_flag]);
     }
-    let out = Command::new("tmux").args(&args).output().ok()?;
+    let out = Command::new("tmux").args(tmux_sock(session)).args(&args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -409,18 +410,66 @@ pub fn tmux_exact(name: &str) -> String {
     format!("={name}:")
 }
 
+/// AI tabs run on a tmux server of their own, so `tmux kill-server` on the
+/// user's server does not take every agent with it. An ai-* session an older
+/// tabit started stays on the default socket and is still found there.
+pub const TMUX_AI_SOCKET: [&str; 2] = ["-L", "tabit"];
+pub const TMUX_OLD_SOCKET: [&str; 2] = ["-L", "default"];
+/// The scope of the server on TMUX_AI_SOCKET (tabit-tmux.scope holds the old one).
+pub const TMUX_AI_SERVER_UNIT: &str = "tabit-tmux-tabit.scope";
+
+/// Socket args for the tmux session `name` (Python `_tmux_sock`), with
+/// `has(sock)` telling whether the server on `sock` has it.
+///
+/// ai-*: the tabit socket, or the default one while an older tabit's
+/// session still runs there; a new one goes on the tabit socket. Any
+/// other name is the user's own: no args and no probe, as before.
+pub fn tmux_sock_with(name: &str, mut has: impl FnMut(&[&str]) -> bool) -> Vec<String> {
+    if !name.starts_with("ai-") {
+        return Vec::new();
+    }
+    let sock = [TMUX_AI_SOCKET, TMUX_OLD_SOCKET]
+        .into_iter()
+        .find(|s| has(s))
+        .unwrap_or(TMUX_AI_SOCKET);
+    sock.iter().map(|s| s.to_string()).collect()
+}
+
+/// `tmux_sock_with`, asking the real servers.
+pub fn tmux_sock(name: &str) -> Vec<String> {
+    let target = tmux_exact(name);
+    tmux_sock_with(name, |sock| {
+        crate::ai_launch::run_timeout(
+            Command::new("tmux").args(sock).args(["has-session", "-t", &target]),
+            std::time::Duration::from_secs(2),
+        )
+        .is_some_and(|(ok, _)| ok)
+    })
+}
+
+/// Output lines of `tmux ARGS` (stderr too, as `run_timeout` gives it;
+/// tmux writes none when it works); none with no server or on any error.
+pub fn tmux_lines(args: &[&str]) -> Vec<String> {
+    match crate::ai_launch::run_timeout(Command::new("tmux").args(args), std::time::Duration::from_secs(2)) {
+        Some((true, out)) => out.lines().map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Bring a scrolled-up tmux tab back to the bottom before typing into it
 /// from afar (Python `_tmux_unscroll`): in copy mode tmux takes keys as its
 /// own commands, so the text never reaches the program.
 pub fn tmux_unscroll(session: &str) {
     let target = tmux_exact(session);
+    let sock = tmux_sock(session);
     let in_mode = Command::new("tmux")
+        .args(&sock)
         .args(["display-message", "-p", "-t", &target, "#{pane_in_mode}"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
         .unwrap_or(false);
     if in_mode {
-        let _ = Command::new("tmux").args(["send-keys", "-X", "-t", &target, "cancel"]).output();
+        let _ = Command::new("tmux").args(&sock).args(["send-keys", "-X", "-t", &target, "cancel"]).output();
     }
 }
 
@@ -446,6 +495,7 @@ fn tmux_kill_args(session: &str) -> Vec<String> {
 
 pub fn tmux_kill_session(session: &str) {
     let _ = Command::new("tmux")
+        .args(tmux_sock(session))
         .args(tmux_kill_args(session))
         .output();
 }
@@ -774,7 +824,7 @@ pub fn shlex_split(s: &str) -> Option<Vec<String>> {
 /// `sh -c` command, else the plain argv quoted back into one line.
 pub fn ai_inner_cmd(argv: &[String]) -> String {
     if is_sh_c(argv) && argv.len() == 3 {
-        if argv[2].contains("tmux new-session") && runs_local_tmux(&argv[2]) {
+        if argv[2].contains(" new-session ") && runs_local_tmux(&argv[2]) {
             if let Some(toks) = shlex_split(&argv[2]) {
                 let found = toks.iter().position(|t| t == "new-session").and_then(|i| {
                     let j = i + toks[i..].iter().position(|t| t == "-s")?;
@@ -1035,6 +1085,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shell_tabs_save_no_sub() {
+        // Python `_save_sessions`: the sub is the live folder, found on reload
+        let mut t = SavedTab::from_json_value(&json!({
+            "label": "shell", "sub": "~/old", "icon": "utilities-terminal-symbolic",
+            "argv": ["/bin/bash"], "cwd": "/tmp", "track_cwd": true
+        }))
+        .unwrap();
+        assert_eq!(t.to_json_value()["sub"], json!(""));
+        assert_eq!(t.to_json_value()["track_cwd"], json!(true));
+        t.track_cwd = false;
+        assert_eq!(t.to_json_value()["sub"], json!("~/old"));
+    }
+
+    #[test]
     fn tg_string_and_tmux_wrapper_and_note_roundtrip() {
         let ai_json = json!({
             "label": "claude-test",
@@ -1110,6 +1174,66 @@ mod tests {
         assert!(!should_kill_tmux_on_close("ai-claude-1-x", [&other]));
         assert_eq!(tmux_kill_args("ai-x"), ["kill-session", "-t", "=ai-x:"]);
         assert_eq!(tmux_exact("work"), "=work:");
+    }
+
+    /// `tmux_sock_with` with servers that hold `tabit` / `default`: the
+    /// socket it picks and the probes it made.
+    fn sock_on(name: &str, tabit: &[&str], default: &[&str]) -> (Vec<String>, Vec<String>) {
+        let mut asked = Vec::new();
+        let got = tmux_sock_with(name, |sock| {
+            asked.push(sock.join(" "));
+            match sock[1] {
+                "tabit" => tabit.contains(&name),
+                "default" => default.contains(&name),
+                _ => false,
+            }
+        });
+        (got, asked)
+    }
+
+    #[test]
+    fn tmux_sock_finds_the_server_of_an_ai_session() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // the tabit socket first, even when both have it
+        assert_eq!(sock_on("ai-a", &["ai-a"], &["ai-a"]), (v(&["-L", "tabit"]), v(&["-L tabit"])));
+        // an older tabit's session on the default socket
+        assert_eq!(sock_on("ai-a", &[], &["ai-a"]), (v(&["-L", "default"]), v(&["-L tabit", "-L default"])));
+        // nowhere: a new one goes on the tabit socket
+        assert_eq!(sock_on("ai-a", &[], &[]).0, v(&["-L", "tabit"]));
+        // the user's own sessions get no args and no probe
+        for name in ["conn-sn1", "work", "", "x-ai-1"] {
+            assert_eq!(sock_on(name, &[name], &[name]), (vec![], vec![]));
+        }
+    }
+
+    /// tty_shim wraps a tab whose command starts with tmux
+    /// (`spawn_argv_for`): the old and the new AI wrappers both do.
+    #[test]
+    fn shim_takes_old_and_new_wrappers() {
+        let sh = |c: &str| vec!["/bin/sh".to_string(), "-c".to_string(), c.to_string()];
+        let old = "tmux has-session -t =ai-x: 2>/dev/null || tmux new-session -d -s ai-x 'exec claude' ; exec tmux attach-session -t =ai-x:";
+        assert!(runs_local_tmux(old));
+        for scopes in [false, true] {
+            let new = crate::ai_launch::ai_tmux_wrap_with(&sh("exec claude"), "ai-x", scopes, None);
+            assert!(new[2].ends_with(" exec tmux $S attach-session -t =ai-x:"));
+            assert!(runs_local_tmux(&new[2]));
+        }
+    }
+
+    /// Prints what the real servers say, for the live check script (not
+    /// run by default; read-only, and only on a private test TMUX_TMPDIR).
+    #[test]
+    #[ignore]
+    fn print_sockets() {
+        let tmp = std::env::var("TMUX_TMPDIR").unwrap_or_default();
+        if std::env::var_os("TMUX").is_some() || !tmp.starts_with("/tmp/tbt.") {
+            return;
+        }
+        for name in std::env::var("TABIT_SOCK_NAMES").unwrap_or_default().split_whitespace() {
+            println!("SOCK:{name} -> {}", tmux_sock(name).join(" "));
+        }
+        let names: Vec<String> = crate::ai_sessions::tmux_ai_sessions().into_iter().map(|r| r.0).collect();
+        println!("SOCK:ai list: {}", names.join(" "));
     }
 
     #[test]

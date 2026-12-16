@@ -80,6 +80,8 @@ pub struct RemoteSetup {
     fails: u32,
     /// The published link, "" until online.
     url: String,
+    /// The detail last shown on the sidebar label (Python `_remote_detail`).
+    detail: Mutex<String>,
     sock: PathBuf,
     /// The sidebar label (Python `_remote_label`).
     pub label: usize,
@@ -183,6 +185,35 @@ pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(Stri
         tip.push_str(page);
     }
     (markup, tip)
+}
+
+/// The Settings note under the Remote rows (Python `remote_note`). With a
+/// link shown above it, only the fixed part; else the last detail, or how
+/// turning Remote on sets Tailscale up when it is not installed.
+pub fn settings_note(detail: &str, installed: bool, link_shown: bool) -> String {
+    let first = if link_shown {
+        String::new()
+    } else if !detail.is_empty() {
+        format!("{detail}\n")
+    } else if !installed {
+        "Turning this on sets Tailscale up here (it asks first: install, start, log in) if it is not ready. \
+         The phone needs the Tailscale app on the same account.\n"
+            .to_string()
+    } else {
+        "Needs Tailscale on the phone too, logged in to the same account.\n".to_string()
+    };
+    format!(
+        "{first}Only your own login can open it. tabit takes over Tailscale Serve on port 443 of this host. \
+         The link for this computer works without Tailscale."
+    )
+}
+
+impl RemoteSetup {
+    /// For Settings, as it opens: the published link, the step the setup
+    /// waits for (what, page) and the last detail.
+    pub fn for_settings(&self) -> (String, Option<(String, String)>, String) {
+        (self.url.clone(), lock(&self.pending).clone(), lock(&self.detail).clone())
+    }
 }
 
 /// Run `f` with the app on the GTK thread; while the app is borrowed (a
@@ -367,10 +398,20 @@ impl TabitApp {
         }
     }
 
+    /// The server started after an earlier failure: drop that failure from
+    /// the sidebar and Settings (`remote_start` may show nothing new).
+    pub(crate) fn remote_clear_failure(&mut self) {
+        lock(&self.remote.detail).clear();
+        if self.remote.label != 0 {
+            unsafe { gtk_widget_hide(self.remote.label as *mut c_void) };
+        }
+    }
+
     /// Remote is off now (Python `_remote_sync` with want false).
     pub(crate) fn remote_off(&mut self) {
         self.remote.want.store(false, Ordering::Release);
         self.remote_fresh();
+        lock(&self.remote.detail).clear(); // no stale "asking Tailscale..." in Settings
         let should_unpublish = std::mem::take(&mut self.remote.published)
             || std::mem::take(&mut self.remote.tried);
         self.remote.tried = false;
@@ -480,6 +521,10 @@ impl TabitApp {
             // and Remote really stops: the local door and the socket close,
             // as Python's decline turns Remote off
             self.sync_server();
+            // Settings then says why (Python `_remote_fail` keeps it)
+            if let Outcome::Failed { why, .. } = out {
+                *lock(&self.remote.detail) = why;
+            }
             return;
         }
         match out {
@@ -529,11 +574,12 @@ impl TabitApp {
         });
     }
 
-    fn remote_show(&self, state: &str, detail: &str) {
+    pub(crate) fn remote_show(&self, state: &str, detail: &str) {
         let label = self.remote.label as *mut c_void;
         if label.is_null() {
             return;
         }
+        *lock(&self.remote.detail) = detail.to_string();
         let pending = lock(&self.remote.pending).clone();
         let (markup, tip) = label_markup(state, detail, &self.remote.url, pending.as_ref());
         unsafe {
@@ -726,5 +772,20 @@ mod tests {
         assert!(!m.contains("open"));
         let (m, _) = label_markup("off", "declined", "", None);
         assert!(m.ends_with("Remote off") && m.contains("#565f89"));
+    }
+
+    #[test]
+    fn settings_note_follows_python_remote_note() {
+        let tail = "Only your own login can open it. tabit takes over Tailscale Serve on port 443 of this host. \
+                    The link for this computer works without Tailscale.";
+        // not installed: says that turning Remote on sets it up
+        let n = settings_note("", false, false);
+        assert!(n.starts_with("Turning this on sets Tailscale up here (it asks first: install, start, log in)"));
+        assert!(n.ends_with(tail));
+        assert_eq!(settings_note("", true, false), format!("Needs Tailscale on the phone too, logged in to the same account.\n{tail}"));
+        // the last detail wins over both; a link above leaves only the tail
+        assert_eq!(settings_note("Tailscale is not installed (setup declined)", false, false),
+                   format!("Tailscale is not installed (setup declined)\n{tail}"));
+        assert_eq!(settings_note("anything", false, true), tail);
     }
 }

@@ -8,6 +8,7 @@ use crate::note_tools::{
     json_format, md_to_html, opens_full_width, result_too_big, yaml_browser_doc, yaml_parse,
 };
 use libc::{c_int, c_void};
+use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,15 @@ pub struct NotePane {
     /// such a note is read-only and never written back.
     pub unloaded: Option<&'static str>,
     preview_pos_set: Cell<bool>,
+}
+
+/// The note font from settings: the terminal font family and size
+/// (Python `term_font` / `term_font_size`, "Monospace" 12 by default).
+pub fn note_font(s: &Map<String, Value>) -> (String, i64) {
+    let family = s.get("term_font").and_then(|v| v.as_str()).unwrap_or("Monospace");
+    // Python may save the size as a float (12.0)
+    let size = s.get("term_font_size").and_then(|v| v.as_f64()).map(|f| f.round() as i64).unwrap_or(12);
+    (family.to_string(), size)
 }
 
 /// A note menu entry: label and the NotePane method it runs.
@@ -370,6 +380,16 @@ impl NotePane {
         });
 
         note
+    }
+
+    /// Show the note in `family` at `size` pt (Python `_apply_editor_font`).
+    pub fn set_font(&self, family: &str, size: i64) {
+        crate::settings_extra::set_widget_font(self.editor, family, size);
+    }
+
+    /// Wrap long lines or not (Python `_apply_note_wrap_setting`).
+    pub fn set_wrap(&self, wrap: bool) {
+        unsafe { gtk_text_view_set_wrap_mode(self.editor, if wrap { GTK_WRAP_WORD_CHAR } else { GTK_WRAP_NONE }) };
     }
 
     pub fn text(&self) -> String {
@@ -1032,7 +1052,34 @@ mod tests {
         unloaded_and_binary_notes_are_never_written_back();
         transforms_replace_the_selection_or_whole_note();
         find_prev_and_next_walk_matches();
+        set_wrap_rewraps_an_open_note();
         terminal_links_and_webkit_smoke();
+    }
+
+    fn set_wrap_rewraps_an_open_note() {
+        extern "C" {
+            fn gtk_text_view_get_wrap_mode(v: *mut c_void) -> c_int;
+        }
+        let n = NotePane::new(None, true, false);
+        assert_eq!(unsafe { gtk_text_view_get_wrap_mode(n.editor) }, GTK_WRAP_WORD_CHAR as c_int);
+        n.set_wrap(false);
+        assert_eq!(unsafe { gtk_text_view_get_wrap_mode(n.editor) }, GTK_WRAP_NONE as c_int);
+        n.set_wrap(true);
+        assert_eq!(unsafe { gtk_text_view_get_wrap_mode(n.editor) }, GTK_WRAP_WORD_CHAR as c_int);
+        // the font call runs on a live editor
+        n.set_font("DejaVu Sans Mono", 14);
+    }
+
+    #[test]
+    fn note_font_follows_the_terminal_font() {
+        let mut s = Map::new();
+        assert_eq!(note_font(&s), ("Monospace".to_string(), 12));
+        s.insert("term_font".into(), serde_json::json!("Fira Code"));
+        s.insert("term_font_size".into(), serde_json::json!(15));
+        assert_eq!(note_font(&s), ("Fira Code".to_string(), 15));
+        // a size Python saved as a float
+        s.insert("term_font_size".into(), serde_json::json!(13.0));
+        assert_eq!(note_font(&s), ("Fira Code".to_string(), 13));
     }
 
     fn terminal_links_and_webkit_smoke() {

@@ -44,6 +44,11 @@ class TestKillRowTmuxSession(unittest.TestCase):
         self.win._shutting_down = False
         self.rows = []                      # the other tabs open in tabit
         self.win._session_rows = lambda: self.rows
+        # the socket probe is tested in test_tmux_socket.py
+        p = mock.patch("tabit._tmux_sock",
+                       lambda n: ["-L", "tabit"] if n.startswith("ai-") else [])
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_kills_named_session(self):
         row = _FakeRow(["tmux", "attach-session", "-t", "ai-dev"])
@@ -52,7 +57,7 @@ class TestKillRowTmuxSession(unittest.TestCase):
             run.assert_called_once()
             args = run.call_args[0][0]
             # "=ai-dev:" is the exact name: a bare "ai-dev" would hit "ai-dev2"
-            self.assertEqual(args, ["tmux", "kill-session", "-t", "=ai-dev:"])
+            self.assertEqual(args, ["tmux", "-L", "tabit", "kill-session", "-t", "=ai-dev:"])
         self.assertTrue(row._tmux_session_killed)
 
     def test_kills_the_session_the_tab_started_in(self):
@@ -61,7 +66,8 @@ class TestKillRowTmuxSession(unittest.TestCase):
         row._live_tmux = "ai-S"
         with mock.patch("tabit.subprocess.run") as run:
             Tabit._kill_row_tmux_session(self.win, row)
-            self.assertEqual(run.call_args[0][0], ["tmux", "kill-session", "-t", "=ai-S:"])
+            self.assertEqual(run.call_args[0][0],
+                             ["tmux", "-L", "tabit", "kill-session", "-t", "=ai-S:"])
         row = _FakeRow(["tmux", "new-session", "-A", "-s", "ai-S"])
         row._live_tmux = None               # started as a plain shell
         with mock.patch("tabit.subprocess.run") as run:

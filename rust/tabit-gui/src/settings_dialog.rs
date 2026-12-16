@@ -547,10 +547,17 @@ where
             cstr("Temporarily apply theme to terminals, notes, and UI for preview. Click Save to keep changes.").as_ptr(),
         )
     };
-    connect_void(preview_btn, "clicked", move || {
-        let key = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_theme)) };
-        crate::settings_extra::preview_theme(&key, orig_ui as i32);
-    });
+    {
+        let size_e = std::rc::Rc::clone(&size_e);
+        connect_void(preview_btn, "clicked", move || {
+            let key = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_theme)) };
+            let font = combo_entry_text(fonts_cb);
+            let font = if font.is_empty() { "Monospace".to_string() } else { font };
+            let e = size_e.get();
+            let sz = if e.is_null() { 12 } else { spin_value(e, 12, 6, 28) };
+            crate::settings_extra::preview_theme(&key, orig_ui as i32, &font, sz);
+        });
+    }
     let theme_box = hrow("Color theme template:", combo_theme, true);
     unsafe { gtk_box_pack_start(theme_box, preview_btn, 0, 0, 0) };
     let (ui_spin, ui_e) = custom_spin(orig_ui, 6, 24, 4, std::rc::Rc::clone(&update_preview));
@@ -678,10 +685,19 @@ where
         .unwrap_or_default();
     let ts_alive = crate::remote_panel::build(remote_box, dlg, sock);
     let local_link = crate::settings_extra::local_link_row();
-    let remote_note = crate::ui_util::hint_label(
-        "Needs Tailscale on the phone too, logged in to the same account.\nOnly your own login can open it. tabit takes \
-         over Tailscale Serve on port 443 of this host. The link for this computer works without Tailscale.",
-    );
+    // as the dialog opens (it does not follow later changes), like Python
+    let (rem_url, rem_pending, rem_detail) = crate::chrome::app_rc()
+        .and_then(|a| a.try_borrow().ok().map(|b| b.remote.for_settings()))
+        .unwrap_or_default();
+    let pending_link = rem_pending
+        .as_ref()
+        .filter(|_| rem_url.is_empty())
+        .map(|(what, page)| crate::settings_extra::pending_link_row(what, page));
+    let remote_note = crate::ui_util::hint_label(&crate::remote_setup::settings_note(
+        &rem_detail,
+        tabit_server::tailscale::installed(&tabit_server::tailscale::SystemRunner),
+        !rem_url.is_empty() || pending_link.is_some(),
+    ));
     unsafe {
         uf::gtk_widget_set_margin_start(remote_note, 22);
         uf::gtk_label_set_line_wrap(remote_note, 1);
@@ -890,6 +906,7 @@ where
         ),
         ("Remote", {
             let mut v = vec![chk_rem, chk_send, chk_files, remote_box];
+            v.extend(pending_link);
             v.extend(local_link);
             v.extend([remote_note, uploads.lbl, uploads.row]);
             v
@@ -994,8 +1011,9 @@ where
                 on_save(&merged);
             }
         }
-        // Cancel / Restart: the previewed theme goes back
-        crate::settings_extra::preview_theme(&orig_theme, orig_ui as i32);
+        // Cancel / Restart: the previewed theme and note font go back
+        let (orig_font, orig_sz) = crate::note::note_font(&cur);
+        crate::settings_extra::preview_theme(&orig_theme, orig_ui as i32, &orig_font, orig_sz);
     }
     uploads.close();
     crate::remote_panel::close(&ts_alive);
