@@ -1897,7 +1897,7 @@ impl TabitApp {
                         ),
                     );
                 }
-                app.borrow_mut().create_ai_tab(saved, launch);
+                app.borrow_mut().create_ai_tab(saved, launch, true);
             }
         }
     }
@@ -1964,7 +1964,22 @@ impl TabitApp {
     }
 
     pub(crate) fn create_and_focus_tab(&mut self, saved: SavedTab) -> String {
+        self.create_tab_placed(saved, true)
+    }
+
+    /// Python `_place_tab_row`: a new tab goes right under the focused one,
+    /// and (`join_group`, a tab opened here, not from the phone) into its
+    /// group too, which opens if it was folded.
+    fn create_tab_placed(&mut self, mut saved: SavedTab, join_group: bool) -> String {
+        let anchor = self.active_tab.as_deref().and_then(|a| self.tabs.iter().position(|t| t.id == a));
+        if join_group && saved.color.is_none() {
+            if let Some(c) = anchor.and_then(|i| self.tabs[i].saved.color.clone()) {
+                self.collapsed_groups.remove(&c);
+                saved.color = Some(c);
+            }
+        }
         let id = self.add_tab(saved, true);
+        move_last_after(&mut self.tabs, anchor);
         self.rebuild_sidebar();
         if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
             unsafe { gtk_list_box_select_row(self.listbox, row) };
@@ -2409,8 +2424,9 @@ impl TabitApp {
         let mut saved = self.build_saved_tab_from_api(body, &opts, account_cli.as_deref(), bypass, connect);
         let launch = saved.extra.remove("launch_argv").and_then(|v| serde_json::from_value::<Vec<String>>(v).ok());
         let id = match launch {
-            Some(launch) => self.create_ai_tab(saved, launch),
-            None => self.create_and_focus_tab(saved),
+            // opened from the phone: the page picks the group (Python)
+            Some(launch) => self.create_ai_tab(saved, launch, false),
+            None => self.create_tab_placed(saved, false),
         };
         (200, json!({ "ok": true, "id": id }))
     }
@@ -2570,9 +2586,9 @@ impl TabitApp {
 
     /// Open a new AI tab that runs `launch` now; `saved.argv` is what it
     /// keeps for the next time tabit opens it (Python `launch_argv`).
-    pub(crate) fn create_ai_tab(&mut self, mut saved: SavedTab, launch: Vec<String>) -> String {
+    pub(crate) fn create_ai_tab(&mut self, mut saved: SavedTab, launch: Vec<String>, join_group: bool) -> String {
         let stored = std::mem::replace(&mut saved.argv, launch);
-        let id = self.create_and_focus_tab(saved);
+        let id = self.create_tab_placed(saved, join_group);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.saved.argv = stored;
         }
@@ -4165,6 +4181,17 @@ pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>)
     .collect()
 }
 
+/// Move the last item to just after `anchor` (a new tab under the focused
+/// one); with no anchor, or the anchor already last, it stays at the end.
+fn move_last_after<T>(v: &mut Vec<T>, anchor: Option<usize>) {
+    if let Some(i) = anchor {
+        if i + 1 < v.len().saturating_sub(1) {
+            let last = v.pop().expect("not empty");
+            v.insert(i + 1, last);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4318,6 +4345,22 @@ mod tests {
         }
         assert!(!one(json!("nightly")));
         assert!(!one(json!(true)));
+    }
+
+    #[test]
+    fn a_new_tab_goes_under_the_focused_one() {
+        let mut v = vec!["a", "b", "c", "new"];
+        move_last_after(&mut v, Some(0));
+        assert_eq!(v, ["a", "new", "b", "c"]);
+        let mut v = vec!["a", "b", "c", "new"];
+        move_last_after(&mut v, Some(2));
+        assert_eq!(v, ["a", "b", "c", "new"], "under the last one: stays last");
+        let mut v = vec!["a", "new"];
+        move_last_after(&mut v, None);
+        assert_eq!(v, ["a", "new"], "nothing focused: at the end");
+        let mut v = vec!["new"];
+        move_last_after(&mut v, Some(0));
+        assert_eq!(v, ["new"]);
     }
 
     #[test]
