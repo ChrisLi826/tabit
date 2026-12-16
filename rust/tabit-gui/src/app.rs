@@ -4333,7 +4333,7 @@ mod tests {
         };
         let (code, v) = update_check_reply("2.5.0", "develop", Ok(Some((rel("v3.0.0-dev.1", "v3.0.0-dev.1 · Tofu"), None))));
         assert_eq!(code, 200);
-        assert_eq!(v["current"], "v2.5.0 · Turkey Rice + Tangyuan");
+        assert_eq!(v["current"], format!("v2.5.0 · {}", tabit_core::version::APP_CODENAME));
         assert_eq!(v["latest"], "v3.0.0-dev.1 · Tofu");
         assert_eq!(v["tag"], "v3.0.0-dev.1");
         assert_eq!(v["channel"], "develop");
