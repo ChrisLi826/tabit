@@ -197,7 +197,7 @@ class TestFoundSession(unittest.TestCase):
     def test_hunt_scan_uses_the_tmux_pane(self):
         row = object()
         link = "/x/antigravity-cli/conversations/%s.db" % SID
-        out = mock.Mock(stdout="ai-agy-x 70\nother 80\n")
+        out = mock.Mock(stdout="ai-agy-x 70\nother 80\n", returncode=0)
         with mock.patch.object(tabit.subprocess, "run", return_value=out), \
                 mock.patch.object(Tabit, "_proc_children",
                                   staticmethod(lambda: {})), \

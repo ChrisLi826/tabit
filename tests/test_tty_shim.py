@@ -52,10 +52,18 @@ class TestGuard(unittest.TestCase):
             ["/bin/sh", "-c", "cd /tmp || exit 1; exec grok"], "ai-x")
         wrapped = _guard_tmux_client(argv)
         self.assertIn("tty_shim.py", wrapped[2])
-        self.assertIn("exec tmux attach-session ", argv[2])
+        self.assertIn("exec tmux $S attach-session ", argv[2])
+        self.assertIn("tty_shim.py tmux $S attach-session ", wrapped[2])
         self.assertNotIn("tty_shim.py", argv[2])
         # wrapping again does not stack filters
         self.assertEqual(_guard_tmux_client(wrapped), wrapped)
+
+    def test_wraps_a_wrapper_an_older_tabit_saved(self):
+        argv = ["/bin/sh", "-c", "tmux has-session -t =ai-x: 2>/dev/null"
+                " || tmux new-session -d -s ai-x 'exec grok' ;"
+                " exec tmux attach-session -t =ai-x:"]
+        self.assertIn("tty_shim.py tmux attach-session -t =ai-x:",
+                      _guard_tmux_client(argv)[2])
 
     def test_wraps_a_plain_tmux_client(self):
         argv = ["tmux", "new-session", "-A", "-s", "demo"]
