@@ -258,6 +258,10 @@
       "english": "Stinky Tofu + Pig's Blood Cake"
     },
     {
+      "version": "v2.5.0.5",
+      "english": "Stinky Tofu + Pig's Blood Cake"
+    },
+    {
       "version": "v3.0.3",
       "english": "Turkey Rice + Tangyuan"
     },
@@ -271,6 +275,10 @@
     },
     {
       "version": "v3.0.6",
+      "english": "Turkey Rice + Chicken Cutlet"
+    },
+    {
+      "version": "v3.0.6.1",
       "english": "Turkey Rice + Chicken Cutlet"
     }
   ]
