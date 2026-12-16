@@ -721,6 +721,17 @@ impl crate::app::TabitApp {
     /// new ready needs a new busy turn.
     pub(crate) fn remote_ack(&mut self, idx: usize) {
         let t = &mut self.tabs[idx];
+        if t.ai_tracker.unseen {
+            // the reply beside background work is seen; the work still runs,
+            // so the status stays and only its ✔ and its card go
+            t.ai_tracker.unseen = false;
+            if t.last_status == "background" {
+                crate::groups_ui::set_agent_status(t.status_lbl, "background");
+                let id = t.id.clone();
+                self.toasts_tab_shown(&id);
+            }
+            return;
+        }
         if t.last_status != "ready" {
             return;
         }

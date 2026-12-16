@@ -22,6 +22,19 @@ type PtrRetIntFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type PtrBoolFn = unsafe extern "C" fn(*mut c_void, c_int);
 type PtrFn = unsafe extern "C" fn(*mut c_void);
 type FindSearchFn = unsafe extern "C" fn(*mut c_void, *const c_char, u32, c_uint);
+type AsyncReadyFn = unsafe extern "C" fn(source: *mut c_void, res: *mut c_void, data: *mut c_void);
+type EvalJsFn = unsafe extern "C" fn(
+    view: *mut c_void,
+    script: *const c_char,
+    length: isize,
+    world: *const c_char,
+    source_uri: *const c_char,
+    cancellable: *mut c_void,
+    callback: AsyncReadyFn,
+    data: *mut c_void,
+);
+type EvalJsFinishFn = unsafe extern "C" fn(view: *mut c_void, res: *mut c_void, err: *mut *mut c_void) -> *mut c_void;
+type PtrRetOwnedStrFn = unsafe extern "C" fn(*mut c_void) -> *mut c_char;
 
 struct WebKitSyms {
     _lib: OptionalLib,
@@ -44,6 +57,9 @@ struct WebKitSyms {
     find_prev_fn: Option<PtrFn>,
     find_finish_fn: Option<PtrFn>,
     find_text_fn: Option<PtrRetStrFn>,
+    eval_js_fn: Option<EvalJsFn>,
+    eval_js_finish_fn: Option<EvalJsFinishFn>,
+    js_to_string_fn: Option<PtrRetOwnedStrFn>,
 }
 
 /// Look up an optional symbol and cast it to a function pointer type.
@@ -82,6 +98,10 @@ fn webkit_syms() -> Option<&'static WebKitSyms> {
                 find_prev_fn: sym(&lib, "webkit_find_controller_search_previous"),
                 find_finish_fn: sym(&lib, "webkit_find_controller_search_finish"),
                 find_text_fn: sym(&lib, "webkit_find_controller_get_search_text"),
+                // WebKit 2.40+; jsc_* comes from JavaScriptCore, which WebKit loads
+                eval_js_fn: sym(&lib, "webkit_web_view_evaluate_javascript"),
+                eval_js_finish_fn: sym(&lib, "webkit_web_view_evaluate_javascript_finish"),
+                js_to_string_fn: sym(&lib, "jsc_value_to_string"),
                 _lib: lib,
             })
         }
@@ -291,6 +311,48 @@ impl WebKitPreview {
     }
 }
 
+/// The Rust side of one `evaluate_javascript` call.
+type JsDone = Box<dyn FnOnce(Option<String>)>;
+
+unsafe extern "C" fn js_done(source: *mut c_void, res: *mut c_void, data: *mut c_void) {
+    let done = Box::from_raw(data as *mut JsDone);
+    let out = webkit_syms().and_then(|syms| {
+        let (finish, to_string) = (syms.eval_js_finish_fn?, syms.js_to_string_fn?);
+        let mut err: *mut c_void = ptr::null_mut();
+        let value = finish(source, res, &mut err);
+        if !err.is_null() {
+            crate::gtk::g_error_free(err);
+        }
+        if value.is_null() {
+            return None;
+        }
+        let raw = to_string(value);
+        let s = c_str_lossy(raw);
+        if !raw.is_null() {
+            crate::gtk::g_free(raw as *mut c_void);
+        }
+        crate::gtk::g_object_unref(value);
+        Some(s)
+    });
+    crate::events::guarded("evaluate_javascript", (), move || done(out));
+}
+
+impl WebKitPreview {
+    /// Run `script` in a script world of its own (the page's scripts may
+    /// be off) and hand its result, as text, to `done`; None on an error.
+    /// False when this WebKit cannot (older than 2.40): `done` never runs.
+    pub fn evaluate_js(&self, script: &str, world: &str, done: impl FnOnce(Option<String>) + 'static) -> bool {
+        let Some(syms) = webkit_syms() else { return false };
+        let (Some(eval), Some(_), Some(_)) = (syms.eval_js_fn, syms.eval_js_finish_fn, syms.js_to_string_fn) else {
+            return false;
+        };
+        let data = Box::into_raw(Box::new(Box::new(done) as JsDone)) as *mut c_void;
+        let (cs, cw) = (cstr(script), cstr(world));
+        unsafe { eval(self.webview, cs.as_ptr(), -1, cw.as_ptr(), ptr::null(), ptr::null_mut(), js_done, data) };
+        true
+    }
+}
+
 impl Drop for WebKitPreview {
     fn drop(&mut self) {
         if !self.webview.is_null() {
@@ -311,6 +373,7 @@ type NoArgPtrFn = unsafe extern "C" fn() -> *mut c_void;
 type GetByNameFn = unsafe extern "C" fn(mgr: *mut c_void, name: *const c_char) -> *mut c_void;
 type GuessLangFn = unsafe extern "C" fn(mgr: *mut c_void, file: *const c_char, ctype: *const c_char) -> *mut c_void;
 type BufSetFn = unsafe extern "C" fn(buf: *mut c_void, obj: *mut c_void);
+type SearchContextNewFn = unsafe extern "C" fn(buf: *mut c_void, settings: *mut c_void) -> *mut c_void;
 
 struct SourceViewSyms {
     _lib: OptionalLib,
@@ -325,6 +388,18 @@ struct SourceViewSyms {
     lang_mgr: Option<NoArgPtrFn>,
     guess_lang: Option<GuessLangFn>,
     set_lang: Option<BufSetFn>,
+    get_lang: Option<PtrRetPtrFn>,
+    lang_by_id: Option<GetByNameFn>,
+    hl_line: Option<ViewBoolFn>,
+    begin_not_undoable: Option<PtrFn>,
+    end_not_undoable: Option<PtrFn>,
+    search_settings_new: Option<NoArgPtrFn>,
+    search_context_new: Option<SearchContextNewFn>,
+    search_set_text: Option<PtrStrFn>,
+    search_set_case: Option<PtrBoolFn>,
+    search_set_word: Option<PtrBoolFn>,
+    search_set_wrap: Option<PtrBoolFn>,
+    search_set_highlight: Option<PtrBoolFn>,
 }
 
 fn source_view_syms() -> Option<&'static SourceViewSyms> {
@@ -355,6 +430,18 @@ fn source_view_syms() -> Option<&'static SourceViewSyms> {
                 lang_mgr: f("gtk_source_language_manager_get_default").map(|p| std::mem::transmute::<*mut c_void, NoArgPtrFn>(p)),
                 guess_lang: f("gtk_source_language_manager_guess_language").map(|p| std::mem::transmute::<*mut c_void, GuessLangFn>(p)),
                 set_lang: f("gtk_source_buffer_set_language").map(|p| std::mem::transmute::<*mut c_void, BufSetFn>(p)),
+                get_lang: sym(&lib, "gtk_source_buffer_get_language"),
+                lang_by_id: sym(&lib, "gtk_source_language_manager_get_language"),
+                hl_line: sym(&lib, "gtk_source_view_set_highlight_current_line"),
+                begin_not_undoable: sym(&lib, "gtk_source_buffer_begin_not_undoable_action"),
+                end_not_undoable: sym(&lib, "gtk_source_buffer_end_not_undoable_action"),
+                search_settings_new: sym(&lib, "gtk_source_search_settings_new"),
+                search_context_new: sym(&lib, "gtk_source_search_context_new"),
+                search_set_text: sym(&lib, "gtk_source_search_settings_set_search_text"),
+                search_set_case: sym(&lib, "gtk_source_search_settings_set_case_sensitive"),
+                search_set_word: sym(&lib, "gtk_source_search_settings_set_at_word_boundaries"),
+                search_set_wrap: sym(&lib, "gtk_source_search_settings_set_wrap_around"),
+                search_set_highlight: sym(&lib, "gtk_source_search_context_set_highlight"),
                 _lib: lib,
             })
         }
@@ -392,17 +479,126 @@ pub fn new_note_editor_widget() -> (*mut c_void, bool) {
     (unsafe { crate::gtk::gtk_text_view_new() }, false)
 }
 
-/// Syntax colours for a note from its file name (Python
-/// `LanguageManager.guess_language`); no-op without GtkSourceView.
-#[allow(clippy::not_unsafe_ptr_arg_deref)] // a GTK widget handed to GTK, never read here
-pub fn note_editor_set_language(view: *mut c_void, path: &str) {
-    let Some(syms) = source_view_syms() else { return };
-    if let (Some(mgr), Some(guess), Some(set)) = (syms.lang_mgr, syms.guess_lang, syms.set_lang) {
+/// The language GtkSourceView guesses from a file name (NULL when none,
+/// or without GtkSourceView). Languages belong to the default manager and
+/// live for good, so the pointer needs no ref.
+pub fn note_guess_language(path: &str) -> *mut c_void {
+    let Some(syms) = source_view_syms() else { return ptr::null_mut() };
+    match (syms.lang_mgr, syms.guess_lang) {
+        (Some(mgr), Some(guess)) if !path.is_empty() => unsafe { guess(mgr(), cstr(path).as_ptr(), ptr::null()) },
+        _ => ptr::null_mut(),
+    }
+}
+
+/// A language by its id, such as "json" (NULL when unknown).
+pub fn note_language_by_id(id: &str) -> *mut c_void {
+    let Some(syms) = source_view_syms() else { return ptr::null_mut() };
+    match (syms.lang_mgr, syms.lang_by_id) {
+        (Some(mgr), Some(get)) => unsafe { get(mgr(), cstr(id).as_ptr()) },
+        _ => ptr::null_mut(),
+    }
+}
+
+/// The buffer's language. `buf` must be a GtkSourceBuffer.
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // a GTK object handed to GTK, never read here
+pub fn note_buffer_language(buf: *mut c_void) -> *mut c_void {
+    match source_view_syms().and_then(|s| s.get_lang) {
+        Some(get) => unsafe { get(buf) },
+        None => ptr::null_mut(),
+    }
+}
+
+/// Set the buffer's language; NULL turns syntax colours off. `buf` must
+/// be a GtkSourceBuffer.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn note_buffer_set_language(buf: *mut c_void, lang: *mut c_void) {
+    if let Some(set) = source_view_syms().and_then(|s| s.set_lang) {
+        unsafe { set(buf, lang) }
+    }
+}
+
+/// The current-line highlight on or off. `view` must be a GtkSourceView.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn note_view_highlight_line(view: *mut c_void, on: bool) {
+    if let Some(f) = source_view_syms().and_then(|s| s.hl_line) {
+        unsafe { f(view, c_int::from(on)) }
+    }
+}
+
+/// Run `f` as a change undo cannot step back over (a file loaded in).
+/// `buf` must be a GtkSourceBuffer; without GtkSourceView `f` just runs.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn note_not_undoable(buf: *mut c_void, f: impl FnOnce()) {
+    let pair = source_view_syms().and_then(|s| s.begin_not_undoable.zip(s.end_not_undoable));
+    if let Some((begin, _)) = pair {
+        unsafe { begin(buf) };
+    }
+    f();
+    if let Some((_, end)) = pair {
+        unsafe { end(buf) };
+    }
+}
+
+/// A GtkSourceView search on a buffer: it marks every match while
+/// highlight is on, and follows edits by itself (Python
+/// `GtkSource.SearchContext`).
+pub struct NoteSearch {
+    settings: *mut c_void,
+    context: *mut c_void,
+}
+
+impl NoteSearch {
+    /// `buf` must be a GtkSourceBuffer. None without GtkSourceView.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn new(buf: *mut c_void) -> Option<Self> {
+        let syms = source_view_syms()?;
+        let (new_settings, new_context) = (syms.search_settings_new?, syms.search_context_new?);
         unsafe {
-            let lang = guess(mgr(), cstr(path).as_ptr(), ptr::null());
-            if !lang.is_null() {
-                set(crate::gtk::gtk_text_view_get_buffer(view), lang);
+            let settings = new_settings();
+            if settings.is_null() {
+                return None;
             }
+            let context = new_context(buf, settings);
+            if context.is_null() {
+                crate::gtk::g_object_unref(settings);
+                return None;
+            }
+            if let Some(wrap) = syms.search_set_wrap {
+                wrap(settings, 1);
+            }
+            Some(Self { settings, context })
+        }
+    }
+
+    /// The text to mark; empty marks nothing.
+    pub fn set_text(&self, text: &str) {
+        if let Some(f) = source_view_syms().and_then(|s| s.search_set_text) {
+            let cs = cstr(text);
+            unsafe { f(self.settings, if text.is_empty() { ptr::null() } else { cs.as_ptr() }) }
+        }
+    }
+
+    pub fn set_options(&self, case: bool, word: bool, highlight: bool) {
+        let Some(syms) = source_view_syms() else { return };
+        unsafe {
+            if let Some(f) = syms.search_set_case {
+                f(self.settings, c_int::from(case));
+            }
+            if let Some(f) = syms.search_set_word {
+                f(self.settings, c_int::from(word));
+            }
+            if let Some(f) = syms.search_set_highlight {
+                f(self.context, c_int::from(highlight));
+            }
+        }
+    }
+}
+
+impl Drop for NoteSearch {
+    fn drop(&mut self) {
+        unsafe {
+            crate::gtk::g_object_unref(self.context);
+            crate::gtk::g_object_unref(self.settings);
         }
     }
 }

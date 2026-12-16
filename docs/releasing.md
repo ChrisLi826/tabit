@@ -83,8 +83,10 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
 tabit 2 lives on the `release/v2` branch (worktree `/home/chris/tabit-v2`)
 and is what the **Python** release channel installs.
 
-- When a change also lands in tabit 2's `tabit.py`, release tabit 2 too,
-  together with the tabit 3 release that carries it.
+- tabit 2 gets fixes only when they are needed: a bug that loses data,
+  a security problem, or one that breaks the Python channel itself (user
+  rule, 2026-12-16). Other fixes go to tabit 3 only. When a tabit 2 fix is
+  made, release it together with the tabit 3 release that carries it.
 - A tabit 2 fix is a hotfix: bump the 4th digit and keep its whole name
   (`v2.5.0.3` → `v2.5.0.4`). Record it with
   `python3 scripts/release-codename.py record vX.Y.Z.W --name "..." --force`

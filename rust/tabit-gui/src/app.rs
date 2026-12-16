@@ -70,6 +70,8 @@ extern "C" {
     fn gtk_menu_item_set_submenu(item: *mut c_void, submenu: *mut c_void);
     fn gtk_widget_set_sensitive(widget: *mut c_void, sensitive: c_int);
     fn gtk_list_box_unselect_all(listbox: *mut c_void);
+    fn gtk_window_get_focus(win: *mut c_void) -> *mut c_void;
+    fn gtk_widget_is_ancestor(widget: *mut c_void, ancestor: *mut c_void) -> c_int;
 }
 
 /// What a sleeping AI tab shows under its name (Python `_ai_mark_asleep`).
@@ -166,6 +168,11 @@ pub struct TabEntry {
     pub box_back: Option<std::time::Instant>,
     /// The size a phone gave its pane, and the one to give back.
     pub phone_room: crate::session::PhoneRoom,
+    /// Opened from sessions.json at start (Python `_restored`).
+    pub restored: bool,
+    /// A restored tab whose program failed at once: it stays in
+    /// sessions.json to be tried again (Python `_died_young`).
+    pub died_young: bool,
 }
 
 impl TabEntry {
@@ -461,6 +468,7 @@ impl TabitApp {
         // (--no-remote) skip it: no GitHub call, no dialog.
         if !no_remote {
             crate::update_dialog::weekly_check();
+            crate::session::prefetch_connect_lists();
         }
     }
 
@@ -696,6 +704,9 @@ impl TabitApp {
                 let exited = s.saved_exited();
                 let deferred = s.asleep || exited;
                 let id = self.add_tab(s, !deferred);
+                if let Some(t) = self.tabs.last_mut() {
+                    t.restored = true;
+                }
                 if exited {
                     self.mark_exited(&id);
                 }
@@ -823,6 +834,8 @@ impl TabitApp {
             typing_queue: None,
             box_back: None,
             phone_room: Default::default(),
+            restored: false,
+            died_young: false,
         });
         id
     }
@@ -857,12 +870,17 @@ impl TabitApp {
         glue::attach_terminal(&pane.term);
 
         let id_exit = id.to_string();
-        connect_int(pane.term.as_ptr(), "child-exited", move |_status| {
+        // Python `_spawned_at`: each start of the program
+        let born = std::time::Instant::now();
+        connect_int(pane.term.as_ptr(), "child-exited", move |status| {
             // a terminal freed on quit says its child exited too: skip it
             // then, its row is already destroyed (app_rc gives None)
             let Some(rc) = crate::chrome::app_rc() else { return };
             let Ok(mut app) = rc.try_borrow_mut() else { return };
             app.mark_exited(&id_exit);
+            if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id_exit && t.exited) {
+                t.died_young = died_young(t.restored && !t.saved.is_ai(), status, born.elapsed());
+            }
         });
 
         if saved.is_ai() {
@@ -924,6 +942,7 @@ impl TabitApp {
     pub fn rebuild_sidebar(&mut self) {
         // a group's tabs sit together (groups_ui)
         self.normalize_group_order();
+        self.prune_unused_groups();
         // the rows go out and come back: the selection is cleared on the
         // way out (listbox_clear says why) and the same row selected again
         // below. A header is built anew, so it is found by its colour.
@@ -945,10 +964,7 @@ impl TabitApp {
 
         let mut seen_groups: HashSet<String> = HashSet::new();
         for t in &self.tabs {
-            let matches_filter = filter.is_empty()
-                || t.saved.label.to_ascii_lowercase().contains(&filter)
-                || crate::chrome::shown_sub(&t.saved).to_ascii_lowercase().contains(&filter);
-            if !matches_filter {
+            if !matches_filter(&t.saved, &filter) {
                 continue;
             }
             if let Some(ref color) = t.saved.color {
@@ -989,22 +1005,45 @@ impl TabitApp {
         self.refresh_group_ai_summaries();
     }
 
+    /// Python `_set_group_collapsed`: a fold always lands on the header,
+    /// so no hidden tab stays selected; an unfold keeps what was selected
+    /// (the list rebuild selects it again).
     pub fn toggle_group_collapse(&mut self, color: &str) {
-        if !self.collapsed_groups.remove(color) {
+        let folding = !self.collapsed_groups.remove(color);        if folding {
             self.collapsed_groups.insert(color.to_string());
         }
         self.save_state_soon();
         self.rebuild_sidebar();
+        // the rebuilt header is a new row: it takes the keyboard again, so
+        // a next Space or Enter folds it back
+        if folding || self.sidebar_selection().1.as_deref() == Some(color) {
+            self.select_header(color);
+        }
     }
 
     pub fn on_row_selected(&mut self, row: *mut c_void) {
         let Some(idx) = self.tabs.iter().position(|t| t.row == row) else {
-            // a group header: Python drops the Ctrl+click marks here too
+            // a group header: Python drops the Ctrl+click marks here too,
+            // and gives the list the keyboard for rename / Space / Enter
             if !self.chrome.picked.is_empty() {
                 self.clear_marks();
             }
+            unsafe { gtk_widget_grab_focus(row) };
             return;
         };
+        // a member of a folded group (shown by the filter) opens its group;
+        // the list is in its row-selected signal, so rebuild from idle
+        if let Some(c) = self.tabs[idx].saved.color.clone().filter(|c| self.collapsed_groups.contains(c)) {
+            self.collapsed_groups.remove(&c);
+            self.save_state_soon();
+            idle_add(|| {
+                if let Some(app) = crate::chrome::app_rc() {
+                    if let Ok(mut m) = app.try_borrow_mut() {
+                        m.rebuild_sidebar();
+                    }
+                }
+            });
+        }
         let id = self.tabs[idx].id.clone();
         self.chrome_tab_shown(&id);
         self.mount_tab(&id);
@@ -1023,6 +1062,7 @@ impl TabitApp {
             } else if !self.tabs[idx].started && self.tabs[idx].content.is_none() && !self.tabs[idx].exited {
                 self.tabs[idx].saved.asleep = false;
                 self.tabs[idx].exited = false;
+                self.tabs[idx].died_young = false;
                 remove_class(self.tabs[idx].row, "dead");
                 let tp = self.build_and_spawn_terminal(&self.tabs[idx].id, &self.tabs[idx].saved);
                 self.tabs[idx].content = Some(TabContent::Terminal(tp));
@@ -1103,6 +1143,10 @@ impl TabitApp {
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        // read before the row goes (Python `was_selected`)
+        let (sel_tab, sel_header) = self.sidebar_selection();
+        let was_selected = sel_tab.as_deref() == Some(id);
+        let was_shown = self.active_tab.as_deref() == Some(id);
         let mut removed = self.tabs.remove(pos);
         if kill_tmux {
             if let Some(sess) = removed.saved.tmux_session() {
@@ -1122,20 +1166,66 @@ impl TabitApp {
             gtk_widget_destroy(removed.row);
             tabit_vte::gtk::g_object_unref(removed.row);
         }
-        if self.active_tab.as_deref() == Some(id) {
+        if was_shown {
             self.active_tab = None;
             container_clear(self.content_frame);
         }
+        let after = after_close(self.tabs.len(), pos, was_selected, was_shown, sel_header.is_some());
+        if after == AfterClose::Quit {
+            // Python: no tab left quits tabit, as the window's close does
+            self.on_quit();
+            crate::chrome::begin_quit();
+            unsafe { gtk_main_quit() };
+            return;
+        }
         self.rebuild_sidebar();
-        if let Some((next_id, next_row)) = self
-            .tabs
-            .get(pos.min(self.tabs.len().saturating_sub(1)))
-            .map(|t| (t.id.clone(), t.row))
-        {
-            unsafe { gtk_list_box_select_row(self.listbox, next_row) };
-            self.mount_tab(&next_id);
+        if let AfterClose::Show(i, select) = after {
+            let next_id = self.tabs[i].id.clone();
+            if select {
+                self.select_tab(&next_id);
+            } else {
+                // a group header keeps the selection; only the content changes
+                self.mount_tab(&next_id);
+            }
         }
         self.save_state_soon();
+    }
+
+    /// Select tab `id` in the list and show it. A folded group opens first,
+    /// so the row is there to select (Python `_on_row_selected` opens the
+    /// group of a selected member).
+    pub(crate) fn select_tab(&mut self, id: &str) {
+        self.select_row_of(id);
+        // row-selected cannot borrow the app now: tell chrome here
+        self.chrome_tab_shown(id);
+        self.mount_tab(id);
+    }
+
+    /// Select tab `id`'s row, its folded group opened first.
+    pub(crate) fn select_row_of(&mut self, id: &str) {
+        let Some((row, color)) = self.tabs.iter().find(|t| t.id == id).map(|t| (t.row, t.saved.color.clone())) else {
+            return;
+        };
+        if let Some(c) = color.filter(|c| self.collapsed_groups.contains(c)) {
+            self.collapsed_groups.remove(&c);
+            self.save_state_soon();
+            self.rebuild_sidebar();
+        }
+        unsafe { gtk_list_box_select_row(self.listbox, row) };
+    }
+
+    /// Select a group header: no tab opens; the list takes the keyboard so
+    /// Space or Enter folds it (Python `_on_row_selected` on a header).
+    pub(crate) fn select_header(&mut self, color: &str) {
+        let Some(h) = crate::groups_ui::header_row_of(color) else { return };
+        unsafe {
+            gtk_list_box_select_row(self.listbox, h);
+            // the row itself: the list takes no focus of its own
+            gtk_widget_grab_focus(h);
+        }
+        if !self.chrome.picked.is_empty() {
+            self.clear_marks();
+        }
     }
 
     pub fn apply_filter(&mut self, text: &str) {
@@ -1272,6 +1362,7 @@ impl TabitApp {
             asleep: t.saved.asleep,
         };
         let prev_st = t.last_status.clone();
+        let prev_unseen = t.ai_tracker.unseen;
         let content = &t.content;
         let st = t.ai_tracker.update(
             store,
@@ -1287,12 +1378,16 @@ impl TabitApp {
             t.last_busy = wall_secs();
         }
         if st == prev_st {
+            if t.ai_tracker.unseen != prev_unseen {
+                // the reply beside background work was seen: only the glyph changes
+                set_status_glyph(t.status_lbl, glyph_status(&st, t.ai_tracker.unseen));
+            }
             return None;
         }
         if st == "working" {
             t.box_back = None; // a turn began: the box went with it (Python `_tg_box_back`)
         }
-        set_status_glyph(t.status_lbl, &st);
+        set_status_glyph(t.status_lbl, glyph_status(&st, t.ai_tracker.unseen));
         t.last_status = st.clone();
         Some((t.id.clone(), prev_st, st))
     }
@@ -1489,7 +1584,9 @@ impl TabitApp {
         let key = t.hook_key();
         let waking = self.tab_waking(t);
         let status = hook_status(t.exited, t.saved.asleep, waking, &t.last_status);
-        let bg = if status == "background" && !t.ai_tracker.screen_bg.is_empty() {
+        // agy's tasks when idle; Claude's agents and shells while it works,
+        // read off its screen (the hook's `.bg` list is gone during a turn)
+        let bg = if matches!(status, "background" | "working") && !t.ai_tracker.screen_bg.is_empty() {
             json!(t.ai_tracker.screen_bg)
         } else {
             json!([])
@@ -1502,6 +1599,7 @@ impl TabitApp {
             "asleep": t.saved.asleep,
             "exited": t.exited,
             "bg": bg,
+            "unseen": status == "background" && t.ai_tracker.unseen,
             "_hook_key": key,
             "_argv": t.saved.argv,
         });
@@ -1657,21 +1755,32 @@ impl TabitApp {
         self.active_tab.clone()
     }
 
+    /// Python `_navigate_session` (Ctrl+PageUp/Down): walk the rows the
+    /// list shows, group headers too. A header is only selected; a hidden
+    /// or filtered tab is never a stop.
     fn step_tab(&mut self, delta: isize) {
-        if self.tabs.is_empty() {
-            return;
+        use crate::groups_ui::{shown_items, step_item, NavItem};
+        let filter = self.filter_text.to_ascii_lowercase();
+        let rows: Vec<(&str, Option<&str>, bool)> = self
+            .tabs
+            .iter()
+            .map(|t| (t.id.as_str(), t.saved.color.as_deref(), matches_filter(&t.saved, &filter)))
+            .collect();
+        // from a selected header, else from the tab shown now
+        let current = match self.sidebar_selection() {
+            (_, Some(c)) => Some(NavItem::Header(c)),
+            _ => self.active_tab.clone().map(NavItem::Tab),
+        };
+        let keep = match &current {
+            Some(NavItem::Tab(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let items = shown_items(&rows, &self.collapsed_groups, !filter.is_empty(), keep);
+        match step_item(&items, current.as_ref(), delta) {
+            Some(NavItem::Header(c)) => self.select_header(&c),
+            Some(NavItem::Tab(id)) => self.select_tab(&id),
+            None => {}
         }
-        let cur_idx = self
-            .focused_tab_id()
-            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
-            .unwrap_or(0) as isize;
-        let n = self.tabs.len() as isize;
-        let next = (cur_idx + delta).rem_euclid(n) as usize;
-        let (next_id, row) = (self.tabs[next].id.clone(), self.tabs[next].row);
-        unsafe { gtk_list_box_select_row(self.listbox, row) };
-        // row-selected cannot borrow the app now: tell chrome here
-        self.chrome_tab_shown(&next_id);
-        self.mount_tab(&next_id);
     }
 
     fn move_tab(&mut self, id: &str, delta: isize) {
@@ -1784,6 +1893,10 @@ impl TabitApp {
             };
             b.keys.match_action(kv, state).map(str::to_string)
         };
+        // a selected group header takes some keys for its group
+        if let Some(done) = Self::header_key(app, act.as_deref(), kv, state) {
+            return done;
+        }
         if let Some(ref a) = act {
             // serial / command / tmux / group / pin / last-tab keys (chrome.rs)
             if let Some(done) = crate::chrome::dispatch_action(app, a) {
@@ -1807,8 +1920,7 @@ impl TabitApp {
                     return true;
                 }
                 "close_session" => {
-                    let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());
-                    if let Some(id) = fid {
+                    let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());                    if let Some(id) = fid {
                         Self::close_tab_confirmed(app, &id);
                         return true;
                     }
@@ -1831,6 +1943,29 @@ impl TabitApp {
         m.handle_non_dialog_key(act.as_deref(), kv, state)
     }
 
+    /// Python `_handle_shortcut` / `_run_action` with a group header
+    /// selected. None: the key is not the header's.
+    fn header_key(app: &Rc<RefCell<TabitApp>>, act: Option<&str>, kv: u32, state: u32) -> Option<bool> {
+        let (color, list_keys) = {
+            let b = app.try_borrow().ok()?;
+            let color = b.sidebar_selection().1?;
+            let focus = unsafe { gtk_window_get_focus(b.win) };
+            let list_keys = !focus.is_null() && (focus == b.listbox || unsafe { gtk_widget_is_ancestor(focus, b.listbox) } != 0);            (color, list_keys)
+        };
+        match header_action(act, kv, state, list_keys)? {
+            HeaderAct::Fold => app.try_borrow_mut().ok()?.toggle_group_collapse(&color),
+            HeaderAct::Rename => crate::groups_ui::rename_group(app, &color),
+            HeaderAct::Move(d) => {
+                let mut m = app.try_borrow_mut().ok()?;
+                m.move_group_by(&color, d);
+                m.select_header(&color);
+            }
+            HeaderAct::Nothing => {}
+            HeaderAct::Pass => return Some(false),
+        }
+        Some(true)
+    }
+
     pub(crate) fn handle_non_dialog_key(&mut self, act: Option<&str>, kv: u32, state: u32) -> bool {
         if let Some(act) = act {
             if glue::run_note_action(self, act) {
@@ -1838,12 +1973,21 @@ impl TabitApp {
             }
             match act {
                 "copy" => {
+                    // a note copies its selection (Python `copy-clipboard`)
+                    if let Some(np) = glue::focused_note(self) {
+                        np.copy_clipboard();
+                        return true;
+                    }
                     if let Some(vte) = self.active_vte() {
                         vte.copy_clipboard();
                         return true;
                     }
                 }
                 "paste" => {
+                    if let Some(np) = glue::focused_note(self) {
+                        np.paste_clipboard();
+                        return true;
+                    }
                     if let Some(vte) = self.active_vte() {
                         vte.paste_clipboard();
                         return true;
@@ -1872,6 +2016,15 @@ impl TabitApp {
                             }
                         }
                     }
+                    if self.term_find_open() {
+                        self.term_find_step(true, false);
+                        return true;
+                    }
+                }
+                // a note's Shift+F3 ran in `glue::run_note_action` above
+                "note_find_prev" if self.term_find_open() => {
+                    self.term_find_step(false, false);
+                    return true;
                 }
                 "save_note" => {
                     if let Some(id) = self.focused_tab_id() {
@@ -1950,6 +2103,12 @@ impl TabitApp {
             }
         }
         false
+    }
+
+    /// The find bar is open over the shown terminal (Python
+    /// `term_search_box.get_visible()`): F3 steps through its hits.
+    fn term_find_open(&self) -> bool {
+        self.active_vte().is_some() && unsafe { tabit_vte::gtk::gtk_widget_get_visible(self.find_bar) } != 0
     }
 
     pub(crate) fn active_vte(&self) -> Option<&tabit_vte::VteTerminal> {
@@ -2386,7 +2545,7 @@ impl TabitApp {
         };
         let cur_acct = ai.as_ref().map(|a| a.cur_account.clone()).unwrap_or_default();
         let (app_c, id_c) = (Rc::clone(app), id.to_string());
-        crate::ai_dialog::show_rename_popover(row, &title, ai, color.as_deref(), &used, &names, move |r| {
+        let pop = crate::ai_dialog::show_rename_popover(row, &title, ai, color.as_deref(), &used, &names, move |r| {
             let Ok(mut m) = app_c.try_borrow_mut() else { return };
             let win = m.win;
             let Some(idx) = m.tabs.iter().position(|t| t.id == id_c) else {
@@ -2398,6 +2557,10 @@ impl TabitApp {
                 }
                 m.set_tab_group_color(&id_c, r.color.clone(), None);
             }
+            // a new group may have moved the tab in the list
+            let Some(idx) = m.tabs.iter().position(|t| t.id == id_c) else {
+                return;
+            };
             let mut why = None;
             if let Some((want_resume, want_tmux, account)) = r.ai {
                 // only touch the command when a box moved: rebuilding from
@@ -2407,6 +2570,12 @@ impl TabitApp {
                     crate::ai_dialog::rename_new_argv(&argv, hunt, want_resume, want_tmux, &entries, &crate::ai_launch::AiTokens::real())
                 {
                     let t = &mut m.tabs[idx];
+                    // Python: the sub is the AI's folder again (no [tmux])
+                    let path = ai_cli_path_of(&ai_tmux_unwrap(&new).0).map(|(_, p)| p).unwrap_or_default();
+                    if !path.is_empty() {
+                        t.saved.sub = crate::ai_dialog::ai_sub(&path);
+                        crate::chrome::set_row_sub(t.sub_lbl, &crate::chrome::shown_sub(&t.saved));
+                    }
                     t.saved.argv = new;
                     t.saved.icon = icon.into();
                     t.saved.hunt = hunt;
@@ -2414,9 +2583,7 @@ impl TabitApp {
                 why = account.filter(|w| *w != cur_acct).and_then(|want| m.ai_switch_account(idx, &want, None, None).err());
             }
             if !r.name.is_empty() {
-                let t = &mut m.tabs[idx];
-                t.saved.label = r.name;
-                unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
+                m.set_tab_name(idx, r.name);
             }
             m.save_state_soon();
             drop(m);
@@ -2424,6 +2591,34 @@ impl TabitApp {
                 crate::ui_util::message(win, "Account not switched", &why);
             }
         });
+        // Python `on_closed`: the keyboard goes back to the tab's terminal
+        // or note while its row is still selected. The popover is destroyed
+        // once it closes; from idle, as it may close before the name is
+        // applied.
+        let id_f = id.to_string();
+        connect_void(pop, "destroy", move || {
+            let id_f = id_f.clone();
+            idle_add(move || {
+                let Some(app) = crate::chrome::app_rc() else { return };
+                let Ok(m) = app.try_borrow() else { return };
+                if m.sidebar_selection().0.as_deref() == Some(id_f.as_str()) {
+                    if let Some(t) = m.tabs.iter().find(|t| t.id == id_f) {
+                        m.focus_widget_of(t);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Python `_set_tab_name`: the tab's title; a note with unsaved
+    /// changes keeps its " *", and the window title follows.
+    fn set_tab_name(&mut self, idx: usize, name: String) {
+        let t = &mut self.tabs[idx];
+        let dirty = matches!(&t.content, Some(TabContent::Note(np)) if np.is_modified());
+        let shown = shown_tab_name(&name, dirty);
+        t.saved.label = name;
+        unsafe { gtk_label_set_text(t.title_lbl, cstr(&shown).as_ptr()) };
+        self.sync_window_title();
     }
 
     pub fn save_state_soon(&mut self) {
@@ -2470,7 +2665,8 @@ impl TabitApp {
                 self.chrome.cwd_wanted.remove(&t.id);
             }
             t.saved.preview = s.preview;
-            out.push((s, t.exited));
+            // a tab that died young is saved as if it ran, to try again
+            out.push((s, t.exited && !t.died_young));
         }
         out
     }
@@ -2497,6 +2693,7 @@ impl TabitApp {
         let new_w = tp.container;
         self.tabs[idx].saved.asleep = false;
         self.tabs[idx].exited = false;
+        self.tabs[idx].died_young = false;
         remove_class(self.tabs[idx].row, "dead");
         self.tabs[idx].started = true;
         self.tabs[idx].last_status = "idle".to_string();
@@ -3294,15 +3491,10 @@ impl TabitApp {
                     let Some(idx) = target.as_deref().and_then(|id| self.tabs.iter().position(|t| t.id == id)) else {
                         return (404, json!({ "error": "that tab is gone" }));
                     };
-                    let t = &mut self.tabs[idx];
-                    let Some(name) = clean_tab_name(body.get("name"), t.saved.is_note()) else {
+                    let Some(name) = clean_tab_name(body.get("name"), self.tabs[idx].saved.is_note()) else {
                         return (400, json!({ "error": "name of 1 to 80 characters" }));
                     };
-                    // a note with unsaved changes keeps its " *" on the row
-                    let dirty = matches!(&t.content, Some(TabContent::Note(np)) if np.is_modified());
-                    let shown = if dirty { format!("{name} *") } else { name.clone() };
-                    t.saved.label = name;
-                    unsafe { gtk_label_set_text(t.title_lbl, cstr(&shown).as_ptr()) };
+                    self.set_tab_name(idx, name);
                     self.save_state_soon();
                     (200, json!({ "ok": true }))
                 }
@@ -3913,6 +4105,16 @@ fn set_status_glyph(lbl: *mut c_void, st: &str) {
     crate::groups_ui::set_agent_status(lbl, st);
 }
 
+/// The glyph a status shows: background with its reply unseen gets the ✔
+/// beside the ↻. Only the glyph: `last_status` keeps "background".
+fn glyph_status(st: &str, unseen: bool) -> &str {
+    if st == "background" && unseen {
+        "background-unseen"
+    } else {
+        st
+    }
+}
+
 /// Python's restore of one AI tab's command: stripped of its tries by the
 /// one-time move (`migrate`), and a tmux wrapper built again as this
 /// tabit builds it (exact targets, a scope of its own). A command saved
@@ -4314,7 +4516,7 @@ fn prepare_paste_text(cli: &str, clean: &str) -> (String, bool) {
 
 impl TabitApp {
     /// The sidebar row selected now: (a tab's id, a group header's colour).
-    fn sidebar_selection(&self) -> (Option<String>, Option<String>) {
+    pub(crate) fn sidebar_selection(&self) -> (Option<String>, Option<String>) {
         let sel = unsafe { tabit_vte::gtk::gtk_list_box_get_selected_row(self.listbox) };
         let is_sel = |row: *mut c_void| !row.is_null() && row == sel;
         if let Some(t) = self.tabs.iter().find(|t| is_sel(t.row)) {
@@ -4676,6 +4878,89 @@ pub(crate) fn tabs_to_save<'a>(tabs: impl Iterator<Item = (&'a SavedTab, bool)>)
     .collect()
 }
 
+/// Whether a tab shows under the filter (`filter` in lower case).
+fn matches_filter(saved: &SavedTab, filter: &str) -> bool {
+    filter.is_empty()
+        || saved.label.to_ascii_lowercase().contains(filter)
+        || crate::chrome::shown_sub(saved).to_ascii_lowercase().contains(filter)
+}
+
+/// The name a row shows: a note with unsaved changes keeps its " *".
+fn shown_tab_name(name: &str, dirty: bool) -> String {
+    if dirty {
+        format!("{name} *")
+    } else {
+        name.to_string()
+    }
+}
+
+/// What a key does to a selected group header.
+#[derive(Debug, PartialEq, Eq)]
+enum HeaderAct {
+    Fold,
+    Rename,
+    Move(isize),
+    /// taken, and nothing done (a header is no tab to close)
+    Nothing,
+    /// not taken: the key goes on to the widget
+    Pass,
+}
+
+/// Python, with a header selected: Space or Enter folds it while the list
+/// has the keyboard (not in the rename box, the filter or a terminal);
+/// F2 renames the group; the fold key folds it; the move keys move the
+/// whole group; Close does nothing; Ungroup is not for a header.
+fn header_action(act: Option<&str>, kv: u32, state: u32, list_keys: bool) -> Option<HeaderAct> {
+    const SPACE: u32 = 0x20;
+    const RETURN: u32 = 0xff0d;
+    const KP_ENTER: u32 = 0xff8d;
+    let plain = state & (GDK_CONTROL_MASK | tabit_vte::gtk::GDK_MOD1_MASK) == 0;
+    if list_keys && plain && matches!(kv, SPACE | RETURN | KP_ENTER) {
+        return Some(HeaderAct::Fold);
+    }
+    Some(match act? {
+        "rename_session" => HeaderAct::Rename,
+        "toggle_group_collapse" => HeaderAct::Fold,
+        "move_tab_up" | "move_group_up" => HeaderAct::Move(-1),
+        "move_tab_down" | "move_group_down" => HeaderAct::Move(1),
+        "close_session" => HeaderAct::Nothing,
+        "ungroup_session" => HeaderAct::Pass,
+        _ => return None,
+    })
+}
+
+/// What follows a tab's close (Python `_close_session`).
+#[derive(Debug, PartialEq, Eq)]
+enum AfterClose {
+    /// no tab left: tabit quits
+    Quit,
+    /// show the tab now at this place; true: select its row too
+    Show(usize, bool),
+    /// another tab was selected: it stays
+    Keep,
+}
+
+/// `left`: tabs after the close; `pos`: where the closed one was. The
+/// next tab takes its place, the last one when it was last. A selected
+/// group header stays selected.
+fn after_close(left: usize, pos: usize, was_selected: bool, was_shown: bool, header_selected: bool) -> AfterClose {
+    if left == 0 {
+        AfterClose::Quit
+    } else if was_selected || was_shown {
+        AfterClose::Show(pos.min(left - 1), !header_selected)
+    } else {
+        AfterClose::Keep
+    }
+}
+
+/// Python `_died_young`: a restored tab whose program ended with an error
+/// within 5 s (its folder or program gone, a device unplugged) never ran,
+/// so it stays in sessions.json. A new tab that ends at once is not this:
+/// it would run again at every start.
+fn died_young(restored: bool, status: i32, age: std::time::Duration) -> bool {
+    restored && status != 0 && age < std::time::Duration::from_secs(5)
+}
+
 /// Move the last item to just after `anchor` (a new tab under the focused
 /// one); with no anchor, or the anchor already last, it stays at the end.
 fn move_last_after<T>(v: &mut Vec<T>, anchor: Option<usize>) {
@@ -5002,6 +5287,57 @@ mod tests {
         assert_eq!(saved[0].label, "sh1");
         assert!(saved[1].saved_exited());
         assert!(!saved[2].saved_exited());
+    }
+
+    #[test]
+    fn a_restored_tab_that_fails_at_once_is_kept_to_try_again() {
+        use std::time::Duration;
+        assert!(died_young(true, 256, Duration::from_millis(300)));
+        // a clean exit, an old tab, or a tab opened this run is not
+        assert!(!died_young(true, 0, Duration::from_millis(300)));
+        assert!(!died_young(true, 256, Duration::from_secs(6)));
+        assert!(!died_young(false, 256, Duration::from_millis(300)));
+        // saved as if it ran: live_saved_tabs passes `exited && !died_young`
+        let sh = SavedTab::from_json_value(&json!({"label": "ssh", "sub": "", "icon": "network-server-symbolic", "argv": ["ssh", "lab"], "cwd": "~"})).unwrap();
+        let (exited, young) = (true, true);
+        assert_eq!(tabs_to_save([(&sh, exited && !young)].into_iter()).len(), 1);
+        assert!(tabs_to_save([(&sh, exited)].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_renamed_dirty_note_keeps_its_mark() {
+        assert_eq!(shown_tab_name("todo.md", true), "todo.md *");
+        assert_eq!(shown_tab_name("todo.md", false), "todo.md");
+    }
+
+    #[test]
+    fn closing_the_last_tab_quits_and_an_unselected_close_keeps_the_selection() {
+        assert_eq!(after_close(0, 0, true, true, false), AfterClose::Quit);
+        // the selected tab: the next one takes its place, the last when it was last
+        assert_eq!(after_close(3, 1, true, true, false), AfterClose::Show(1, true));
+        assert_eq!(after_close(3, 3, true, true, false), AfterClose::Show(2, true));
+        // another tab: nothing moves
+        assert_eq!(after_close(3, 0, false, false, false), AfterClose::Keep);
+        // the shown tab under a selected header: the header stays selected
+        assert_eq!(after_close(2, 0, false, true, true), AfterClose::Show(0, false));
+    }
+
+    #[test]
+    fn a_selected_header_takes_its_keys_like_python() {
+        use tabit_vte::gtk::GDK_MOD1_MASK;
+        let a = |act, kv, state, list| header_action(act, kv, state, list);
+        assert_eq!(a(None, 0x20, 0, true), Some(HeaderAct::Fold));
+        assert_eq!(a(None, 0xff0d, 0, true), Some(HeaderAct::Fold));
+        // Enter in the rename box or the filter, or Ctrl+Enter: not a fold
+        assert_eq!(a(None, 0xff0d, 0, false), None);
+        assert_eq!(a(None, 0xff0d, GDK_CONTROL_MASK, true), None);
+        assert_eq!(a(Some("rename_session"), 0xffbf, 0, false), Some(HeaderAct::Rename));
+        assert_eq!(a(Some("toggle_group_collapse"), 0x67, GDK_CONTROL_MASK | GDK_MOD1_MASK, false), Some(HeaderAct::Fold));
+        assert_eq!(a(Some("move_tab_up"), 0, 0, false), Some(HeaderAct::Move(-1)));
+        assert_eq!(a(Some("move_group_down"), 0, 0, false), Some(HeaderAct::Move(1)));
+        assert_eq!(a(Some("close_session"), 0, 0, false), Some(HeaderAct::Nothing));
+        assert_eq!(a(Some("ungroup_session"), 0, 0, false), Some(HeaderAct::Pass));
+        assert_eq!(a(Some("new_shell"), 0, 0, true), None);
     }
 
     #[test]

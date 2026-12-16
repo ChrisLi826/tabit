@@ -267,7 +267,7 @@ fn open_decoded(data: Vec<u8>, name: String) {
     with_app_later(move |app| {
         let id = app.create_and_focus_tab(saved);
         if let Some(np) = note_of(app, &id) {
-            np.set_text(&text);
+            np.load_text(&text);
             np.set_modified(true); // decoded content is unsaved
         }
     });
@@ -336,11 +336,14 @@ pub(crate) fn note_save_as(container: usize, path: PathBuf) {
         t.saved.argv = vec!["__tabit_note__".into(), ps.clone()];
         t.saved.label = base_name(&ps);
         t.saved.sub = dir_name(&ps);
-        let (title, sub) = (cstr(&t.saved.label), cstr(&t.saved.sub));
+        let (title, sub, tip) = (cstr(&t.saved.label), cstr(&t.saved.sub), cstr(&ps));
         unsafe {
             tabit_vte::gtk::gtk_label_set_text(t.title_lbl, title.as_ptr());
             tabit_vte::gtk::gtk_label_set_text(t.sub_lbl, sub.as_ptr());
+            // the row's tooltip is the note's path (chrome::dress_note_row)
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(t.row, tip.as_ptr());
         }
+        // writes sessions.json now (Python `_save_sessions`)
         app.save_state_soon();
     });
 }
@@ -351,10 +354,15 @@ pub(crate) fn run_note_action(app: &TabitApp, act: &str) -> bool {
     if !matches!(act, "note_b64_enc" | "note_b64_dec" | "note_json_fmt" | "note_yaml_browser" | "note_find_prev") {
         return false;
     }
-    let Some(np) = app.focused_tab_id().and_then(|id| note_of(app, &id)) else {
+    let Some(np) = focused_note(app) else {
         return false;
     };
     np.run_action(act)
+}
+
+/// The focused tab's note, when it is a note tab.
+pub(crate) fn focused_note(app: &TabitApp) -> Option<Rc<NotePane>> {
+    app.focused_tab_id().and_then(|id| note_of(app, &id))
 }
 
 /// Python `_on_add_note`: a blank buffer to type in, or a file to read.

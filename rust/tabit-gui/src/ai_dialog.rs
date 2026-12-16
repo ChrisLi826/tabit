@@ -562,10 +562,16 @@ pub enum NewAi {
     Attach(SavedTab),
 }
 
+/// The subtitle of an AI tab: its folder, home as `~` (Python `_ai_sub`
+/// without its account tag and short path).
+pub(crate) fn ai_sub(path: &str) -> String {
+    crate::session::expand_tilde(path).replacen(&crate::session::expand_tilde("~"), "~", 1)
+}
+
 pub(crate) fn ai_tab(label: &str, argv: Vec<String>, icon: &str, cwd: &str, hunt: bool) -> SavedTab {
     SavedTab {
         label: label.into(),
-        sub: crate::session::expand_tilde(cwd).replacen(&crate::session::expand_tilde("~"), "~", 1),
+        sub: ai_sub(cwd),
         icon: icon.into(),
         argv,
         cwd: cwd.into(),
@@ -1213,6 +1219,7 @@ pub fn swatch_grid(current: Option<&str>, used: &HashSet<String>, names: &Map<St
 /// Python `_rename_session`: a popover to the right of the tab's row with
 /// the name and OK, for an AI tab "Resume when tabit reopens", tmux and the
 /// account, then the group colour swatches. Enter or OK applies, Esc closes.
+/// Gives the popover, for its "closed" signal.
 #[allow(clippy::too_many_arguments)]
 pub fn show_rename_popover(
     row: W,
@@ -1222,7 +1229,7 @@ pub fn show_rename_popover(
     used: &HashSet<String>,
     names: &Map<String, Value>,
     apply: impl Fn(RenameOut) + 'static,
-) {
+) -> W {
     use crate::ui_util::ffi as uf;
     let pop = unsafe { uf::gtk_popover_new(row) };
     unsafe {
@@ -1309,6 +1316,7 @@ pub fn show_rename_popover(
         tabit_vte::gtk::gtk_widget_grab_focus(entry);
         tabit_vte::gtk::gtk_editable_select_region(entry, 0, -1);
     }
+    pop
 }
 
 extern "C" {

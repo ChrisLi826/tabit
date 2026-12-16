@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabit_core::bg_tasks::{self, BgEnv, BgScan};
 use tabit_core::agent_detect::ManifestStore;
 use tabit_core::agent_status::{
-    agy_bg_tasks_from_screen, apply_raw_to_episode, bottom_live_busy, detect_raw, dialog_open, display_step,
+    agy_bg_tasks_from_screen, apply_raw_to_episode, bg_unseen_step, claude_bg_tasks_from_screen, bottom_live_busy, detect_raw, dialog_open, display_step,
     gather_evidence, Display, Episode, PatternPack, READY_STABLE_S,
 };
 
@@ -722,7 +722,11 @@ pub struct AiTracker {
     pub episode: Episode,
     pub display: Display,
     pub last_status: String,
+    /// work read off the screen: agy's tasks when idle, Claude's agents
+    /// and shells while it works (Claude only)
     pub screen_bg: Vec<String>,
+    /// background: the reply of the turn that ended is not seen yet
+    pub unseen: bool,
     /// OSC 0/2 window title (a braille spinner says busy)
     pub osc_title: String,
     /// when Esc or Ctrl+C last went to this tab (wall secs)
@@ -892,6 +896,7 @@ impl AiTracker {
     ) -> String {
         if look.asleep {
             self.screen_bg.clear();
+            self.unseen = false;
             self.last_status = "asleep".to_string();
             return "asleep".to_string();
         }
@@ -916,7 +921,11 @@ impl AiTracker {
             } else {
                 get_text()
             };
-            self.hook_screen_step(&hook_raw, &text, pty, now, look.esc_ends_turn, pack, &mut scrolled)
+            let raw = self.hook_screen_step(&hook_raw, &text, pty, now, look.esc_ends_turn, pack, &mut scrolled);
+            if raw == "working" && look.kind == "claude" {
+                self.screen_bg = claude_bg_tasks_from_screen(&text);
+            }
+            raw
         } else {
             let screen = get_text();
             let (m_state, m_rule, flags) = store.evaluate(&screen, look.kind, &self.osc_title, "");
@@ -935,6 +944,8 @@ impl AiTracker {
                 } else {
                     self.screen_bg.clear();
                 }
+            } else if detected == "working" && look.kind == "claude" {
+                self.screen_bg = claude_bg_tasks_from_screen(&screen);
             } else {
                 self.screen_bg.clear();
             }
@@ -942,6 +953,7 @@ impl AiTracker {
         };
 
         self.episode = apply_raw_to_episode(&self.episode, &raw, now);
+        let prev_ui = self.display.ui.clone();
         self.display = display_step(
             &raw,
             &self.display,
@@ -957,6 +969,7 @@ impl AiTracker {
             .ui
             .clone()
             .unwrap_or_else(|| "idle".to_string());
+        self.unseen = bg_unseen_step(prev_ui.as_deref(), &next, look.selected, self.unseen);
         self.last_status = next.clone();
         // the desktop popup waits out DELAY_S and is sent from toasts.rs
         next
@@ -1682,6 +1695,46 @@ mod tests {
                 .contains_key(&(root.clone(), fresh_key.to_string()))
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_work_list_while_working_and_an_unseen_reply_beside_it() {
+        let store = ManifestStore::load(None, None);
+        let dir = tmp_dir("unseen");
+        let argv = vec!["claude".to_string()];
+        let rule = "─".repeat(40);
+        let screen = format!(
+            "✻ Cogitating… (6m 50s · esc to interrupt)\n{rule}\n❯ \n{rule}\n  ● main\n  ◯ general-purpose  Probing Xvfb and screenshot too… 6m 42s · ↓ 144.5k tokens\n  ◯ general-purpose  Editing note.rs struct and help… 6m 27s · ↓ 128.8k tokens"
+        );
+        let mut t = AiTracker::default();
+        let mut go = |t: &mut AiTracker, state: &str, selected: bool| {
+            fs::write(dir.join("k1"), format!("{state}\n\n0\n\n")).unwrap();
+            let mut l = look("claude", &argv, Some("k1"));
+            l.selected = selected;
+            t.update(&store, &l, &dir, || screen.clone(), || false)
+        };
+        // working: the list under "● main" is the work, nothing unseen
+        assert_eq!(go(&mut t, "working", false), "working");
+        assert_eq!(t.screen_bg, [
+            "general-purpose: Probing Xvfb and screenshot too… · 6m 42s",
+            "general-purpose: Editing note.rs struct and help… · 6m 27s",
+        ]);
+        assert!(!t.unseen);
+        // the turn ends with work running (no .bg file counts as running)
+        assert_eq!(go(&mut t, "background", false), "background");
+        assert!(t.unseen && t.screen_bg.is_empty());
+        assert_eq!(go(&mut t, "background", false), "background");
+        assert!(t.unseen);
+        // looked at: seen, and it stays seen while the work runs
+        assert_eq!(go(&mut t, "background", true), "background");
+        assert!(!t.unseen);
+        assert_eq!(go(&mut t, "background", false), "background");
+        assert!(!t.unseen);
+        // a new turn, then it ends while the tab is watched: seen at once
+        assert_eq!(go(&mut t, "working", false), "working");
+        assert_eq!(go(&mut t, "background", true), "background");
+        assert!(!t.unseen);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -761,9 +761,8 @@ impl TabitApp {
     }
 
     fn select_and_show(&mut self, id: &str) {
-        if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-            unsafe { gtk_list_box_select_row(self.listbox, row) };
-        }
+        // a folded group opens so its tab can be selected
+        self.select_row_of(id);
         self.mount_tab(id);
     }
 
@@ -782,6 +781,21 @@ impl TabitApp {
     /// Python `_cycle_group_color` for a tab: a new free colour; a lone
     /// member of a named group takes its name and fold along.
     pub(crate) fn cycle_group_of_focused(&mut self) -> bool {
+        if let (_, Some(old)) = self.sidebar_selection() {
+            // a selected header: the whole group takes a new colour, its
+            // name and fold along, and its header stays selected
+            let mut st = self.group_state();
+            let mut new = new_group_color(&used_colors(&st.slots));
+            if new == old {
+                let all = crate::theme::all_group_colors();
+                let k = all.iter().position(|(c, _)| *c == new).unwrap_or(0);
+                new = all[(k + 1) % all.len()].0.clone();
+            }
+            st.recolor(&old, &new);
+            self.apply_group_state(st);
+            self.select_header(&new);
+            return true;
+        }
         let Some(id) = self.focused_id() else {
             return false;
         };
