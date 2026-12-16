@@ -3984,7 +3984,9 @@ $("msgs").addEventListener("click", async (e) => {
     return;
   }
   const bubble = e.target.closest(".b[data-seq]");
-  if (bubble && !e.target.closest("a, pre, code, summary, button")) {       // a tap shows or hides "Reply"
+  // a finger's tap shows or hides "Reply"; with a mouse, hover shows it, and
+  // a click (to pick text, say) must not leave it stuck on the message
+  if (bubble && e.pointerType !== "mouse" && !e.target.closest("a, pre, code, summary, button")) {
     document.querySelectorAll("#msgs .b.sel").forEach((x) => { if (x !== bubble) x.classList.remove("sel"); });
     bubble.classList.toggle("sel");
   }
