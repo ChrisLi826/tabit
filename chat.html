@@ -952,16 +952,6 @@
     white-space: nowrap;
     flex: none;
   }
-  body.metro .bg-dot {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #73daca;
-    margin-right: 4px;
-    vertical-align: middle;
-    animation: bgPulse 1.1s ease-in-out infinite;
-  }
   body.metro .bg-spinner {
     position: relative;
     width: 22px;
@@ -990,6 +980,18 @@
     border-radius: 50%;
     background: #ffffff;
     animation: bgPulse 1.1s ease-in-out infinite;
+  }
+  body.metro .bg-spinner.has-n::after { display: none; }
+  body.metro .bg-spinner b {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffffff;
   }
   @keyframes bgPulse {
     0%, 100% { transform: scale(.75); opacity: .55; }
@@ -1021,7 +1023,6 @@
     100% { left: 105%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    body.metro .bg-dot,
     body.metro .bg-spinner::before,
     body.metro .bg-spinner::after,
     body.metro .wp-dots span,
@@ -2789,9 +2790,7 @@ function metroTileHtml(r) {
       ? "SLEEP"
       : st === "exited"
         ? "EXITED"
-        : st === "background"
-          ? `<span class="bg-dot"></span>BG · ${Math.max(1, r.bg_count || 1)}`
-          : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
+        : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
   const bypass = !isGroup && r.mode === "bypass" ? '<span class="t-bypass">BYPASS</span>' : "";
   const right = st === "waiting"
     ? '<span class="t-badge-num">!</span>'
@@ -2800,7 +2799,10 @@ function metroTileHtml(r) {
       : st === "exited"
         ? '<span class="t-badge-num">&times;</span>'
         : st === "background"
-          ? '<span class="bg-spinner" aria-label="Background running"></span>'
+          // how many tasks run sits inside the ring; no count known: the dot
+          ? (r.bg_count > 0
+            ? `<span class="bg-spinner has-n" aria-label="${+r.bg_count} running in the background"><b>${+r.bg_count}</b></span>`
+            : '<span class="bg-spinner" aria-label="Background running"></span>')
           : st === "asleep"
             ? '<span class="t-time">SLEEP</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
