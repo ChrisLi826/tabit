@@ -458,6 +458,97 @@ pub fn grok_draft(lines: &[String]) -> bool {
         })
 }
 
+/// What Claude guesses one types next, read from its screen with colours
+/// (tmux capture-pane -e), or "" (Python's screen_suggestion). After a
+/// reply Claude shows it in the box where one types, faint (SGR 2), between
+/// two lines of ─. Text one typed is not faint, so a box with any of it has
+/// no guess; nor has the 'Try "..."' hint of a new session. Read only.
+pub fn screen_suggestion(ansi: &str) -> String {
+    let sgr = re!(r"\x1b\[[0-9;]*m");
+    let lines: Vec<&str> = ansi.split('\n').collect();
+    let plain: Vec<String> = lines.iter().map(|l| sgr.replace_all(l, "").into_owned()).collect();
+    let Some(at) = (1..plain.len())
+        .rev()
+        .find(|&i| plain[i].starts_with("❯\u{a0}") && plain[i - 1].contains("──"))
+    else {
+        return String::new();
+    };
+    let (mut dim, mut inv) = (false, false);
+    let mut parts: Vec<String> = Vec::new();
+    let mut closed = false;
+    for (n, line) in lines[at..].iter().take(8).enumerate() {
+        if n > 0 && plain[at + n].contains("──") {
+            closed = true;
+            break;
+        }
+        let mut skip = if n == 0 { 2 } else { 0 }; // the ❯ and its space
+        let mut got = String::new();
+        let mut text_ok = |tok: &str, dim: bool, inv: bool, got: &mut String| -> bool {
+            for ch in tok.chars() {
+                if skip > 0 {
+                    skip -= 1;
+                } else if ch.is_whitespace() {
+                    got.push(' ');
+                } else if dim || inv {
+                    got.push(ch);
+                } else {
+                    return false; // typed: no guess
+                }
+            }
+            true
+        };
+        let mut last = 0;
+        for m in sgr.find_iter(line) {
+            if !text_ok(&line[last..m.start()], dim, inv, &mut got) {
+                return String::new();
+            }
+            let tok = m.as_str();
+            let ps: Vec<u32> = tok[2..tok.len() - 1].split(';').map(|p| p.parse().unwrap_or(0)).collect();
+            let mut i = 0;
+            while i < ps.len() {
+                match ps[i] {
+                    // a colour: its numbers are not attributes
+                    38 | 48 | 58 => {
+                        i += if ps.get(i + 1) == Some(&5) { 3 } else { 5 };
+                        continue;
+                    }
+                    0 => (dim, inv) = (false, false),
+                    2 => dim = true,
+                    22 => dim = false,
+                    7 => inv = true, // Claude's own cursor
+                    27 => inv = false,
+                    _ => {}
+                }
+                i += 1;
+            }
+            last = m.end();
+        }
+        if !text_ok(&line[last..], dim, inv, &mut got) {
+            return String::new();
+        }
+        let got = got.trim();
+        if !got.is_empty() {
+            parts.push(got.to_string());
+        }
+    }
+    if !closed {
+        return String::new(); // no line under it: not the box
+    }
+    let mut text = String::new();
+    for p in parts {
+        // a long guess goes on in the next line
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        if word(text.chars().last()) && word(p.chars().next()) {
+            text.push(' ');
+        }
+        text.push_str(&p);
+    }
+    if re!(r#"(?i)^Try ".*"$"#).is_match(&text) {
+        return String::new();
+    }
+    text.chars().take(1000).collect()
+}
+
 /// The keys for a menu on the screen: its number, or the arrows and Enter.
 /// A skip picks a numbered No, or Esc when a numbered menu has no No; a menu
 /// without numbers (the trust question, whose No and Esc both end Claude)
@@ -1640,5 +1731,52 @@ mod tests {
         qs[0]["multiSelect"] = json!(true);
         let a = picks(&[("Pick a color", json!(["Red", "Blue"])), ("Pick a size", json!("Small"))]);
         assert_eq!(transcript_keys(&qs, true, Some(&a)).unwrap(), ["1", "2", "right", "1", "1"]);
+    }
+
+    // ---- screen_suggestion, as ScreenSuggestionTest in tests/test_tabit_chat.py ----
+
+    fn pane(rows: &[&str]) -> String {
+        let border = format!("\x1b[38;5;244m{}", "─".repeat(40));
+        let below = "\x1b[39m  \x1b[38;5;105m◆\x1b[38;5;246m Opus 5.5\x1b[39m";
+        let mut all = vec!["\x1b[39m● Done.".to_string(), String::new(), border.clone()];
+        all.extend(rows.iter().map(|r| r.to_string()));
+        all.extend([border, below.to_string(), String::new()]);
+        all.join("\n")
+    }
+
+    #[test]
+    fn a_faint_guess_is_read_from_the_box() {
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[2m可以commit\x1b[0m\x1b[39m\x1b[49m"])), "可以commit");
+        assert_eq!(
+            screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[2m給我\x1b[0m\x1b[39m\x1b[49m \x1b[2mDoctor's\x1b[0m\x1b[39m\x1b[49m \x1b[2mBest\x1b[0m\x1b[39m\x1b[49m \x1b[2m的連結\x1b[0m\x1b[39m\x1b[49m"])),
+            "給我 Doctor's Best 的連結"
+        );
+        // Claude's cursor on the first letter
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[7mr\x1b[27m\x1b[2mun the tests\x1b[0m"])), "run the tests");
+        // a long guess goes on in the next line
+        assert_eq!(
+            screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[2mcommit the fix and\x1b[0m", "  \x1b[2mpush it\x1b[0m"])),
+            "commit the fix and push it"
+        );
+    }
+
+    #[test]
+    fn typed_text_a_hint_or_no_box_is_no_guess() {
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}fix the bug"])), "");
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}fix \x1b[2mthe bug\x1b[0m"])), "");
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}"])), "");
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[2mTry \"fix lint errors\"\x1b[0m"])), "");
+        assert_eq!(screen_suggestion("──────────\n❯\u{a0}\x1b[2mtry \"hello\"\x1b[22m\n──────────\n"), "");
+        // a colour is not read as faint
+        assert_eq!(screen_suggestion(&pane(&["\x1b[39m❯\u{a0}\x1b[38;2;200;200;200mtyped\x1b[39m"])), "");
+        // an old message above is not the box
+        let border = format!("\x1b[38;5;244m{}", "─".repeat(40));
+        let old = ["\x1b[39m❯\u{a0}\x1b[2mold\x1b[0m", "", &border, "\x1b[39m❯\u{a0}", &border, "below"].join("\n");
+        assert_eq!(screen_suggestion(&old), "");
+        for s in ["", "$ ls\nfoo\n"] {
+            assert_eq!(screen_suggestion(s), "");
+        }
+        // a box with no line under it
+        assert_eq!(screen_suggestion("──────────\n❯\u{a0}\x1b[2mrun it\x1b[0m"), "");
     }
 }

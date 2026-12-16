@@ -508,18 +508,16 @@ pub fn ssh_tool_has_pexpect() -> bool {
 
 /// Python `_tmux_apply_user_conf`: load ~/.tmux.conf on the running tmux
 /// servers, the user's and the AI tabs' (they may have started with
-/// another HOME). No file: nothing.
+/// another HOME). No file: nothing. It runs on the GTK thread: each call
+/// has TMUX_GTK_LIMIT, so a hung server does not freeze the window.
 pub fn tmux_apply_user_conf() {
     let conf = expand_tilde("~/.tmux.conf");
     if Path::new(&conf).is_file() {
         for sock in [&[][..], &crate::session::TMUX_AI_SOCKET[..]] {
-            let _ = Command::new("tmux")
-                .args(sock)
-                .args(["source-file", &conf])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            let _ = crate::ai_launch::run_timeout(
+                Command::new("tmux").args(sock).args(["source-file", &conf]),
+                crate::session::TMUX_GTK_LIMIT,
+            );
         }
     }
 }

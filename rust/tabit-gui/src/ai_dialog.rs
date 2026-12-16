@@ -426,6 +426,11 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
             let mut it = Iter::default();
             gtk_list_store_append(store, &mut it);
             gtk_list_store_set(store, &mut it, 0, cstr(&name).as_ptr(), 1, cstr(text_of(add_try).trim()).as_ptr(), -1);
+            // Python: the new row is selected and scrolled into view
+            gtk_tree_selection_select_iter(sel, &mut it);
+            let tp = gtk_tree_model_get_path(store, &mut it);
+            gtk_tree_view_scroll_to_cell(tree, tp, std::ptr::null_mut(), 0, 0.0, 0.0);
+            gtk_tree_path_free(tp);
         }
         gtk_entry_set_text(add_cli, cstr("").as_ptr());
         gtk_entry_set_text(add_try, cstr("").as_ptr());
@@ -538,6 +543,10 @@ mod tree_ffi {
         pub fn gtk_tree_view_column_set_min_width(c: *mut c_void, w: c_int);
         pub fn gtk_tree_view_column_set_expand(c: *mut c_void, on: c_int);
         pub fn gtk_tree_selection_get_selected(sel: *mut c_void, model: *mut *mut c_void, it: *mut Iter) -> c_int;
+        pub fn gtk_tree_selection_select_iter(sel: *mut c_void, it: *mut Iter);
+        pub fn gtk_tree_model_get_path(m: *mut c_void, it: *mut Iter) -> *mut c_void;
+        pub fn gtk_tree_path_free(p: *mut c_void);
+        pub fn gtk_tree_view_scroll_to_cell(t: *mut c_void, p: *mut c_void, col: *mut c_void, align: c_int, ra: f32, ca: f32);
         pub fn gtk_cell_renderer_text_new() -> *mut c_void;
         pub fn gtk_scrolled_window_set_shadow_type(sw: *mut c_void, t: c_int);
         pub fn g_object_set(obj: *mut c_void, first: *const c_char, ...);
@@ -562,16 +571,81 @@ pub enum NewAi {
     Attach(SavedTab),
 }
 
-/// The subtitle of an AI tab: its folder, home as `~` (Python `_ai_sub`
-/// without its account tag and short path).
-pub(crate) fn ai_sub(path: &str) -> String {
-    crate::session::expand_tilde(path).replacen(&crate::session::expand_tilde("~"), "~", 1)
+/// The Claude logins on this computer, for the "@account · " part of an
+/// AI tab's subtitle.
+pub(crate) struct Logins {
+    /// how many logins there are (Python `_claude_logged_in_count`)
+    pub count: usize,
+    /// where the extra Claude accounts live
+    pub root: Option<std::path::PathBuf>,
+}
+
+impl Logins {
+    pub fn here() -> Self {
+        let root = crate::session::ai_accounts_root("claude");
+        let count = claude_logged_in_count_in(&tabit_server::usage::fetch::claude_default_dir(), root.as_deref());
+        Logins { count, root }
+    }
+
+    fn account_of(&self, cli: &str) -> Option<String> {
+        self.root.as_deref().and_then(|r| crate::session::ai_account_of_in(r, cli))
+    }
+
+    /// Python `_ai_account_tag`: "@<account> · " for a Claude tab
+    /// (@Default for claude itself) while two or more logins are here.
+    pub fn tag(&self, cli: &str) -> String {
+        if cli.is_empty() || !is_claude(cli) || self.count <= 1 {
+            return String::new();
+        }
+        format!("@{} \u{b7} ", self.account_of(cli).unwrap_or_else(|| "Default".into()))
+    }
+
+    /// Python `_ai_sub`: the short folder, the account first while there
+    /// is more than one login.
+    pub fn sub(&self, path: &str, cli: &str) -> String {
+        if path.is_empty() {
+            return String::new();
+        }
+        self.tag(cli) + &crate::tmux_ui::short_path(&crate::session::expand_tilde(path))
+    }
+
+    /// Python `_ai_account_sub`: a saved Claude tab's subtitle with its
+    /// account first, or without it, as the logins here are now.
+    pub fn account_sub(&self, argv: &[String], sub: &str) -> String {
+        let Some((cli, _)) = ai_cli_path_of(argv).filter(|(c, _)| is_claude(c)) else {
+            return sub.to_string();
+        };
+        let own = format!("@{} \u{b7} ", self.account_of(&cli).unwrap_or_else(|| "Default".into()));
+        let bare = sub.strip_prefix(&own).unwrap_or(sub);
+        let tag = self.tag(&cli);
+        match (tag.is_empty(), bare.is_empty()) {
+            (false, false) => format!("{tag}{bare}"),
+            (false, true) => tag.trim_end_matches(" \u{b7} ").to_string(),
+            _ => bare.to_string(),
+        }
+    }
+}
+
+/// Python `_claude_logged_in_count`: the default login and each account
+/// with a login file (Linux keeps it in the account's config folder).
+pub(crate) fn claude_logged_in_count_in(default_dir: &Path, accounts_root: Option<&Path>) -> usize {
+    let mut dirs = vec![default_dir.to_path_buf()];
+    if let Some(root) = accounts_root {
+        dirs.extend(crate::session::ai_accounts_in(root, "claude").into_iter().map(|(n, _)| root.join(n).join("config")));
+    }
+    dirs.iter().filter(|d| d.join(".credentials.json").is_file()).count()
+}
+
+/// The subtitle of an AI tab running `cli` in `path` (Python `_ai_sub`).
+pub(crate) fn ai_sub(path: &str, cli: &str) -> String {
+    Logins::here().sub(path, cli)
 }
 
 pub(crate) fn ai_tab(label: &str, argv: Vec<String>, icon: &str, cwd: &str, hunt: bool) -> SavedTab {
+    let cli = ai_cli_path_of(&argv).map(|(c, _)| c).unwrap_or_default();
     SavedTab {
         label: label.into(),
-        sub: ai_sub(cwd),
+        sub: ai_sub(cwd, &cli),
         icon: icon.into(),
         argv,
         cwd: cwd.into(),
@@ -588,8 +662,15 @@ pub(crate) fn ai_tab(label: &str, argv: Vec<String>, icon: &str, cwd: &str, hunt
 
 /// The +AI dialog (Python `_on_add_ai`). Runs modal; `None` when cancelled.
 /// `settings`: tabit's settings; `focused_cwd`: the focused tab's folder;
-/// `used`: the session ids AI tabs hold, left out of the pick list.
-pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, focused_cwd: Option<String>, used: HashSet<String>) -> Option<NewAi> {
+/// `used`: the session ids AI tabs hold, left out of the pick list;
+/// `held`: (tmux session, tab title) of each live tab, for the running rows.
+pub fn run_new_ai_dialog(
+    parent: *mut c_void,
+    settings: &Map<String, Value>,
+    focused_cwd: Option<String>,
+    used: HashSet<String>,
+    held: Vec<(String, String)>,
+) -> Option<NewAi> {
     let flag = |k: &str, d: bool| settings.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
     let last = load_ai_last(&ai_last_file());
     let entries = load_ai_clis();
@@ -691,13 +772,39 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
         gtk_box_pack_start(sid_box, pick, 0, 0, 0);
     }
     let sid_lbl = label("Session ID");
-    let projects = tabit_server::usage::fetch::claude_default_dir().join("projects");
-    let used: Rc<HashSet<String>> = Rc::new(used);
+    // true while a check runs off the GTK thread: a close would destroy
+    // the dialog under that wait
+    let busy = Rc::new(std::cell::Cell::new(false));
     {
-        let (used, projects) = (Rc::clone(&used), projects.clone());
+        let b = Rc::clone(&busy);
+        connect_event(dlg, "delete-event", move |_| b.get());
+    }
+    // destroyed under us (its X window killed): our ref keeps the pointer
+    // valid, and `gone` says not to use or destroy it again
+    let gone = Rc::new(std::cell::Cell::new(false));
+    {
+        let g = Rc::clone(&gone);
+        connect_void(dlg, "destroy", move || g.set(true));
+        unsafe { g_object_ref(dlg) };
+    }
+    let projects = tabit_server::usage::fetch::claude_default_dir().join("projects");
+    // Python `_ai_session_ids_in_use`: the ids AI tabs hold, and those
+    // `claude agents` says run now (asked again when the list opens)
+    let mut clis = vec!["claude".to_string()];
+    clis.extend(accounts.iter().map(|(_, c)| c.clone()));
+    let used = InUse { held: used, running: Rc::new(RefCell::new(HashSet::new())) };
+    {
+        let (used, projects, busy, gone, clis) = (used.clone(), projects.clone(), Rc::clone(&busy), Rc::clone(&gone), clis.clone());
         connect_void(pick, "clicked", move || {
+            // slow (`claude agents --json` per account): never on the GTK thread
+            let clis = clis.clone();
+            let running = wait_off_gtk(dlg, &busy, move || active_session_ids(&crate::ai_sessions::claude_active_sessions(&clis)));
+            if gone.get() {
+                return;
+            }
+            *used.running.borrow_mut() = running;
             let folder = expand_tilde(text_of(path).trim());
-            let found = claude_free_sessions(&projects, &folder, &used, 30);
+            let found = claude_free_sessions(&projects, &folder, &used.all(), 30);
             show_session_picker(pick, sid, &found);
         });
     }
@@ -725,12 +832,12 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
     }
 
     let newest_free = {
-        let (used, projects) = (Rc::clone(&used), projects.clone());
+        let (used, projects) = (used.clone(), projects.clone());
         move |tool: &str, folder: &str| -> Option<FreeSession> {
             if !is_claude(tool) {
                 return None;
             }
-            claude_free_sessions(&projects, &expand_tilde(if folder.is_empty() { "~" } else { folder }), &used, 1).into_iter().next()
+            claude_free_sessions(&projects, &expand_tilde(if folder.is_empty() { "~" } else { folder }), &used.all(), 1).into_iter().next()
         }
     };
     let newest_free = Rc::new(newest_free);
@@ -801,7 +908,7 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
             unsafe { gtk_box_pack_start(live_box, head, 0, 0, 0) };
             for (name, cli_name, spath, attached) in rows {
                 let r = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-                let shown = format!("{cli_name} · {}{}", spath.replacen(&expand_tilde("~"), "~", 1), if attached { "  (attached)" } else { "" });
+                let shown = format!("{cli_name} · {}", crate::tmux_ui::short_path(&spath));
                 let l = label(&shown);
                 unsafe {
                     gtk_label_set_ellipsize(l, 2);
@@ -809,6 +916,10 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
                     gtk_widget_set_hexpand(l, 1);
                     gtk_widget_set_tooltip_text(l, cstr(&format!("{name}\n{spath}")).as_ptr());
                     gtk_box_pack_start(r, l, 1, 1, 0);
+                }
+                // which tab has it open, or "open" when attached elsewhere
+                if let Some(tag) = crate::tmux_ui::open_tag_label(crate::serial::held_by(&held, &name), attached) {
+                    unsafe { gtk_box_pack_start(r, tag, 0, 0, 0) };
                 }
                 let att = unsafe { gtk_button_new_with_label(cstr("Attach").as_ptr()) };
                 unsafe {
@@ -877,22 +988,29 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
         gtk_widget_show_all(dlg);
     }
     update();
+    // what runs now, asked once off the GTK thread: the hint's "newest
+    // free session" follows when the answer comes
+    {
+        let got: std::sync::Arc<std::sync::Mutex<Option<HashSet<String>>>> = Default::default();
+        let g2 = std::sync::Arc::clone(&got);
+        std::thread::spawn(move || {
+            let ids = active_session_ids(&crate::ai_sessions::claude_active_sessions(&clis));
+            *g2.lock().unwrap_or_else(|e| e.into_inner()) = Some(ids);
+        });
+        let (used, u, gone) = (used.clone(), Rc::clone(&update), Rc::clone(&gone));
+        timeout_add(200, move || {
+            if gone.get() {
+                return false;
+            }
+            let Some(ids) = got.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return true;
+            };
+            *used.running.borrow_mut() = ids;
+            u();
+            false
+        });
+    }
 
-    // true while a check runs off the GTK thread: the dialog is outside
-    // gtk_dialog_run then, and a close would destroy it under that wait
-    let busy = Rc::new(std::cell::Cell::new(false));
-    {
-        let b = Rc::clone(&busy);
-        connect_event(dlg, "delete-event", move |_| b.get());
-    }
-    // destroyed under us (its X window killed): our ref keeps the pointer
-    // valid, and `gone` says not to use or destroy it again
-    let gone = Rc::new(std::cell::Cell::new(false));
-    {
-        let g = Rc::clone(&gone);
-        connect_void(dlg, "destroy", move || g.set(true));
-        unsafe { g_object_ref(dlg) };
-    }
     let mut out = None;
     loop {
         if unsafe { gtk_dialog_run(dlg) } != GTK_RESPONSE_OK {
@@ -980,6 +1098,26 @@ pub fn run_new_ai_dialog(parent: *mut c_void, settings: &Map<String, Value>, foc
     out
 }
 
+/// The session ids the +AI pick list leaves out: those AI tabs hold, and
+/// those running now anywhere (`claude agents`).
+#[derive(Clone)]
+struct InUse {
+    held: HashSet<String>,
+    running: Rc<RefCell<HashSet<String>>>,
+}
+
+impl InUse {
+    fn all(&self) -> HashSet<String> {
+        self.held.union(&self.running.borrow()).cloned().collect()
+    }
+}
+
+/// The session ids in `claude agents --json` entries (Python
+/// `_ai_session_ids_in_use`, its first half).
+pub(crate) fn active_session_ids(found: &[Value]) -> HashSet<String> {
+    found.iter().filter_map(|d| d.get("sessionId").and_then(|v| v.as_str())).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
 /// Run `work` on a worker thread and wait for its result (sent back with
 /// `idle_add`) while GTK keeps drawing. `dlg` is insensitive meanwhile;
 /// `busy` makes its delete-event handler hold back a close until then.
@@ -991,6 +1129,9 @@ fn wait_off_gtk<T: Send + 'static>(dlg: W, busy: &Rc<std::cell::Cell<bool>>, wor
         idle_add(move || *s2.lock().unwrap_or_else(|e| e.into_inner()) = Some(v));
     });
     busy.set(true);
+    // GTK drops the grab of a modal dialog made insensitive: put it back
+    // after, or tabit's window takes clicks while the dialog still runs
+    let had_grab = unsafe { wait_ffi::gtk_widget_has_grab(dlg) } != 0;
     unsafe { gtk_widget_set_sensitive(dlg, 0) };
     let v = loop {
         if let Some(v) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -999,9 +1140,21 @@ fn wait_off_gtk<T: Send + 'static>(dlg: W, busy: &Rc<std::cell::Cell<bool>>, wor
         // blocks until an event or the idle above comes
         unsafe { gtk_main_iteration_do(1) };
     };
-    unsafe { gtk_widget_set_sensitive(dlg, 1) };
+    unsafe {
+        gtk_widget_set_sensitive(dlg, 1);
+        if had_grab && wait_ffi::gtk_widget_has_grab(dlg) == 0 {
+            wait_ffi::gtk_grab_add(dlg);
+        }
+    }
     busy.set(false);
     v
+}
+
+mod wait_ffi {
+    extern "C" {
+        pub fn gtk_widget_has_grab(w: *mut libc::c_void) -> libc::c_int;
+        pub fn gtk_grab_add(w: *mut libc::c_void);
+    }
 }
 
 /// The list of a folder's free Claude sessions (Python's pick popover):
@@ -1338,6 +1491,55 @@ pub fn default_folder(inherit: bool, focused_cwd: Option<String>, last_path: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_claude_sessions_are_in_use() {
+        let found = vec![json!({"sessionId": "a", "kind": "background"}), json!({"sessionId": ""}), json!({"pid": 3}), json!({"sessionId": "b"})];
+        let ids = active_session_ids(&found);
+        assert_eq!(ids, ["a".to_string(), "b".to_string()].into_iter().collect());
+        let used = InUse { held: ["c".to_string()].into_iter().collect(), running: Rc::new(RefCell::new(ids)) };
+        assert_eq!(used.all().len(), 3);
+    }
+
+    #[test]
+    fn ai_subs_put_the_account_first_with_two_logins() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("tabit-logins-{}", crate::ai_launch::uuid4()));
+        let (def, root) = (d.join("default"), d.join("accounts"));
+        let work_cli = root.join("work/bin/claude");
+        std::fs::create_dir_all(work_cli.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("work/config")).unwrap();
+        std::fs::create_dir_all(&def).unwrap();
+        std::fs::write(&work_cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&work_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // no login file yet: none counts
+        assert_eq!(claude_logged_in_count_in(&def, Some(&root)), 0);
+        std::fs::write(def.join(".credentials.json"), "{}").unwrap();
+        assert_eq!(claude_logged_in_count_in(&def, Some(&root)), 1);
+        let one = Logins { count: 1, root: Some(root.clone()) };
+        assert_eq!(one.tag("claude"), "");
+        std::fs::write(root.join("work/config/.credentials.json"), "{}").unwrap();
+        assert_eq!(claude_logged_in_count_in(&def, Some(&root)), 2);
+        let two = Logins { count: 2, root: Some(root.clone()) };
+        let work = work_cli.to_string_lossy().into_owned();
+        assert_eq!(two.tag("claude"), "@Default \u{b7} ");
+        assert_eq!(two.tag(&work), "@work \u{b7} ");
+        assert_eq!(two.tag("codex"), "");
+        let home = expand_tilde("~");
+        assert_eq!(two.sub(&format!("{home}/p"), &work), "@work \u{b7} ~/p");
+        assert_eq!(two.sub("", &work), "");
+        assert_eq!(one.sub("~/p", "claude"), "~/p");
+        // a saved tab gains the tag, or loses it with one login left
+        let argv = ai_argv(&work, "/p", &[], &AiOpts::default(), &AiTokens::real());
+        assert_eq!(two.account_sub(&argv, "~/p"), "@work \u{b7} ~/p");
+        assert_eq!(two.account_sub(&argv, "@work \u{b7} ~/p"), "@work \u{b7} ~/p");
+        assert_eq!(one.account_sub(&argv, "@work \u{b7} ~/p"), "~/p");
+        assert_eq!(two.account_sub(&argv, ""), "@work");
+        // not a Claude tab: as it was
+        let codex = ai_argv("codex", "/p", &[], &AiOpts::default(), &AiTokens::real());
+        assert_eq!(two.account_sub(&codex, "~/p"), "~/p");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn default_folder_follows_the_inherit_setting() {

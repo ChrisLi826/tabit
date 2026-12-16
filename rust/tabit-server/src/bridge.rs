@@ -32,7 +32,8 @@ pub trait TabitBridge: Send + Sync {
     /// Serial ports and connect defaults for `GET /api/new-options`.
     fn new_options(&self) -> Value;
 
-    /// Chat-to-tab operations (`groups`, `new`, `rename`, `close`, `send`, `wake`, `hook`, `sessions`, `clack`).
+    /// Chat-to-tab operations (`groups`, `new`, `rename`, `close`, `send`, `wake`, `hook`, `sessions`, `clack`,
+    /// `screen_ansi`: a tmux AI tab's screen with colours, read only, "" when typing from the phone is off).
     fn tab_ops(&self, op: &str, target: Option<&str>, body: &Value) -> (u16, Value);
 
     /// Whether phone/remote typing, chat commands, uploads, and tab management are enabled.
@@ -98,6 +99,10 @@ pub mod mock {
         pub usage_asks: Mutex<Vec<(String, Value)>>,
         /// Tab id -> (cli, account) list_ai reports; claude and "" when unset.
         pub tab_logins: Mutex<HashMap<String, (String, String)>>,
+        /// Tab id -> its screen with colours, as `screen_ansi` gives it.
+        pub screen_ansi: Mutex<HashMap<String, String>>,
+        /// How many times `screen_ansi` was asked.
+        pub screen_ansi_asks: Mutex<usize>,
     }
 
     /// The tab ops the chat list asks for its usage meters, logins and model lists.
@@ -151,6 +156,8 @@ pub mod mock {
                 usage_answers: Mutex::new(HashMap::new()),
                 usage_asks: Mutex::new(Vec::new()),
                 tab_logins: Mutex::new(HashMap::new()),
+                screen_ansi: Mutex::new(HashMap::new()),
+                screen_ansi_asks: Mutex::new(0),
             })
         }
     }
@@ -307,6 +314,11 @@ pub mod mock {
                     .get(op)
                     .cloned()
                     .unwrap_or_else(|| (404, json!({ "error": "not here" })));
+            }
+            if op == "screen_ansi" {
+                *self.screen_ansi_asks.lock().unwrap() += 1;
+                let ansi = self.screen_ansi.lock().unwrap().get(target.unwrap_or("")).cloned().unwrap_or_default();
+                return (200, json!({ "ansi": ansi }));
             }
             if !matches!(op, "hook" | "hooks_all" | "list_ai" | "groups") {
                 self.ops.lock().unwrap().push((op.to_string(), target.unwrap_or("").to_string(), body.clone()));

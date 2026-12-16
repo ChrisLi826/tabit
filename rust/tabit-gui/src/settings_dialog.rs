@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use tabit_core::config::{config_dir, load_settings, save_settings};
 use tabit_core::version::{
-    asset_name_of_url, normalize_update_channel, pick_checksum_asset, pick_release_asset,
+    asset_name_of_url, normalize_update_channel, parse_release_version, pick_checksum_asset, pick_release_asset,
     select_channel_releases, sha256_for, ReleaseInfo, UpdateChannel, CHECKSUM_ASSET_NAME,
     TRUSTED_RELEASE_PREFIX, TRUSTED_TARBALL_PREFIX,
 };
@@ -62,11 +62,54 @@ pub fn check_latest_for_channel(channel_str: &str) -> Result<Option<(ReleaseInfo
     let releases = fetch_github_releases()?;
     let ch = normalize_update_channel(channel_str);
     let kept = select_channel_releases(&releases, ch);
-    let Some(best) = kept.into_iter().next() else {
+    let Some(mut best) = kept.first().cloned() else {
         return Ok(None);
     };
+    best.body = combined_notes(&kept, tabit_core::version::APP_VERSION, ch);
     let asset = pick_release_asset(&best, &machine_arch());
     Ok(Some((best, asset)))
+}
+
+/// Python `_fetch_latest_release_info`: the notes of every release newer
+/// than `current`, newest first, each under a "📦 Release" banner; with
+/// nothing newer, the top release's notes marked Current (or its channel).
+/// `kept` is the channel's releases, newest first.
+pub fn combined_notes(kept: &[ReleaseInfo], current: &str, ch: UpdateChannel) -> String {
+    let Some(top) = kept.first() else {
+        return String::new();
+    };
+    let banner = |rel: &ReleaseInfo, mark: Option<&str>| {
+        let label = crate::update_dialog::release_label(rel);
+        let label = match mark {
+            Some(m) => format!("{label} ({m})"),
+            None => label,
+        };
+        let line = "=".repeat(40);
+        format!("{line}\n\u{1f4e6} Release {label}\n{line}")
+    };
+    let cur = parse_release_version(current);
+    let mut notes: Vec<String> = Vec::new();
+    if parse_release_version(&top.tag_name) > cur {
+        for rel in kept {
+            let v = parse_release_version(&rel.tag_name);
+            if v > cur {
+                notes.push(format!("{}\n\n{}", banner(rel, None), rel.body.trim()));
+            } else if v == cur && notes.is_empty() {
+                notes.push(format!("{}\n\n{}", banner(rel, Some("Current")), rel.body.trim()));
+                break;
+            }
+        }
+    } else {
+        let mark = if parse_release_version(&top.tag_name) == cur { "Current" } else { crate::update_dialog::channel_title(ch) };
+        let body = top.body.trim();
+        let head = banner(top, Some(mark));
+        notes.push(if body.is_empty() { head } else { format!("{head}\n\n{body}") });
+    }
+    if notes.is_empty() {
+        top.body.clone()
+    } else {
+        notes.join("\n\n\n")
+    }
 }
 
 /// A private scratch folder for one update: made by `mkdtemp` (random name,
@@ -893,6 +936,28 @@ where
         });
     });
 
+    // Python `_on_channel_changed`: the channel is saved at once (Cancel
+    // keeps it), and the last check's line and notes go
+    {
+        let (ui, found, cfg) = (ui.clone(), Arc::clone(&found_rel), cfg_path.clone());
+        connect_void(combo_ch, "changed", move || {
+            let ch = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
+            let ch = if ch.is_empty() { "stable".to_string() } else { ch };
+            let mut patch = Map::new();
+            patch.insert("update_channel".into(), json!(ch));
+            let _ = save_settings(&cfg, &patch);
+            if let Some(app) = crate::chrome::app_rc() {
+                if let Ok(mut m) = app.try_borrow_mut() {
+                    m.settings.insert("update_channel".into(), json!(ch));
+                }
+            }
+            *found.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            ui.found.store(false, Ordering::Release);
+            ui.set_status("");
+            ui.refresh_buttons();
+        });
+    }
+
     let ch_hint = crate::ui_util::hint_label(
         "Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
     );
@@ -1177,6 +1242,25 @@ mod tests {
                 .map(|(n, u)| tabit_core::version::ReleaseAsset { name: (*n).into(), browser_download_url: (*u).into() })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn update_notes_name_every_newer_release() {
+        let r = |tag: &str, body: &str| ReleaseInfo { tag_name: tag.into(), body: body.into(), prerelease: false, ..rel("", &[]) };
+        let kept = [r("v3.0.7", "seven"), r("v3.0.6.2", "six two "), r("v3.0.6.1", "six one"), r("v3.0.6", "six")];
+        let line = "=".repeat(40);
+        let got = combined_notes(&kept, "3.0.6.1", UpdateChannel::Stable);
+        assert_eq!(
+            got,
+            format!("{line}\n\u{1f4e6} Release v3.0.7\n{line}\n\nseven\n\n\n{line}\n\u{1f4e6} Release v3.0.6.2\n{line}\n\nsix two")
+        );
+        // up to date: the top release, marked Current
+        let cur = combined_notes(&kept, "3.0.7", UpdateChannel::Stable);
+        assert_eq!(cur, format!("{line}\n\u{1f4e6} Release v3.0.7 (Current)\n{line}\n\nseven"));
+        // a channel behind this one (a switch): marked with the channel
+        let py = [r("v2.5.0.6", "")];
+        assert_eq!(combined_notes(&py, "3.0.7", UpdateChannel::Python), format!("{line}\n\u{1f4e6} Release v2.5.0.6 (Python)\n{line}"));
+        assert_eq!(combined_notes(&[], "3.0.7", UpdateChannel::Stable), "");
     }
 
     #[test]

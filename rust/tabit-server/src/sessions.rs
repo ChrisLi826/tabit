@@ -398,7 +398,8 @@ fn utc_ts(s: &str) -> f64 {
 /// Session ids already open: those an AI tab's command names, and those its
 /// hooks name (`<hooks>/<key>` line 2 is its transcript; `<key>.codex` lists
 /// a Codex tab's sessions, the open one last). `keys`: the hook keys to read.
-/// Python also asks `claude agents --json`; that runs programs, so not here.
+/// Python also asks `claude agents --json`; that runs programs, so not here:
+/// the GUI's bridge (`sessions_op`) adds those ids.
 pub fn held_session_ids(argvs: &[Vec<String>], hooks: &Path, keys: &[String]) -> HashSet<String> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX.get_or_init(|| Regex::new(UUID_RE).unwrap());

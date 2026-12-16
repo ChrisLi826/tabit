@@ -168,9 +168,6 @@ extern "C" {
     fn vte_terminal_set_font_scale(terminal: *mut c_void, scale: c_double);
     fn vte_terminal_get_font_scale(terminal: *mut c_void) -> c_double;
     fn vte_terminal_reset(terminal: *mut c_void, clear_tabstops: c_int, clear_history: c_int);
-    fn vte_terminal_set_audible_bell(terminal: *mut c_void, is_audible: c_int);
-    fn vte_terminal_set_scroll_on_output(terminal: *mut c_void, scroll: c_int);
-    fn vte_terminal_set_scroll_on_keystroke(terminal: *mut c_void, scroll: c_int);
     fn vte_terminal_set_mouse_autohide(terminal: *mut c_void, setting: c_int);
     fn vte_regex_new_for_search(
         pattern: *const c_char,
@@ -502,6 +499,81 @@ impl VteTerminal {
         }
     }
 
+    /// A key press and release on this terminal, as from the keyboard
+    /// (Python `_press_key`): VTE then sends what the program's mode
+    /// asks for (ESC O A or ESC [ A). False when it has no window (not
+    /// on screen).
+    pub fn press_key(&self, keyval: u32) -> bool {
+        // GdkEventKey up to `group` (GTK 3)
+        #[repr(C)]
+        struct EventKey {
+            kind: c_int,
+            window: *mut c_void,
+            send_event: i8,
+            time: u32,
+            state: u32,
+            keyval: u32,
+            length: c_int,
+            string: *mut c_char,
+            hardware_keycode: u16,
+            group: u8,
+        }
+        #[repr(C)]
+        struct KeymapKey {
+            keycode: u32,
+            group: c_int,
+            level: c_int,
+        }
+        extern "C" {
+            fn gtk_widget_get_display(w: *mut c_void) -> *mut c_void;
+            fn gtk_widget_get_mapped(w: *mut c_void) -> c_int;
+            fn gtk_widget_event(w: *mut c_void, ev: *mut c_void) -> c_int;
+            fn gdk_event_new(kind: c_int) -> *mut c_void;
+            fn gdk_event_free(ev: *mut c_void);
+            fn gdk_event_set_device(ev: *mut c_void, dev: *mut c_void);
+            fn gdk_display_get_default_seat(d: *mut c_void) -> *mut c_void;
+            fn gdk_seat_get_keyboard(s: *mut c_void) -> *mut c_void;
+            fn gdk_keymap_get_for_display(d: *mut c_void) -> *mut c_void;
+            fn gdk_keymap_get_entries_for_keyval(k: *mut c_void, kv: u32, keys: *mut *mut KeymapKey, n: *mut c_int) -> c_int;
+            fn g_free(p: *mut c_void);
+        }
+        const GDK_KEY_PRESS: c_int = 8;
+        const GDK_KEY_RELEASE: c_int = 9;
+        unsafe {
+            let win = gtk::gtk_widget_get_window(self.ptr);
+            if win.is_null() || gtk_widget_get_mapped(self.ptr) == 0 {
+                return false;
+            }
+            let disp = gtk_widget_get_display(self.ptr);
+            let (mut keys, mut n): (*mut KeymapKey, c_int) = (std::ptr::null_mut(), 0);
+            let found = gdk_keymap_get_entries_for_keyval(gdk_keymap_get_for_display(disp), keyval, &mut keys, &mut n) != 0 && n > 0 && !keys.is_null();
+            let seat = gdk_display_get_default_seat(disp);
+            for kind in [GDK_KEY_PRESS, GDK_KEY_RELEASE] {
+                let ev = gdk_event_new(kind);
+                let k = &mut *(ev as *mut EventKey);
+                // the event owns a ref to its window: gdk_event_free drops it
+                k.window = gtk::g_object_ref(win);
+                k.send_event = 1;
+                k.time = 0;
+                k.state = 0;
+                k.keyval = keyval;
+                if found {
+                    k.hardware_keycode = (*keys).keycode as u16;
+                    k.group = (*keys).group as u8;
+                }
+                if !seat.is_null() {
+                    gdk_event_set_device(ev, gdk_seat_get_keyboard(seat));
+                }
+                gtk_widget_event(self.ptr, ev);
+                gdk_event_free(ev);
+            }
+            if !keys.is_null() {
+                g_free(keys as *mut c_void);
+            }
+        }
+        true
+    }
+
     /// Send input bytes to the child PTY.
     pub fn feed_child(&self, data: &[u8]) {
         unsafe {
@@ -620,18 +692,6 @@ impl VteTerminal {
 
     pub fn vadjustment(&self) -> *mut c_void {
         unsafe { gtk_scrollable_get_vadjustment(self.ptr) }
-    }
-
-    pub fn set_audible_bell(&self, audible: bool) {
-        unsafe { vte_terminal_set_audible_bell(self.ptr, i32::from(audible)) }
-    }
-
-    pub fn set_scroll_on_output(&self, scroll: bool) {
-        unsafe { vte_terminal_set_scroll_on_output(self.ptr, i32::from(scroll)) }
-    }
-
-    pub fn set_scroll_on_keystroke(&self, scroll: bool) {
-        unsafe { vte_terminal_set_scroll_on_keystroke(self.ptr, i32::from(scroll)) }
     }
 
     pub fn set_mouse_autohide(&self, autohide: bool) {
@@ -879,6 +939,12 @@ pub struct TerminalPane {
     pub last_grid: Rc<Cell<(c_long, c_long)>>,
     /// PID of the program started in it, 0 until the spawn is done.
     pub child_pid: Rc<Cell<i32>>,
+    /// When its program was last started (a terminal can start one again
+    /// once the last one ended).
+    pub spawned_at: Rc<Cell<Option<std::time::Instant>>>,
+    /// tabit fed a `[tabit]` note into it: the next contents-changed is
+    /// that note, not output of its program.
+    pub note_fed: Rc<Cell<bool>>,
 }
 
 impl TerminalPane {
@@ -889,9 +955,7 @@ impl TerminalPane {
         term.set_rewrap_on_resize(true);
         term.set_cell_height_scale(line_spacing);
         term.set_font(font_family, font_size);
-        term.set_audible_bell(false);
-        term.set_scroll_on_output(false);
-        term.set_scroll_on_keystroke(true);
+        // bell and scrolling stay at VTE's defaults, as Python leaves them
         term.set_mouse_autohide(true);
         term.match_add_link_regexes();
 
@@ -931,6 +995,8 @@ impl TerminalPane {
             term,
             last_grid,
             child_pid: Rc::new(Cell::new(0)),
+            spawned_at: Rc::new(Cell::new(None)),
+            note_fed: Rc::new(Cell::new(false)),
         }
     }
 }

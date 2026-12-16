@@ -318,7 +318,12 @@ impl GtkTabitBridge {
             .filter_map(|t| t.get("key").and_then(|v| v.as_str()).map(str::to_string))
             .collect();
         let argvs: Vec<Vec<String>> = saved.iter().filter(|t| t.is_ai()).map(|t| t.argv.clone()).collect();
-        let used = held_session_ids(&argvs, &hooks_dir(), &keys);
+        let mut used = held_session_ids(&argvs, &hooks_dir(), &keys);
+        if crate::ai_launch::is_claude(&text("cli")) {
+            // and those running now anywhere, a background one too (Python
+            // `_ai_session_ids_in_use`); only Claude's are listed there
+            used.extend(crate::ai_dialog::active_session_ids(&claude_agents_now()));
+        }
         let cwd = PathBuf::from(text("cwd"));
         (200, json!({ "sessions": folder_sessions(&SessionRoots::from_env(), &text("cli"), &cwd, &used) }))
     }
@@ -355,6 +360,61 @@ impl GtkTabitBridge {
             Err(msg) => (503, json!({ "error": msg })),
         }
     }
+}
+
+/// Where the server thread hands `claude agents` to the GUI in a request
+/// body: {"ids": every running session, "open": those in a terminal}.
+pub(crate) const CLAUDE_RUNNING_KEY: &str = "_claude_running";
+
+/// `claude agents --json` of the default Claude and each Claude login.
+/// Up to 5 s per login: never on the GTK thread.
+fn claude_agents_now() -> Vec<Value> {
+    let mut clis = vec!["claude".to_string()];
+    let accounts = crate::session::ai_accounts_root("claude").map(|r| crate::session::ai_accounts_in(&r, "claude")).unwrap_or_default();
+    clis.extend(accounts.into_iter().map(|(_, c)| c));
+    crate::ai_sessions::claude_active_sessions(&clis)
+}
+
+/// `body` for the GUI, with what `claude agents` says runs now (asked
+/// with `ask`, on the caller's thread) when the GUI checks it: a switch to
+/// Claude (Python `_ai_switch_cli`), or a new Claude tab that goes on with
+/// a conversation (Python `_remote_new`). Only Claude's sessions are
+/// listed there, so other AIs need no ask. A key the page sent is dropped.
+fn with_claude_running(op: &str, body: &Value, ask: impl FnOnce() -> Vec<Value>) -> Value {
+    let mut out = body.clone();
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
+    obj.remove(CLAUDE_RUNNING_KEY);
+    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let wanted = match op {
+        "switch" => crate::ai_launch::is_claude(text("cli")),
+        "new" => text("kind") == "ai" && !text("resume").is_empty() && crate::ai_launch::is_claude(text("cli")),
+        _ => false,
+    };
+    if wanted {
+        let found = ask();
+        let open: Vec<&str> = found
+            .iter()
+            .filter(|d| d.get("kind").and_then(|v| v.as_str()) != Some("background"))
+            .filter_map(|d| d.get("sessionId").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        obj.insert(CLAUDE_RUNNING_KEY.into(), json!({ "ids": crate::ai_dialog::active_session_ids(&found), "open": open }));
+    }
+    out
+}
+
+/// The session ids `with_claude_running` put in `body` under `part`
+/// ("ids" or "open"); none when it put nothing there.
+pub(crate) fn claude_running(body: &Value, part: &str) -> std::collections::HashSet<String> {
+    body.get(CLAUDE_RUNNING_KEY)
+        .and_then(|v| v.get(part))
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
 }
 
 impl TabitBridge for GtkTabitBridge {
@@ -414,7 +474,7 @@ impl TabitBridge for GtkTabitBridge {
         self.call(GuiCommand::Manage {
             op: op.to_string(),
             target: target.map(str::to_string),
-            body: body.clone(),
+            body: with_claude_running(op, body, claude_agents_now),
         })
     }
 
@@ -467,6 +527,27 @@ impl TabitBridge for GtkTabitBridge {
         if op == "bg_list" || op == "bg_stop" {
             return self.bg_op(op, target, body);
         }
+        if op == "screen_ansi" {
+            // Python `_chat_screen_ansi`: a tmux tab's screen with colours, for
+            // the chat to find Claude's guess at the next line. Read only: no
+            // pane is resized (the screen route's colour read would). VTE does
+            // not say which letters are faint, so a tab not in tmux gives "".
+            let mut ansi = String::new();
+            if self.send_enabled() {
+                if let Some(id) = target {
+                    let (code, info) = self.call(GuiCommand::TabOps {
+                        op: "tmux_session".to_string(),
+                        target: Some(id.to_string()),
+                        body: json!({}),
+                    });
+                    let sess = info.get("tmux").and_then(|v| v.as_str()).filter(|s| code == 200 && !s.is_empty());
+                    if let Some(pane) = sess.and_then(|s| crate::session::tmux_pane_ansi(s, 0)) {
+                        ansi = pane.get("ansi").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    }
+                }
+            }
+            return (200, json!({ "ansi": ansi }));
+        }
         if let Some(out) = Self::usage_op(op, body) {
             return out;
         }
@@ -477,7 +558,7 @@ impl TabitBridge for GtkTabitBridge {
         let (code, mut out) = self.call(GuiCommand::TabOps {
             op: op.to_string(),
             target: target.map(str::to_string),
-            body: body.clone(),
+            body: with_claude_running(op, body, claude_agents_now),
         });
         if op == "hook" && code == 200 {
             if let Some(obj) = out.as_object_mut() {
@@ -785,6 +866,35 @@ mod tests {
         // other ops still go to the GUI as they are
         ai.tab_ops("hook", Some("t1"), &json!({}));
         assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("hook"));
+    }
+
+    #[test]
+    fn claude_agents_go_to_the_gui_only_where_it_checks_them() {
+        let found = || {
+            vec![
+                json!({ "sessionId": "s-term", "kind": "interactive" }),
+                json!({ "sessionId": "s-bg", "kind": "background" }),
+                json!({ "pid": 1 }),
+            ]
+        };
+        let never = || -> Vec<Value> { panic!("asked claude agents for nothing") };
+        // a switch to Claude: every running id, and those in a terminal
+        let b = with_claude_running("switch", &json!({ "cli": "claude" }), found);
+        let ids = claude_running(&b, "ids");
+        assert!(ids.contains("s-term") && ids.contains("s-bg") && ids.len() == 2, "{ids:?}");
+        assert_eq!(claude_running(&b, "open"), ["s-term".to_string()].into());
+        assert_eq!(b["cli"], "claude");
+        // a new Claude tab going on with a conversation
+        let new = json!({ "kind": "ai", "cli": "/usr/bin/claude", "resume": "x" });
+        assert_eq!(claude_running(&with_claude_running("new", &new, found), "open").len(), 1);
+        // other AIs, a new tab with no conversation, other ops: not asked
+        with_claude_running("switch", &json!({ "cli": "codex" }), never);
+        with_claude_running("new", &json!({ "kind": "ai", "cli": "claude" }), never);
+        with_claude_running("new", &json!({ "kind": "ai", "cli": "codex", "resume": "x" }), never);
+        with_claude_running("rename", &json!({ "cli": "claude" }), never);
+        // what the page sends under the key is never taken
+        let forged = json!({ "cli": "codex", CLAUDE_RUNNING_KEY: { "ids": ["s1"] } });
+        assert!(claude_running(&with_claude_running("switch", &forged, never), "ids").is_empty());
     }
 
     #[test]

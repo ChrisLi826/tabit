@@ -780,6 +780,13 @@ pub fn install_listbox(listbox: *mut c_void) {
                     }
                     return true;
                 }
+                if btn == 1 && event_type(ev) == GDK_BUTTON_PRESS {
+                    if let Some(app) = crate::chrome::app_rc() {
+                        if let Ok(mut m) = app.try_borrow_mut() {
+                            m.tab_row_clicked(&id);
+                        }
+                    }
+                }
                 false
             }
             Some(RowKey::Header(color)) if btn == 1 && event_type(ev) == GDK_2BUTTON_PRESS => {
@@ -1783,6 +1790,13 @@ pub fn group_ai_tip(buckets: &GroupAiBuckets) -> String {
         .join(" \u{b7} ")
 }
 
+/// Python `_fill_group_header_ai_summaries`: one slot's tooltip, its
+/// status and up to eight of its tabs ("Working: a, b").
+pub fn group_slot_tip(st: &str, names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
+    format!("{}: {}", crate::toasts::slot_tip(st), shown.join(", "))
+}
+
 impl TabitApp {
     /// Python `_fill_group_header_ai_summaries`: on each folded group's
     /// header, one slot per status with its count. UI only.
@@ -1816,7 +1830,7 @@ impl TabitApp {
                     continue;
                 };
                 for (st, names) in b {
-                    gtk_box_pack_start(sum, crate::toasts::slot_widget(st, names.len(), crate::toasts::slot_tip(st)), 0, 0, 0);
+                    gtk_box_pack_start(sum, crate::toasts::slot_widget(st, names.len(), &group_slot_tip(st, names)), 0, 0, 0);
                 }
                 gtk_widget_set_tooltip_text(sum, cstr(&group_ai_tip(b)).as_ptr());
                 gtk_widget_set_no_show_all(sum, 0);
@@ -1945,6 +1959,10 @@ mod row_look_tests {
         assert_eq!(group_ai_tip(red), "Needs input\u{d7}1: c \u{b7} Working\u{d7}2: b, d \u{b7} Idle\u{d7}1: a");
         let many = vec![("ready", (1..=6).map(|i| i.to_string()).collect())];
         assert_eq!(group_ai_tip(&many), "Done \u{2014} review\u{d7}6: 1, 2, 3, 4");
+        // one slot's own tooltip names up to eight tabs (Python)
+        let ten: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+        assert_eq!(group_slot_tip("working", &ten), "Working: 1, 2, 3, 4, 5, 6, 7, 8");
+        assert_eq!(group_slot_tip("blocked", &ten[..1]), "Needs input: 1");
     }
 
     #[test]

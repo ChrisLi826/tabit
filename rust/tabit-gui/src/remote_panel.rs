@@ -173,14 +173,8 @@ impl Shared {
                     gtk_widget_set_sensitive(p(b), 1);
                 }
                 let has_url = !panel.url.is_empty();
-                let link = if has_url {
-                    format!("Open it at {}", panel.url)
-                } else if panel.needs_login {
-                    "Not logged in: use Switch account \u{2192} Log in with another account\u{2026}".to_string()
-                } else {
-                    String::new()
-                };
-                gtk_label_set_text(p(w.link), cstr(&link).as_ptr());
+                let link = link_markup(&panel.url, panel.needs_login);
+                crate::ui_util::ffi::gtk_label_set_markup(p(w.link), cstr(&link).as_ptr());
                 gtk_widget_set_visible(p(w.link), i32::from(!link.is_empty()));
                 gtk_widget_set_visible(p(w.copy), i32::from(has_url));
             }
@@ -556,10 +550,33 @@ pub fn close(alive: &Arc<AtomicBool>) {
     OPEN.with(|o| *o.borrow_mut() = None);
 }
 
+/// The link row (Python `remote_link`): "Open it at" and the address as a
+/// link to click, or what is missing; markup for a GtkLabel.
+fn link_markup(url: &str, needs_login: bool) -> String {
+    use crate::remote_setup::markup_escape as esc;
+    if !url.is_empty() {
+        format!("Open it at <a href=\"{}\">{}</a>", esc(url), esc(url))
+    } else if needs_login {
+        esc("Not logged in: use Switch account \u{2192} Log in with another account\u{2026}")
+    } else {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tabit_server::tailscale::TsState;
+
+    #[test]
+    fn the_remote_address_is_a_link() {
+        assert_eq!(
+            link_markup("https://box.ts.net/?k=a&b", false),
+            "Open it at <a href=\"https://box.ts.net/?k=a&amp;b\">https://box.ts.net/?k=a&amp;b</a>"
+        );
+        assert_eq!(link_markup("", true), "Not logged in: use Switch account \u{2192} Log in with another account\u{2026}");
+        assert_eq!(link_markup("", false), "");
+    }
 
     fn panel(state: &str, text: &str) -> Panel {
         Panel {

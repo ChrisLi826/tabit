@@ -173,6 +173,15 @@ pub struct TabEntry {
     /// A restored tab whose program failed at once: it stays in
     /// sessions.json to be tried again (Python `_died_young`).
     pub died_young: bool,
+    /// Its program runs in its terminal now (false before the spawn and
+    /// after child-exited).
+    pub child_alive: bool,
+    /// An AI switch waits for the old program to end (Python `_respawn`):
+    /// (command to start now, command to keep, the `[tabit]` note).
+    pub respawn: Option<(Vec<String>, Vec<String>, String)>,
+    /// Opened (or a chat line came) while still on its way to sleep: it
+    /// wakes once its program has ended (Python `_wake_on_exit`).
+    pub wake_on_exit: bool,
 }
 
 impl TabEntry {
@@ -223,6 +232,16 @@ impl TabEntry {
         "claude"
     }
 
+    /// Write a dim `[tabit]` note into this tab's terminal (`dim_note`).
+    /// VTE draws a feed later and then says contents-changed: the pane
+    /// is marked so that signal does not count as output of the AI.
+    fn feed_note(&self, text: &str, lead: bool) {
+        if let Some(TabContent::Terminal(tp)) = &self.content {
+            tp.note_fed.set(true);
+            tp.term.feed(&dim_note(text, lead));
+        }
+    }
+
     fn vte(&self) -> Option<&tabit_vte::VteTerminal> {
         match &self.content {
             Some(TabContent::Terminal(tp)) => Some(&tp.term),
@@ -258,6 +277,8 @@ pub struct TabitApp {
     pub active_tab: Option<String>,
     pub sessions_unreadable: bool,
     pub filter_text: String,
+    /// A tab selected by a right-click: shown, not woken (it is asleep).
+    pub no_wake: Option<String>,
     pub pressure_guard: PressureGuard,
     pub server: Option<TabitServer>,
     pub mirror_poller: Option<MirrorPoller>,
@@ -400,6 +421,7 @@ impl TabitApp {
             active_tab: None,
             sessions_unreadable: false,
             filter_text: String::new(),
+            no_wake: None,
             pressure_guard: PressureGuard::new(),
             server: None,
             mirror_poller: None,
@@ -694,21 +716,30 @@ impl TabitApp {
             // before each tab kept its own choice start fresh once more
             let migrate = self.settings.get("ai_fresh_on_restore").and_then(|v| v.as_bool()).unwrap_or(false)
                 && !self.settings.get("ai_resume_per_tab").and_then(|v| v.as_bool()).unwrap_or(false);
+            let logins = crate::ai_dialog::Logins::here();
             for mut s in saved {
                 crate::tmux_ui::fix_tmux_icon(&mut s);
                 if s.is_ai() {
                     // each AI tab runs its own saved choice, rewrapped so an
                     // older wrapper gets exact targets and its own scope
                     s.argv = restore_ai_argv(&s.argv, &s.cwd, migrate);
+                    // "@account · " first while there are two logins or more
+                    s.sub = logins.account_sub(&s.argv, &s.sub);
                 }
                 let exited = s.saved_exited();
                 let deferred = s.asleep || exited;
+                let is_ai = s.is_ai();
                 let id = self.add_tab(s, !deferred);
                 if let Some(t) = self.tabs.last_mut() {
                     t.restored = true;
                 }
                 if exited {
                     self.mark_exited(&id);
+                }
+                if deferred && is_ai {
+                    // Python: its terminal is there, with a line saying how
+                    // to go on; nothing runs in it until then
+                    self.give_idle_pane(&id, if exited { EXITED_NOTE } else { ASLEEP_NOTE });
                 }
             }
         }
@@ -756,6 +787,8 @@ impl TabitApp {
         }
         if saved.asleep {
             set_status_glyph(status_lbl, "asleep");
+            // Python `_ai_mark_asleep`: dimmed as an exited tab
+            add_class(row, "dead");
         }
 
         let id_close = id.clone();
@@ -836,11 +869,21 @@ impl TabitApp {
             phone_room: Default::default(),
             restored: false,
             died_young: false,
+            child_alive: spawn_now,
+            respawn: None,
+            wake_on_exit: false,
         });
         id
     }
 
     fn build_and_spawn_terminal(&self, id: &str, saved: &SavedTab) -> TerminalPane {
+        let pane = self.build_terminal(id, saved);
+        self.spawn_child(id, &pane, saved);
+        pane
+    }
+
+    /// A tab's terminal with its signals, nothing started in it yet.
+    fn build_terminal(&self, id: &str, saved: &SavedTab) -> TerminalPane {
         let theme = get_theme(
             self.settings
                 .get("theme")
@@ -870,24 +913,40 @@ impl TabitApp {
         glue::attach_terminal(&pane.term);
 
         let id_exit = id.to_string();
-        // Python `_spawned_at`: each start of the program
-        let born = std::time::Instant::now();
+        let born = Rc::clone(&pane.spawned_at);
+        let vte_exit = pane.term.as_ptr() as usize;
         connect_int(pane.term.as_ptr(), "child-exited", move |status| {
             // a terminal freed on quit says its child exited too: skip it
             // then, its row is already destroyed (app_rc gives None)
             let Some(rc) = crate::chrome::app_rc() else { return };
-            let Ok(mut app) = rc.try_borrow_mut() else { return };
-            app.mark_exited(&id_exit);
-            if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id_exit && t.exited) {
-                t.died_young = died_young(t.restored && !t.saved.is_ai(), status, born.elapsed());
-            }
+            let age = born.get().map(|b| b.elapsed()).unwrap_or_default();
+            let Ok(mut app) = rc.try_borrow_mut() else {
+                // the app is borrowed (a dialog of its own runs): try again
+                // soon, or the tab stays "running" and waits forever. Only
+                // while the tab still has this terminal: a new one has a
+                // new program.
+                let (id, vte) = (id_exit.clone(), vte_exit);
+                crate::remote_setup::on_app(move |app| {
+                    if app.tabs.iter().any(|t| t.id == id && t.vte().is_some_and(|v| v.as_ptr() as usize == vte)) {
+                        app.on_child_exited(&id, status, age);
+                    }
+                });
+                return;
+            };
+            app.on_child_exited(&id_exit, status, age);
         });
 
         if saved.is_ai() {
             // AI status: output time, the OSC title, and Esc / Ctrl+C
             let term_ptr = pane.term.as_ptr();
             let id_out = id.to_string();
-            connect_void(term_ptr, "contents-changed", move || crate::ai_monitor::on_ai_output(&id_out));
+            let note_fed = Rc::clone(&pane.note_fed);
+            connect_void(term_ptr, "contents-changed", move || {
+                // a [tabit] note tabit wrote is not output of the AI
+                if !note_fed.replace(false) {
+                    crate::ai_monitor::on_ai_output(&id_out);
+                }
+            });
             let id_title = id.to_string();
             let vte = term_ptr as usize;
             connect_void(term_ptr, "window-title-changed", move || {
@@ -900,7 +959,17 @@ impl TabitApp {
                 false
             });
         }
+        if saved.track_cwd {
+            crate::chrome::watch_cwd(id, pane.term.as_ptr());
+        }
+        pane
+    }
 
+    /// Start the tab's program (`saved.argv`) in `pane`, also again in the
+    /// same terminal once the last one ended: its scrollback stays.
+    fn spawn_child(&self, id: &str, pane: &TerminalPane, saved: &SavedTab) {
+        // Python `_spawned_at`: each start of the program
+        pane.spawned_at.set(Some(std::time::Instant::now()));
         let spawn_argv = spawn_argv_for(&saved.argv);
         let cwd_raw = expand_tilde(&saved.cwd);
         let cwd = if std::path::Path::new(&cwd_raw).is_dir() {
@@ -926,17 +995,58 @@ impl TabitApp {
                 envv.push(format!("TABIT_AGENT={id}"));
             }
         }
-        if saved.track_cwd {
-            crate::chrome::watch_cwd(id, pane.term.as_ptr());
-        }
         let title_for_err = saved.label.clone();
         let pid_cell = Rc::clone(&pane.child_pid);
+        pid_cell.set(0);
         pane.term.spawn_async(Some(&cwd), &spawn_argv, &envv, move |res| match res {
             // kept for the live folder (Python `_term_cwd`)
             Ok(pid) => pid_cell.set(pid),
             Err(e) => eprintln!("[tabit] spawn {title_for_err} failed: {e}"),
         });
-        pane
+    }
+
+    /// A restored asleep or exited AI tab: its terminal, with `note` in
+    /// it and nothing running (Python `_ai_mark_asleep` / `_ai_mark_exited`).
+    fn give_idle_pane(&mut self, id: &str, note: &str) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let pane = self.build_terminal(id, &self.tabs[idx].saved);
+        let t = &mut self.tabs[idx];
+        t.content = Some(TabContent::Terminal(pane));
+        t.feed_note(note, true);
+        t.child_alive = false;
+    }
+
+    /// child-exited (Python `_on_child_exited`): an AI switch starts the
+    /// new program in the same terminal; a tab put to sleep says so (and
+    /// wakes if asked meanwhile); anything else has exited.
+    fn on_child_exited(&mut self, id: &str, status: i32, age: std::time::Duration) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.tabs[idx].child_alive = false;
+        if let Some((launch, stored, note)) = self.tabs[idx].respawn.take() {
+            self.tabs[idx].feed_note(&note, true);
+            self.respawn_ai_with(idx, launch, stored);
+            self.tabs[idx].last_status = "unknown".to_string();
+            set_status_glyph(self.tabs[idx].status_lbl, "unknown");
+            self.save_state_soon();
+            return;
+        }
+        if self.tabs[idx].saved.asleep {
+            self.tabs[idx].feed_note(ASLEEP_NOTE, true);
+            if std::mem::take(&mut self.tabs[idx].wake_on_exit) {
+                // a chat line or a click came while it went
+                self.ai_wake(idx);
+            }
+            self.save_state_soon();
+            return;
+        }
+        self.mark_exited(id);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.exited) {
+            t.died_young = died_young(t.restored && !t.saved.is_ai(), status, age);
+        }
     }
 
     pub fn rebuild_sidebar(&mut self) {
@@ -1050,15 +1160,15 @@ impl TabitApp {
     }
 
     pub fn mount_tab(&mut self, id: &str) {
-        // Wake asleep tab lazily when clicked (exited AI tabs wait for Resume tab)
+        // Wake asleep tab lazily when clicked (exited AI tabs wait for Resume
+        // tab); a right-click only shows it
+        let no_wake = self.no_wake.as_deref() == Some(id);
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-            if !self.tabs[idx].started
-                && self.tabs[idx].content.is_none()
-                && self.tabs[idx].saved.is_ai()
-                && self.tabs[idx].saved.asleep
-                && !self.tabs[idx].exited
-            {
-                self.ai_wake(idx);
+            let t = &self.tabs[idx];
+            let asleep_ai = t.saved.is_ai() && t.saved.asleep && !t.exited;
+            if no_wake {
+            } else if asleep_ai {
+                self.wake_or_later(idx);
             } else if !self.tabs[idx].started && self.tabs[idx].content.is_none() && !self.tabs[idx].exited {
                 self.tabs[idx].saved.asleep = false;
                 self.tabs[idx].exited = false;
@@ -1067,6 +1177,7 @@ impl TabitApp {
                 let tp = self.build_and_spawn_terminal(&self.tabs[idx].id, &self.tabs[idx].saved);
                 self.tabs[idx].content = Some(TabContent::Terminal(tp));
                 self.tabs[idx].started = true;
+                self.tabs[idx].child_alive = true;
                 self.tabs[idx].last_status = "idle".to_string();
                 set_status_glyph(self.tabs[idx].status_lbl, "");
                 crate::chrome::set_row_sub(self.tabs[idx].sub_lbl, &crate::chrome::shown_sub(&self.tabs[idx].saved));
@@ -1469,8 +1580,14 @@ impl TabitApp {
     /// or ready, never working, asking or with background work), is not on
     /// screen, and has a conversation to resume.
     fn can_sleep(&self, idx: usize) -> bool {
+        self.can_sleep_as(idx, false)
+    }
+
+    /// `can_sleep`, or for the menu's "Put to sleep" (`asked`): asked for
+    /// by hand, a tab on screen may sleep too (a right-click shows it).
+    fn can_sleep_as(&self, idx: usize, asked: bool) -> bool {
         let t = &self.tabs[idx];
-        let shown = self.active_tab.as_deref() == Some(t.id.as_str());
+        let shown = !asked && self.active_tab.as_deref() == Some(t.id.as_str());
         let facts = SleepFacts {
             is_ai: t.saved.is_ai(),
             running: !t.exited && !t.saved.asleep && t.started && matches!(t.content, Some(TabContent::Terminal(_))),
@@ -1487,37 +1604,65 @@ impl TabitApp {
 
     /// Stop this AI tab's agent to free memory (Python `_ai_sleep` +
     /// `_ai_mark_asleep`): its command now resumes its conversation, its
-    /// tmux session (exact name) ends, its terminal goes, and it is saved
-    /// as `"asleep": true`. Opening it, or a chat line, wakes it.
+    /// tmux session (exact name) ends, and it is saved as `"asleep": true`.
+    /// The terminal and its scrollback stay; child-exited writes the
+    /// asleep line in it. Opening it, or a chat line, wakes it.
     fn ai_sleep(&mut self, idx: usize) -> bool {
         let Some(argv) = self.resume_argv_of(idx) else {
             return false;
         };
-        let id = self.tabs[idx].id.clone();
         let t = &mut self.tabs[idx];
         let sess = t.saved.tmux_session();
         t.saved.argv = argv;
         t.saved.asleep = true;
+        t.wake_on_exit = false;
         if let Some(sess) = sess {
+            // its attach ends: child-exited
             std::thread::spawn(move || tmux_kill_session(&sess));
+        } else if !stop_child(t) {
+            // no process to signal: dropping the terminal ends it
+            t.content = None;
+            t.child_alive = false;
         }
-        // dropping the terminal also ends a plain (non-tmux) AI (SIGHUP)
-        t.content = None;
         t.started = false;
         t.typing_queue = None;
         t.last_status = "asleep".to_string();
+        add_class(t.row, "dead");
         set_status_glyph(t.status_lbl, "asleep");
         crate::chrome::set_row_sub(t.sub_lbl, ASLEEP_SUB);
-        if self.active_tab.as_deref() == Some(id.as_str()) {
-            container_clear(self.content_frame);
-        }
         self.save_state_soon();
         true
+    }
+
+    /// Wake AI tab `idx` now, or once its program has ended when it is
+    /// still on its way to sleep (Python `_wake_on_exit`).
+    fn wake_or_later(&mut self, idx: usize) {
+        if wake_waits(self.tabs[idx].saved.asleep, self.tabs[idx].child_alive) {
+            self.tabs[idx].wake_on_exit = true;
+        } else {
+            self.ai_wake(idx);
+        }
+    }
+
+    /// A click on tab `id`'s row. The shown tab asleep (a right-click
+    /// showed it, or it was put to sleep on screen) gets no row-selected,
+    /// as its row is selected already: the click wakes it here.
+    pub(crate) fn tab_row_clicked(&mut self, id: &str) {
+        if self.active_tab.as_deref() != Some(id) {
+            return;
+        }
+        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+            let t = &self.tabs[i];
+            if t.saved.is_ai() && t.saved.asleep && !t.exited && !t.wake_on_exit {
+                self.wake_or_later(i);
+            }
+        }
     }
 
     /// Start a sleeping or exited AI tab again; its command resumes the
     /// conversation (Python `_ai_wake`).
     fn ai_wake(&mut self, idx: usize) {
+        self.tabs[idx].wake_on_exit = false;
         if !self.tabs[idx].saved.asleep {
             // an exited tab: go on with the conversation it had (read before
             // its hook files are cleared below)
@@ -1534,6 +1679,7 @@ impl TabitApp {
         // not the first to sleep again before it is used
         t.last_busy = wall_secs();
         crate::chrome::set_row_sub(t.sub_lbl, &t.saved.sub);
+        t.feed_note("waking up", false);
         let id = t.id.clone();
         self.respawn_tab_terminal(&id);
         self.tabs[idx].last_status = "unknown".to_string();
@@ -1615,29 +1761,35 @@ impl TabitApp {
         let menu = unsafe { gtk_menu_new() };
         let idx = self.tabs.iter().position(|t| t.id == id);
         let is_ai = idx.is_some_and(|i| self.tabs[i].saved.is_ai());
-        let should_select = idx.is_some_and(|i| {
-            !self.tabs[i].saved.asleep && !self.tabs[i].exited && !self.can_sleep(i)
-        });
-        if should_select {
-            // Look up row by id inside idle_add so a remote close in between never dereferences a freed row
+        if idx.is_some() {
+            // Python selects the row (and shows the tab); an asleep tab is
+            // not woken by it. Looked up by id inside idle_add so a remote
+            // close in between never dereferences a freed row.
             let id_sel = id.to_string();
             idle_add(move || {
                 GTK_APP.with(|cell| {
-                    if let Some(ref rc) = *cell.borrow() {
-                        if let Ok(app) = rc.try_borrow() {
-                            if let Some(t) = app.tabs.iter().find(|t| t.id == id_sel) {
-                                unsafe { gtk_list_box_select_row(app.listbox, t.row) };
-                            }
-                        }
-                    }
+                    let Some(rc) = cell.borrow().clone() else { return };
+                    let Some((listbox, row)) = rc.try_borrow_mut().ok().and_then(|mut app| {
+                        let row = app.tabs.iter().find(|t| t.id == id_sel)?.row;
+                        app.no_wake = Some(id_sel.clone());
+                        Some((app.listbox, row))
+                    }) else {
+                        return;
+                    };
+                    // row-selected comes in here and borrows the app itself
+                    unsafe { gtk_list_box_select_row(listbox, row) };
+                    if let Ok(mut app) = rc.try_borrow_mut() {
+                        app.no_wake = None;
+                    };
                 });
             });
         }
         let mut items: Vec<(&str, &str)> = vec![("Rename…", "rename")];
         if let Some(i) = idx.filter(|_| is_ai) {
-            if self.tabs[i].exited {
+            // Python: an exited or asleep tab (`dead`) offers Resume tab
+            if self.tabs[i].exited || self.tabs[i].saved.asleep {
                 items.push(("Resume tab", "resume"));
-            } else if self.can_sleep(i) {
+            } else if self.can_sleep_as(i, true) {
                 // Rust only: Python sleeps tabs on memory pressure alone
                 items.push(("Put to sleep (frees memory)", "sleep"));
             }
@@ -1657,13 +1809,13 @@ impl TabitApp {
                                     let pos = app.tabs.iter().position(|x| x.id == id_c);
                                     match op_s.as_str() {
                                         "sleep" => {
-                                            if let Some(i) = pos.filter(|&i| app.can_sleep(i)) {
+                                            if let Some(i) = pos.filter(|&i| app.can_sleep_as(i, true)) {
                                                 app.ai_sleep(i);
                                             }
                                         }
                                         "resume" => {
                                             if let Some(i) = pos {
-                                                app.ai_wake(i);
+                                                app.wake_or_later(i);
                                             }
                                         }
                                         _ => {}
@@ -2149,7 +2301,8 @@ impl TabitApp {
             let b = app.borrow();
             (b.win, b.settings.clone(), b.ai_session_ids_held(), b.focused_cwd())
         };
-        let Some(picked) = crate::ai_dialog::run_new_ai_dialog(win, &settings, focused_cwd, used) else {
+        let held = crate::tmux_ui::held_now(app).unwrap_or_default();
+        let Some(picked) = crate::ai_dialog::run_new_ai_dialog(win, &settings, focused_cwd, used, held) else {
             return;
         };
         crate::hooks::ensure_all();
@@ -2571,9 +2724,9 @@ impl TabitApp {
                 {
                     let t = &mut m.tabs[idx];
                     // Python: the sub is the AI's folder again (no [tmux])
-                    let path = ai_cli_path_of(&ai_tmux_unwrap(&new).0).map(|(_, p)| p).unwrap_or_default();
+                    let (cli, path) = ai_cli_path_of(&ai_tmux_unwrap(&new).0).unwrap_or_default();
                     if !path.is_empty() {
-                        t.saved.sub = crate::ai_dialog::ai_sub(&path);
+                        t.saved.sub = crate::ai_dialog::ai_sub(&path, &cli);
                         crate::chrome::set_row_sub(t.sub_lbl, &crate::chrome::shown_sub(&t.saved));
                     }
                     t.saved.argv = new;
@@ -2684,13 +2837,23 @@ impl TabitApp {
         // newer Tailscale refuses to set it up again for a non-root user.
     }
 
+    /// Start the tab's program again: in its own terminal when the last
+    /// one has ended (the scrollback stays, as Python), else in a new one.
     fn respawn_tab_terminal(&mut self, id: &str) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
         let saved = self.tabs[idx].saved.clone();
-        let tp = self.build_and_spawn_terminal(id, &saved);
-        let new_w = tp.container;
+        let mut new_w = None;
+        match &self.tabs[idx].content {
+            Some(TabContent::Terminal(tp)) if !self.tabs[idx].child_alive => self.spawn_child(id, tp, &saved),
+            _ => {
+                let tp = self.build_and_spawn_terminal(id, &saved);
+                new_w = Some(tp.container);
+                self.tabs[idx].content = Some(TabContent::Terminal(tp));
+            }
+        }
+        self.tabs[idx].child_alive = true;
         self.tabs[idx].saved.asleep = false;
         self.tabs[idx].exited = false;
         self.tabs[idx].died_young = false;
@@ -2698,15 +2861,14 @@ impl TabitApp {
         self.tabs[idx].started = true;
         self.tabs[idx].last_status = "idle".to_string();
         self.tabs[idx].needs_ack = false;
-        self.tabs[idx].content = Some(TabContent::Terminal(tp));
         set_status_glyph(self.tabs[idx].status_lbl, "");
         crate::chrome::set_row_sub(self.tabs[idx].sub_lbl, &crate::chrome::shown_sub(&self.tabs[idx].saved));
 
         let mounted_frame = (self.active_tab.as_deref() == Some(id)).then_some(self.content_frame);
-        if let Some(frame) = mounted_frame {
+        if let (Some(frame), Some(w)) = (mounted_frame, new_w) {
             container_clear(frame);
             unsafe {
-                gtk_container_add(frame, new_w);
+                gtk_container_add(frame, w);
                 gtk_widget_show_all(frame);
             }
         }
@@ -2766,6 +2928,12 @@ impl TabitApp {
             }
             if !opts.resume.is_empty() && self.session_in_use(&opts.resume) {
                 return (409, json!({ "error": "that conversation is open in another tab" }));
+            }
+            // Python `_ai_session_open_elsewhere`: two Claudes writing one
+            // session fork its history (`claude agents`, asked on the
+            // server's thread; one in the background may be attached)
+            if !opts.resume.is_empty() && crate::bridge_impl::claude_running(body, "open").contains(&opts.resume) {
+                return (409, json!({ "error": "that conversation is open in another Claude" }));
             }
         }
         let bypass = from_chat && body.get("bypass").and_then(|v| v.as_bool()) == Some(true);
@@ -2869,6 +3037,9 @@ impl TabitApp {
                 None => return Err(format!("no {who} account “{name}”")),
             }
         };
+        if t.respawn.is_some() {
+            return Err("it is switching already: wait a moment".into());
+        }
         match t.last_status.as_str() {
             "working" => return Err(format!("{who} is working: switch when it stops")),
             "blocked" => return Err(format!("{who} is asking something: answer it first")),
@@ -2887,10 +3058,11 @@ impl TabitApp {
         let spoke = matches!(prog.as_str(), "codex" | "agy") || claude_session_saved(&projects, &path, &sid);
         let opts = crate::ai_launch::AiOpts { bypass: info.bypass, model: new_model, effort: new_effort };
         let (launch, stored, _icon) =
-            crate::ai_launch::ai_launch_pair_here(&account_switch_req(new_cli, path, opts, sess.is_some(), spoke, sid, name));
+            crate::ai_launch::ai_launch_pair_here(&account_switch_req(new_cli.clone(), path.clone(), opts, sess.is_some(), spoke, sid, name));
         // a title tabit gave ("claude · work") follows the login
         let title_of = |acct: &str| if acct.is_empty() { prog.clone() } else { format!("{prog} · {acct}") };
         let retitle = t.saved.label == title_of(&old);
+        let in_tmux = sess.is_some();
         if let Some(s) = sess {
             tmux_kill_session(&s); // the old AI stops
         }
@@ -2904,13 +3076,30 @@ impl TabitApp {
             t.saved.label = title_of(name);
             unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
         }
+        // Python `_ai_respawn`: the folder with the new login first
+        t.saved.sub = crate::ai_dialog::ai_sub(&path, &new_cli);
+        crate::chrome::set_row_sub(t.sub_lbl, &t.saved.sub);
         t.ai_tracker = AiTracker::default();
         t.woke_at = Some(PressureGuard::now());
-        self.respawn_ai_with(idx, launch, stored);
+        self.respawn_after_exit(idx, launch, stored, "switching account".into(), !in_tmux);
         self.tabs[idx].last_status = "unknown".to_string();
         set_status_glyph(self.tabs[idx].status_lbl, "unknown");
         self.save_state_soon();
         Ok(())
+    }
+
+    /// Python `_respawn` + `_ai_respawn`: once AI tab `idx`'s old program
+    /// has ended, start `launch` in the same terminal under a `[tabit]
+    /// note`, so its scrollback stays (now when none runs). `stop`: send
+    /// the old one SIGHUP (one in tmux ends with its session, killed by
+    /// the caller).
+    fn respawn_after_exit(&mut self, idx: usize, launch: Vec<String>, stored: Vec<String>, note: String, stop: bool) {
+        if self.tabs[idx].child_alive && (!stop || stop_child(&self.tabs[idx])) {
+            self.tabs[idx].respawn = Some((launch, stored, note));
+            return;
+        }
+        self.tabs[idx].feed_note(&note, true);
+        self.respawn_ai_with(idx, launch, stored);
     }
 
     /// Start AI tab `idx` from `launch` now and keep `stored` as its saved
@@ -2971,8 +3160,9 @@ impl TabitApp {
     /// Python `_ai_switch_cli`: run another AI in this tab, in the same
     /// folder. The new one goes on with its own earlier conversation of
     /// this tab (kept per AI in `ai_sessions`), or starts a new one.
-    /// Ok(resumed), or Err(why not).
-    fn ai_switch_cli(&mut self, idx: usize, tool: &str) -> Result<bool, String> {
+    /// `running`: the sessions `claude agents` lists now. Ok(resumed), or
+    /// Err(why not).
+    fn ai_switch_cli(&mut self, idx: usize, tool: &str, running: &HashSet<String>) -> Result<bool, String> {
         use crate::ai_launch::{ai_launch_pair_here, ai_takes_new_id, is_claude, load_ai_clis, prog_of, uuid4, AiOpts, LaunchReq};
         let t = &self.tabs[idx];
         if !t.saved.is_ai() || parse_ai_cmd(&t.saved.argv).is_none() {
@@ -2992,6 +3182,9 @@ impl TabitApp {
         if tool == old {
             return Err(format!("it runs {} already", names(tool)));
         }
+        if t.respawn.is_some() {
+            return Err("it is switching already: wait a moment".into());
+        }
         let gone = t.exited || t.saved.asleep || t.content.is_none();
         if !gone {
             match t.last_status.as_str() {
@@ -3004,16 +3197,19 @@ impl TabitApp {
         let path = self.ai_tab_path(idx);
         let sessions: Map<String, Value> = t.saved.ai_sessions.as_ref().and_then(|v| v.as_object()).cloned().unwrap_or_default();
         let old_sid = self.ai_current_sid(idx).filter(|sid| Self::ai_session_saved(&old, &path, sid));
-        // open in another tab (or its hooks, or an agent left in tmux): a new one here
-        let (sessions, resume) =
-            crate::ai_launch::switch_sessions(&sessions, &old, old_sid.as_deref(), tool, &self.ai_session_ids_held());
+        // open in another tab (or its hooks, or an agent left in tmux), or
+        // running anywhere else: a new one here
+        let mut used = self.ai_session_ids_held();
+        used.extend(running.iter().cloned());
+        let (sessions, resume) = crate::ai_launch::switch_sessions(&sessions, &old, old_sid.as_deref(), tool, &used);
         let t = &self.tabs[idx];
         let run = entry.cli.clone();
         let bypass = self.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false) && is_claude(&run);
         let had_tmux = t.saved.tmux_session();
+        let in_tmux = had_tmux.is_some();
         let (launch, stored, _icon) = ai_launch_pair_here(&LaunchReq {
             cli: run.clone(),
-            cwd: path,
+            cwd: path.clone(),
             tries: entry.tries.clone(),
             opts: AiOpts { bypass, ..Default::default() },
             tmux: had_tmux.is_some(),
@@ -3038,8 +3234,11 @@ impl TabitApp {
         t.ai_tracker = AiTracker::default();
         t.woke_at = Some(PressureGuard::now());
         t.last_busy = wall_secs();
-        unsafe { gtk_label_set_text(t.sub_lbl, cstr(&t.saved.sub).as_ptr()) };
-        self.respawn_ai_with(idx, launch, stored);
+        // Python `_ai_respawn`: the folder, the login first while there are two
+        t.saved.sub = crate::ai_dialog::ai_sub(&path, &run);
+        crate::chrome::set_row_sub(t.sub_lbl, &t.saved.sub);
+        let note = format!("switching to {}", names(tool));
+        self.respawn_after_exit(idx, launch, stored, note, !in_tmux);
         self.tabs[idx].last_status = "unknown".to_string();
         set_status_glyph(self.tabs[idx].status_lbl, "unknown");
         self.save_state_soon();
@@ -3147,7 +3346,7 @@ impl TabitApp {
                 extra.insert("launch_argv".into(), json!(launch));
                 SavedTab {
                     label: if name.is_empty() { default_label } else { name.into() },
-                    sub: cwd.into(),
+                    sub: crate::ai_dialog::ai_sub(cwd, &run),
                     icon: icon.into(),
                     argv: stored,
                     cwd: cwd.into(),
@@ -3405,7 +3604,13 @@ impl TabitApp {
                             // quit); other keys: the user works in the box now
                             t.box_back = None;
                         }
-                        t.vte().unwrap().feed_child(bytes);
+                        // arrows, Home and End follow the program's mode
+                        // (a pager asks for ESC O A): a tab shown here gets a
+                        // real key press, one not shown the bytes (Python)
+                        let vte = t.vte().unwrap();
+                        if !remote_arrow_keyval(k).is_some_and(|kv| vte.press_key(kv)) {
+                            vte.feed_child(bytes);
+                        }
                     }
                     _ => return (404, json!({ "error": "unknown action" })),
                 }
@@ -3709,7 +3914,9 @@ impl TabitApp {
                         return (404, json!({ "error": "that is not an AI tab" }));
                     }
                     let cli = body.get("cli").and_then(|v| v.as_str()).unwrap_or("");
-                    match self.ai_switch_cli(idx, cli) {
+                    // what `claude agents` says runs now, asked on the server's thread
+                    let running = crate::bridge_impl::claude_running(&body, "ids");
+                    match self.ai_switch_cli(idx, cli, &running) {
                         Ok(resumed) => (200, json!({ "ok": true, "resumed": resumed })),
                         Err(why) => (409, json!({ "error": why })),
                     }
@@ -3726,7 +3933,7 @@ impl TabitApp {
                         || self.tabs[idx].content.is_none()
                     {
                         if self.tabs[idx].saved.is_ai() {
-                            self.ai_wake(idx);
+                            self.wake_or_later(idx);
                         } else {
                             self.respawn_tab_terminal(&id);
                             self.save_state_soon();
@@ -3759,7 +3966,7 @@ impl TabitApp {
                                 return (400, json!({ "error": "text must be 1..20000 characters" }));
                             }
                             if asleep {
-                                self.ai_wake(idx);
+                                self.wake_or_later(idx);
                             }
                             self.tabs[idx].held_lines.push(raw.to_string());
                             return (200, json!({ "ok": true, "held": true }));
@@ -4419,6 +4626,22 @@ fn box_needs_clear(busy: bool, box_text: &str, status: &str, since_esc_s: f64) -
     !busy && !box_text.is_empty() && (status != "working" || since_esc_s < BOX_STALE_S)
 }
 
+/// The GDK key of a phone key that depends on the terminal's mode
+/// (Python `_REMOTE_ARROWS`).
+fn remote_arrow_keyval(name: &str) -> Option<u32> {
+    Some(match name {
+        "up" => 0xff52,
+        "down" => 0xff54,
+        "left" => 0xff51,
+        "right" => 0xff53,
+        "pgup" => 0xff55,
+        "pgdn" => 0xff56,
+        "home" => 0xff50,
+        "end" => 0xff57,
+        _ => return None,
+    })
+}
+
 /// The keys a phone can press (Python `_REMOTE_KEYS`): enough to answer a
 /// prompt or drive a shell.
 fn remote_key_bytes(name: &str) -> Option<&'static [u8]> {
@@ -4957,6 +5180,49 @@ fn after_close(left: usize, pos: usize, was_selected: bool, was_shown: bool, hea
 /// within 5 s (its folder or program gone, a device unplugged) never ran,
 /// so it stays in sessions.json. A new tab that ends at once is not this:
 /// it would run again at every start.
+/// A restored exited AI tab's line (Python `_ai_mark_exited`).
+const EXITED_NOTE: &str = "exited: right-click -> Resume tab (or Resume tab in Chat) to continue";
+/// An asleep AI tab's line (Python `_ai_mark_asleep`).
+const ASLEEP_NOTE: &str = "asleep to free memory: open this tab to wake it";
+
+/// A dim `[tabit] …` line fed into a tab's terminal (never typed to its
+/// program); `lead` starts it on a line of its own.
+fn dim_note(text: &str, lead: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if lead {
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\x1b[2m[tabit] ");
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(b"\x1b[0m\r\n");
+    out
+}
+
+/// A wake of a tab asleep whose program still runs (it was just put to
+/// sleep) waits for child-exited: a second program would start beside it.
+fn wake_waits(asleep: bool, child_alive: bool) -> bool {
+    asleep && child_alive
+}
+
+/// SIGHUP to a tab's program and its process group (the shell and the
+/// AI both; Python `os.killpg(row.pid, SIGHUP)`). False when it has no
+/// known process.
+fn stop_child(t: &TabEntry) -> bool {
+    let pid = match &t.content {
+        Some(TabContent::Terminal(tp)) => tp.child_pid.get(),
+        _ => 0,
+    };
+    if pid <= 0 || !t.child_alive {
+        return false;
+    }
+    unsafe {
+        if libc::killpg(pid, libc::SIGHUP) != 0 {
+            libc::kill(pid, libc::SIGHUP);
+        }
+    }
+    true
+}
+
 fn died_young(restored: bool, status: i32, age: std::time::Duration) -> bool {
     restored && status != 0 && age < std::time::Duration::from_secs(5)
 }
@@ -5377,7 +5643,24 @@ mod phone_tests {
 
     #[test]
     fn the_phone_presses_only_the_named_keys_digits_y_and_n() {
+        // the [tabit] lines go into the terminal dim, each on its own line
+        assert_eq!(dim_note("waking up", false), b"\x1b[2m[tabit] waking up\x1b[0m\r\n".to_vec());
+        assert_eq!(dim_note(ASLEEP_NOTE, true), b"\r\n\x1b[2m[tabit] asleep to free memory: open this tab to wake it\x1b[0m\r\n".to_vec());
+        assert!(EXITED_NOTE.starts_with("exited: right-click -> Resume tab"));
+        // still on its way to sleep: the wake waits; ended or exited: now
+        assert!(wake_waits(true, true));
+        assert!(!wake_waits(true, false));
+        assert!(!wake_waits(false, false));
         assert_eq!(remote_key_bytes("esc"), Some(&b"\x1b"[..]));
+        // the mode-dependent ones have a real key too; the rest only bytes
+        assert_eq!(remote_arrow_keyval("up"), Some(0xff52));
+        assert_eq!(remote_arrow_keyval("end"), Some(0xff57));
+        for k in ["enter", "esc", "tab", "ctrl-c", "1", "y"] {
+            assert_eq!(remote_arrow_keyval(k), None, "{k}");
+        }
+        for k in ["up", "down", "left", "right", "pgup", "pgdn", "home", "end"] {
+            assert!(remote_arrow_keyval(k).is_some() && remote_key_bytes(k).is_some(), "{k}");
+        }
         assert_eq!(remote_key_bytes("pgdn"), Some(&b"\x1b[6~"[..]));
         for k in ["1", "5", "9", "y", "n"] {
             assert_eq!(remote_key_bytes(k), Some(k.as_bytes()));
