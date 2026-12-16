@@ -75,3 +75,21 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
    - shipped entry in `release-codenames.json`
    - Settings → Version (About)
    - Check for Updates / Update dialog (and GitHub release title)
+
+## tabit 2 (Python) releases
+
+tabit 2 lives on the `release/v2` branch (worktree `/home/chris/tabit-v2`)
+and is what the **Python** release channel installs.
+
+- When a change also lands in tabit 2's `tabit.py`, release tabit 2 too,
+  together with the tabit 3 release that carries it.
+- A tabit 2 fix is a hotfix: bump the 4th digit and keep its whole name
+  (`v2.5.0.3` → `v2.5.0.4`). Record it with
+  `python3 scripts/release-codename.py record vX.Y.Z.W --name "..." --force`
+  on `release/v2`, and add the same entry to `release-codenames.json` here.
+- `release/v2` has no Release workflow. Push the branch and the tag, then
+  create the release by API so it does **not** become the latest (a tabit 3
+  release must stay latest):
+  `gh api -X POST repos/ChrisLi826/tabit/releases -f tag_name=vX.Y.Z.W -f name="vX.Y.Z.W · Name" -F body=@.release/vX.Y.Z.W-notes.md -f make_latest=false`
+- Check: `gh api repos/ChrisLi826/tabit/releases/latest` still names the
+  tabit 3 release, and the Python channel picks the new tabit 2 release.

@@ -216,6 +216,18 @@ impl RemoteSetup {
     }
 }
 
+/// Settings' "Install Tailscale…": Remote on now, saved, with a fresh
+/// setup, so it asks and then installs (what ticking Remote and Save do).
+pub fn remote_on_from_settings() {
+    on_app(|app| {
+        app.remote_save_setting("remote_enabled", true);
+        app.remote_fresh();
+        if !app.no_remote {
+            app.sync_server();
+        }
+    });
+}
+
 /// Run `f` with the app on the GTK thread; while the app is borrowed (a
 /// dialog of its own runs), try again a little later instead of dropping it.
 fn on_app<F: FnOnce(&mut TabitApp) + Send + 'static>(f: F) {
@@ -512,6 +524,12 @@ impl TabitApp {
             return; // stopped or started again meanwhile
         }
         self.remote.running = false;
+        // Settings, if open, shows the outcome now (and unticks Remote on a "no")
+        let why = match &out {
+            Outcome::Failed { why, .. } => why.clone(),
+            _ => String::new(),
+        };
+        crate::remote_panel::after_setup(declined, &why);
         if declined {
             // Python `_remote_decline`: off for good, the setting too,
             // instead of asking at every start; nothing was published

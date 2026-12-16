@@ -32,6 +32,8 @@ use tabit_vte::gtk::{
 #[derive(Clone, Copy)]
 struct W {
     status: usize,
+    install: usize,
+    rem_check: usize,
     onoff: usize,
     restart: usize,
     again: usize,
@@ -93,6 +95,8 @@ struct Shared {
     gen: Arc<AtomicU64>,
     /// The state and link last shown (for Turn on/off and Copy).
     now: Arc<Mutex<(String, String)>>,
+    /// "Install Tailscale…" started Remote's setup and it has not ended yet.
+    setting_up: Arc<AtomicBool>,
     sock: PathBuf,
     w: W,
 }
@@ -104,6 +108,7 @@ impl Clone for Shared {
             busy: Arc::clone(&self.busy),
             gen: Arc::clone(&self.gen),
             now: Arc::clone(&self.now),
+            setting_up: Arc::clone(&self.setting_up),
             sock: self.sock.clone(),
             w: self.w,
         }
@@ -139,6 +144,7 @@ impl Shared {
     fn show_panel(&self, panel: Panel, note: String, gen: u64) {
         let (alive, cur_gen, w) = (Arc::clone(&self.alive), Arc::clone(&self.gen), self.w);
         let now = Arc::clone(&self.now);
+        let setting_up = Arc::clone(&self.setting_up);
         idle_add(move || {
             if !alive.load(Ordering::Acquire) || cur_gen.load(Ordering::Acquire) != gen {
                 return;
@@ -151,11 +157,18 @@ impl Shared {
                 let _ = save_settings(&config_dir().join("settings.json"), &m);
             }
             let v = status_view(&panel, &note);
+            // while the setup runs, keep saying so and keep its button off
+            let busy_setup = setting_up.load(Ordering::Acquire);
             unsafe {
-                gtk_label_set_text(p(w.status), cstr(&v.text).as_ptr());
+                if !busy_setup {
+                    gtk_label_set_text(p(w.status), cstr(&v.text).as_ptr());
+                }
                 gtk_button_set_label(p(w.onoff), cstr(v.onoff_label).as_ptr());
                 gtk_widget_set_visible(p(w.onoff), i32::from(v.onoff_visible));
                 gtk_widget_set_visible(p(w.restart), i32::from(v.restart_visible));
+                // no Tailscale here: a button that starts its setup now
+                gtk_widget_set_visible(p(w.install), i32::from(panel.state.state == "missing"));
+                gtk_widget_set_sensitive(p(w.install), i32::from(!busy_setup));
                 for b in [w.onoff, w.restart, w.again] {
                     gtk_widget_set_sensitive(p(b), 1);
                 }
@@ -248,6 +261,8 @@ impl Shared {
 thread_local! {
     /// Other accounts and the panel, for the Switch menu.
     static ACCOUNTS: std::cell::RefCell<Option<(Vec<String>, Shared)>> = const { std::cell::RefCell::new(None) };
+    /// The open Settings dialog's rows, for news from Remote's setup.
+    static OPEN: std::cell::RefCell<Option<Shared>> = const { std::cell::RefCell::new(None) };
 }
 
 fn save_off(off: bool) {
@@ -330,7 +345,7 @@ fn show_switch_menu(sh: &Shared, others: &[String]) {
 
 /// Build the Tailscale rows into `page`. Returns the flag to clear when
 /// the dialog closes.
-pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBool> {
+pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut c_void) -> Arc<AtomicBool> {
     // Python: the status row, the account row and the link row, each
     // indented 22 px under the Remote switches
     let col = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
@@ -339,6 +354,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
     let onoff = unsafe { gtk_button_new_with_label(cstr("Turn off").as_ptr()) };
     let restart = unsafe { gtk_button_new_with_label(cstr("Restart").as_ptr()) };
     let again = unsafe { gtk_button_new_with_label(cstr("\u{21bb}").as_ptr()) };
+    let install = unsafe { gtk_button_new_with_label(cstr("Install Tailscale\u{2026}").as_ptr()) };
     let row2 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let acct = unsafe { gtk_label_new(cstr("Tailscale account: \u{2026}").as_ptr()) };
     let switch = unsafe { gtk_button_new_with_label(cstr("Switch account").as_ptr()) };
@@ -358,15 +374,20 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
         for r in [row1, row2, row3] {
             uf::gtk_widget_set_margin_start(r, 22);
         }
-        for b in [onoff, restart, again] {
+        for b in [install, onoff, restart, again] {
             tabit_vte::gtk::gtk_widget_set_valign(b, 3); // GTK_ALIGN_CENTER
         }
+        tabit_vte::gtk::add_class(install, "suggested-action");
+        gtk_widget_set_tooltip_text(
+            install,
+            cstr("Turn Remote on and set Tailscale up now: install it, start it and log in. tabit asks first, and steps that change the system ask for your password.").as_ptr(),
+        );
         gtk_widget_set_tooltip_text(restart, cstr("Restart the Tailscale service on this computer. Asks for your password.").as_ptr());
         gtk_widget_set_tooltip_text(again, cstr("Check again").as_ptr());
         gtk_widget_set_tooltip_text(switch, cstr("Use another Tailscale account on this computer. Remote then lets in that one.").as_ptr());
         gtk_widget_set_tooltip_text(logout, cstr("Log this computer out of Tailscale.").as_ptr());
         gtk_box_pack_start(row1, status, 1, 1, 0);
-        for b in [onoff, restart, again] {
+        for b in [install, onoff, restart, again] {
             gtk_box_pack_start(row1, b, 0, 0, 0);
         }
         gtk_box_pack_start(row2, acct, 1, 1, 0);
@@ -378,7 +399,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
             gtk_box_pack_start(col, r, 0, 0, 0);
         }
         gtk_box_pack_start(page, col, 0, 0, 0);
-        for w in [onoff, restart, link, copy] {
+        for w in [install, onoff, restart, link, copy] {
             gtk_widget_set_no_show_all(w, 1);
             gtk_widget_set_visible(w, 0);
         }
@@ -388,6 +409,8 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
     }
     let w = W {
         status: status as usize,
+        install: install as usize,
+        rem_check: rem_check as usize,
         onoff: onoff as usize,
         restart: restart as usize,
         again: again as usize,
@@ -403,6 +426,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
         busy: Arc::new(AtomicBool::new(false)),
         gen: Arc::new(AtomicU64::new(0)),
         now: Arc::new(Mutex::new((String::new(), String::new()))),
+        setting_up: Arc::new(AtomicBool::new(false)),
         sock,
         w,
     };
@@ -477,6 +501,22 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
             show_switch_menu(&s, &others);
         }
     });
+    let s6 = sh.clone();
+    connect_void(install, "clicked", move || {
+        let w = s6.w;
+        s6.setting_up.store(true, Ordering::Release);
+        unsafe {
+            // Remote on, as if ticked and saved: its setup asks, then installs
+            if w.rem_check != 0 {
+                tabit_vte::gtk::gtk_toggle_button_set_active(p(w.rem_check), 1);
+            }
+            gtk_widget_set_sensitive(p(w.install), 0);
+            gtk_label_set_text(p(w.status), cstr("Tailscale: setting up\u{2026} answer tabit's questions; the Remote line at the bottom left shows each step").as_ptr());
+        }
+        crate::remote_setup::remote_on_from_settings();
+        // installing takes a while: look again now and then
+        s6.check(&[20, 60, 120, 240], String::new());
+    });
     let s5 = sh.clone();
     connect_void(copy, "clicked", move || {
         let url = s5.now.lock().unwrap_or_else(PoisonError::into_inner).1.clone();
@@ -484,13 +524,36 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf) -> Arc<AtomicBo
     });
     sh.check(&[0], String::new());
     sh.refresh_accounts(String::new());
+    OPEN.with(|o| *o.borrow_mut() = Some(sh.clone()));
     Arc::clone(&sh.alive)
+}
+
+/// Remote's setup ended (GTK thread): with Settings open, show it now. A
+/// "no" turned Remote off, so its box is unticked too.
+pub fn after_setup(declined: bool, why: &str) {
+    let Some(s) = OPEN.with(|o| o.borrow().clone()) else { return };
+    if !s.alive.load(Ordering::Acquire) {
+        return;
+    }
+    s.setting_up.store(false, Ordering::Release);
+    if declined && s.w.rem_check != 0 {
+        unsafe { tabit_vte::gtk::gtk_toggle_button_set_active(p(s.w.rem_check), 0) };
+    }
+    let note = if declined {
+        "Setup declined: Remote is off. Install Tailscale\u{2026} asks again.".to_string()
+    } else if !why.is_empty() {
+        format!("Setup stopped: {why}")
+    } else {
+        String::new()
+    };
+    s.check(&[0], note);
 }
 
 /// The dialog closed: drop late results and the menu's state.
 pub fn close(alive: &Arc<AtomicBool>) {
     alive.store(false, Ordering::Release);
     ACCOUNTS.with(|a| *a.borrow_mut() = None);
+    OPEN.with(|o| *o.borrow_mut() = None);
 }
 
 #[cfg(test)]
