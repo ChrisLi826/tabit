@@ -293,6 +293,14 @@ impl StreamWriter {
         if self.stream.flush().is_err() {
             return false;
         }
+        if self.gzip {
+            // Python `_GzipStream`: each chunk is flushed whole (a sync
+            // flush), so an event reaches the page at once; a phone behind
+            // a Tailscale relay gets about a third of the bytes. The gzip
+            // end is written when the writer is dropped.
+            let raw = std::mem::replace(&mut self.stream, Box::new(std::io::sink()));
+            self.stream = Box::new(GzEncoder::new(raw, Compression::new(6)));
+        }
         true
     }
 
@@ -462,12 +470,9 @@ fn handle_connection(
     };
     let gzip = wants_gzip(&req.headers);
     let (path, _) = split_target(&req.target);
-    // Keep SSE plain inside StreamWriter so concatenated chunk flushes stay trivial,
-    // while regular responses use full gzip when client accepts it.
-    let mut writer = StreamWriter {
-        stream: stream_out,
-        gzip: gzip && !path.ends_with("/events"),
-    };
+    // gzip when the client takes it: whole for a reply, flushed chunk by
+    // chunk for a stream (`start_sse`)
+    let mut writer = StreamWriter { stream: stream_out, gzip };
 
     let local_port = match auth {
         AuthMode::Unix { owner } => {
@@ -613,11 +618,17 @@ impl TabitServer {
             }));
         }
 
-        if let Some(ref addr) = cfg.local_bind {
-            let listener = TcpListener::bind(addr)?;
-            let port = listener.local_addr()?.port();
+        // Python `_local_start`: the port taken means any free one, and no
+        // local door at all leaves the Tailscale one running
+        let local = cfg.local_bind.as_deref().and_then(|addr| match bind_local(addr) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("tabit: local Remote did not start: {e}");
+                None
+            }
+        });
+        if let Some((listener, port)) = local {
             local_port = Some(port);
-            listener.set_nonblocking(true)?;
 
             let r = Arc::clone(&router);
             let s = Arc::clone(&stop);
@@ -681,6 +692,26 @@ impl Drop for TabitServer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The local listener on `addr`, or on a free port of the same host when
+/// that one is taken; with the port it got.
+fn bind_local(addr: &str) -> std::io::Result<(TcpListener, u16)> {
+    let listener = match TcpListener::bind(addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("tabit: local Remote port {addr} not free ({e}): taking a free one");
+            // same host, port 0 ("[::1]:8080" too, which a split at ':' breaks)
+            let mut any: std::net::SocketAddr = addr
+                .parse()
+                .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+            any.set_port(0);
+            TcpListener::bind(any)?
+        }
+    };
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    Ok((listener, port))
 }
 
 fn stream_shutdown_noop() -> Option<Shutdown> {

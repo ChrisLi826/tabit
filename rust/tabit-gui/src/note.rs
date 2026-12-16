@@ -247,7 +247,9 @@ impl NotePane {
             find_bar,
             find_entry,
             file_path: RefCell::new(initial_path.clone()),
-            preview_on: Cell::new(initial_preview && WebKitPreview::is_available()),
+            // a file reopens showing what it was showing; one not loaded
+            // has nothing to show (Python skips `note_unloaded`)
+            preview_on: Cell::new(initial_preview && unloaded.is_none() && WebKitPreview::is_available()),
             preview: RefCell::new(None),
             source_sw: sw,
             paned,
@@ -1104,6 +1106,8 @@ mod tests {
         let md = d.join("r.md");
         fs::write(&md, "# t\n").unwrap();
         let n = NotePane::new(Some(md), true, true);
+        // saved with Preview on: it reopens with Preview on
+        assert_eq!(n.preview_on.get(), WebKitPreview::is_available());
         n.sync_visible(true);
         n.set_preview(false);
         n.set_yaml_browser(true);
@@ -1135,6 +1139,8 @@ mod tests {
         assert_eq!(n2.unloaded, Some("missing"));
         n2.save();
         assert!(!gone.exists());
+        // saved with Preview on: a file not loaded has nothing to show
+        assert!(!NotePane::new(Some(gone.clone()), true, true).preview_on.get());
         // an image has no text; saving must not replace it
         let png = d.join("a.png");
         fs::write(&png, b"\x89PNG\r\n").unwrap();

@@ -22,6 +22,7 @@ mod note_tools;
 mod term_menu;
 mod session;
 mod settings_dialog;
+mod update_dialog;
 mod shortcuts;
 mod theme;
 
@@ -284,6 +285,224 @@ fn drop_claude_session_env() {
     }
 }
 
+/// Python `_nvm_alias_target`: the version an nvm alias file names. An
+/// alias may point at another alias (`lts/*`, a name); "" when none.
+fn nvm_alias_target(nvm_dir: &Path, name: &str, depth: u32) -> String {
+    if depth > 4 {
+        return String::new();
+    }
+    let Ok(raw) = fs::read_to_string(nvm_dir.join("alias").join(name)) else {
+        return String::new();
+    };
+    let val = raw.trim();
+    if val.is_empty() {
+        return String::new();
+    }
+    let head = val.trim_start_matches('v');
+    if head.starts_with(|c: char| c.is_ascii_digit()) {
+        return head.to_string();
+    }
+    nvm_alias_target(nvm_dir, val, depth + 1)
+}
+
+/// The numbers of a "v20.11.1" folder name; a part that is not a number
+/// sorts first, as in Python.
+fn nvm_version(name: &str) -> Vec<i64> {
+    name.trim_start_matches('v').split('.').map(|b| b.parse().unwrap_or(-1)).collect()
+}
+
+/// Python `_nvm_bin_dirs`: the node bin folder nvm would put on PATH.
+/// nvm is a shell function from .bashrc, so a desktop launch never runs
+/// it. The default alias holds a version prefix ("20"): match whole
+/// version parts, so "20" does not pick up v22. No alias: the newest.
+fn nvm_bin_dirs(nvm_dir: &Path) -> Vec<PathBuf> {
+    let versions = nvm_dir.join("versions").join("node");
+    let Ok(rd) = fs::read_dir(&versions) else {
+        return Vec::new();
+    };
+    let mut installed: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('v'))
+        .collect();
+    installed.sort_by_key(|n| nvm_version(n));
+    let want = match nvm_alias_target(nvm_dir, "default", 0) {
+        a if a.is_empty() => Vec::new(),
+        a => nvm_version(&a),
+    };
+    let picked = (!want.is_empty())
+        .then(|| installed.iter().rev().find(|n| nvm_version(n).get(..want.len()) == Some(&want[..])))
+        .flatten()
+        .or(installed.last());
+    let Some(picked) = picked else {
+        return Vec::new();
+    };
+    let bin = versions.join(picked).join("bin");
+    if bin.is_dir() {
+        vec![bin]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Python `_ensure_user_path`, as plain path work: PATH with ~/.local/bin
+/// and nvm's node bin in front, or None when it has them already. A
+/// desktop launch gives a stripped PATH, and +Command and AI tabs run a
+/// non-interactive sh (no .bashrc), so screen.sh, node and the agent CLIs
+/// installed through npm (codex, gemini) would be missing.
+fn user_path(path: &str, home: &Path, nvm_dir: &Path) -> Option<String> {
+    let mut wanted = vec![home.join(".local").join("bin")];
+    wanted.extend(nvm_bin_dirs(nvm_dir));
+    let have: Vec<&str> = path.split(':').collect();
+    let add: Vec<String> = wanted
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !have.contains(&d.as_str()))
+        .collect();
+    if add.is_empty() {
+        return None;
+    }
+    let mut out = add.join(":");
+    if !path.is_empty() {
+        out = format!("{out}:{path}");
+    }
+    Some(out)
+}
+
+/// Set PATH from `user_path`. Call it before any thread starts.
+fn ensure_user_path() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    // no home: a relative .local/bin would follow the current folder;
+    // a PATH that is not UTF-8 is left as it is rather than lost
+    let Ok(path) = std::env::var("PATH") else { return };
+    if !home.is_absolute() {
+        return;
+    }
+    let nvm_dir = std::env::var_os("NVM_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".nvm"));
+    if let Some(p) = user_path(&path, &home, &nvm_dir) {
+        std::env::set_var("PATH", p);
+    }
+}
+
+/// A tmux server's PATH with what `ours` has and it lacks put in front,
+/// or None when it lacks nothing. Merge, do not replace: the server may
+/// have been started from a real terminal whose PATH is the richer one.
+fn merged_tmux_path(server_path: &str, ours: &str) -> Option<String> {
+    let have: Vec<&str> = server_path.split(':').collect();
+    let add: Vec<&str> = ours.split(':').filter(|d| !d.is_empty() && !have.contains(d)).collect();
+    if add.is_empty() {
+        return None;
+    }
+    let mut out = add.join(":");
+    if !server_path.is_empty() {
+        out = format!("{out}:{server_path}");
+    }
+    Some(out)
+}
+
+/// Python `_ensure_tmux_path`: give the tmux servers that already run
+/// (the user's and the AI tabs' `-L tabit`) our PATH additions too. AI
+/// tabs live in tmux sessions that outlive tabit, so the server may hold
+/// an older tabit's stripped desktop PATH, and new sessions take the
+/// server's environment, not ours. `tmux(args)` runs tmux and gives its
+/// output on success. A socket with no server is left alone: nothing here
+/// starts one, and the one tabit starts later inherits our env.
+fn ensure_tmux_path_with(ours: &str, mut tmux: impl FnMut(&[&str]) -> Option<String>) {
+    for sock in [&[][..], &session::TMUX_AI_SOCKET[..]] {
+        if !tmux(&[sock, &["list-sessions"]].concat()).is_some_and(|out| !out.trim().is_empty()) {
+            continue;
+        }
+        let Some(line) = tmux(&[sock, &["show-environment", "-g", "PATH"]].concat()) else {
+            continue;
+        };
+        let Some(server_path) = line.trim().strip_prefix("PATH=") else {
+            continue;
+        };
+        if let Some(merged) = merged_tmux_path(server_path, ours) {
+            tmux(&[sock, &["set-environment", "-g", "PATH", &merged]].concat());
+        }
+    }
+}
+
+fn ensure_tmux_path() {
+    let ours = std::env::var("PATH").unwrap_or_default();
+    ensure_tmux_path_with(&ours, |args| {
+        match ai_launch::run_timeout(std::process::Command::new("tmux").args(args), Duration::from_secs(3)) {
+            Some((true, out)) => Some(out),
+            _ => None,
+        }
+    });
+}
+
+/// Seconds since boot, the clock /proc gives a process's start in.
+fn uptime_s() -> f64 {
+    fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
+        .unwrap_or(0.0)
+}
+
+/// When this tabit (not the pid: a restart execs in place) started. Set on
+/// the first line of `main`, before anything is spawned.
+static RUN_START_S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// Pids of this process's children, from every thread.
+fn child_pids() -> Vec<i32> {
+    let mut pids = std::collections::BTreeSet::new();
+    let Ok(tasks) = fs::read_dir("/proc/self/task") else {
+        return Vec::new();
+    };
+    for t in tasks.flatten() {
+        if let Ok(raw) = fs::read_to_string(t.path().join("children")) {
+            pids.extend(raw.split_whitespace().filter_map(|x| x.parse::<i32>().ok()));
+        }
+    }
+    pids.into_iter().collect()
+}
+
+/// (state letter, start in seconds since boot) from a /proc/PID/stat line.
+fn parse_state_start(stat: &str, clk_tck: f64) -> Option<(char, f64)> {
+    let rest: Vec<&str> = stat.get(stat.rfind(')')? + 2..)?.split_whitespace().collect();
+    let state = rest.first()?.chars().next()?;
+    let start: f64 = rest.get(19)?.parse().ok()?;
+    Some((state, start / clk_tck))
+}
+
+fn proc_state_start(pid: i32) -> Option<(char, f64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    parse_state_start(&stat, if tck > 0.0 { tck } else { 100.0 })
+}
+
+/// Python `_reap_old_children`: wait for the exited children an earlier
+/// tabit started; gives how many. A restart execs tabit in place, so what
+/// the old one spawned (tab clients, screen, helpers) stays this pid's
+/// children, and each one that exits stays a zombie. Only a zombie that
+/// started before `since` is waited for, by its own pid: never
+/// waitpid(-1), which would take the children GTK, VTE and this run's
+/// helpers wait for themselves.
+fn reap_old_children(since: f64, pids: &[i32]) -> usize {
+    let mut n = 0;
+    for &pid in pids {
+        if let Some(('Z', start)) = proc_state_start(pid) {
+            if start < since && unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } == pid {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// One round of `reap_old_children` for the timer.
+fn reap_tick() {
+    if let Some(&since) = RUN_START_S.get() {
+        reap_old_children(since, &child_pids());
+    }
+}
+
 /// Where the lock and the raise request live: the runtime dir, or the
 /// config dir when there is none.
 fn runtime_dir() -> PathBuf {
@@ -410,11 +629,15 @@ fn show_already_running_dialog() {
 }
 
 fn main() -> ExitCode {
+    // before anything is spawned: children started later are this run's
+    let _ = RUN_START_S.set(uptime_s());
     // first, before anything can spawn and pass them on
     drop_claude_session_env();
+    // before any thread starts: set_var is not safe beside other threads
+    ensure_user_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("tabit v{} (native Rust GTK3+VTE)", env!("CARGO_PKG_VERSION"));
+        println!("tabit v{} (native Rust GTK3+VTE)", tabit_core::version::APP_VERSION);
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--smoke-test-layout") {
@@ -443,6 +666,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // tmux servers that already run get the PATH set above; before any tab
+    ensure_tmux_path();
     // AI tabs need these files (claude --settings, the status line, Grok's
     // hooks, Codex's notify script); write them before any tab is restored
     hooks::ensure_all();
@@ -462,7 +687,14 @@ fn main() -> ExitCode {
         }
         true
     });
+    // what the tabit before a restart spawned exits later: wait for it
+    idle_add(reap_tick);
+    timeout_add(60_000, || {
+        reap_tick();
+        true
+    });
     unsafe { gtk_main() };
+    app::release_app();
     ExitCode::SUCCESS
 }
 
@@ -484,6 +716,148 @@ mod tests {
         assert!(std::env::var_os("TMUX_PANE").is_none());
         assert_eq!(std::env::var("CLAUDE_CONFIG_DIR").as_deref(), Ok("/tmp/keep"));
         std::env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    fn temp(label: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("tabit-{label}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn user_path_adds_local_bin_and_the_nvm_node_once() {
+        let home = temp("upath");
+        let nvm = home.join(".nvm");
+        for v in ["v20.9.0", "v20.11.1", "v22.1.0", "v18.0.0"] {
+            fs::create_dir_all(nvm.join("versions/node").join(v).join("bin")).unwrap();
+        }
+        let local = home.join(".local/bin").to_string_lossy().into_owned();
+        let node = |v: &str| nvm.join("versions/node").join(v).join("bin").to_string_lossy().into_owned();
+        // no alias: the newest
+        assert_eq!(user_path("/usr/bin", &home, &nvm), Some(format!("{local}:{}:/usr/bin", node("v22.1.0"))));
+        // "20" matches whole version parts: v20.11 over v20.9, never v22
+        fs::create_dir_all(nvm.join("alias")).unwrap();
+        fs::write(nvm.join("alias/default"), "20\n").unwrap();
+        assert_eq!(user_path("/usr/bin", &home, &nvm), Some(format!("{local}:{}:/usr/bin", node("v20.11.1"))));
+        // an alias that names another alias (lts/*)
+        fs::create_dir_all(nvm.join("alias/lts")).unwrap();
+        fs::write(nvm.join("alias/default"), "lts/*").unwrap();
+        fs::write(nvm.join("alias/lts/*"), "lts/hydrogen").unwrap();
+        fs::write(nvm.join("alias/lts/hydrogen"), "v18.0.0").unwrap();
+        assert_eq!(user_path("", &home, &nvm), Some(format!("{local}:{}", node("v18.0.0"))));
+        // what PATH has already is not added again
+        let full = format!("{}:/usr/bin:{local}", node("v18.0.0"));
+        assert_eq!(user_path(&full, &home, &nvm), None);
+        // a version folder with no bin gives no node
+        fs::remove_dir_all(nvm.join("versions/node/v18.0.0/bin")).unwrap();
+        assert_eq!(user_path("/usr/bin", &home, &nvm), Some(format!("{local}:/usr/bin")));
+        // no nvm at all
+        assert_eq!(user_path("/usr/bin", &home, &home.join("none")), Some(format!("{local}:/usr/bin")));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tmux_path_merges_into_running_servers_only() {
+        assert_eq!(merged_tmux_path("/usr/bin:/bin", "/h/.local/bin:/usr/bin"), Some("/h/.local/bin:/usr/bin:/bin".into()));
+        assert_eq!(merged_tmux_path("/a:/b", "/b::/a"), None);
+        assert_eq!(merged_tmux_path("", "/a"), Some("/a".into()));
+
+        // the default server runs and lacks a folder; -L tabit has no server
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        ensure_tmux_path_with("/new:/usr/bin", |args| {
+            calls.push(args.iter().map(|s| s.to_string()).collect());
+            let tabit = args.first() == Some(&"-L");
+            match args.iter().find(|a| !a.starts_with('-') && **a != "tabit").copied() {
+                Some("list-sessions") if !tabit => Some("main: 1 windows\n".into()),
+                Some("show-environment") if !tabit => Some("PATH=/usr/bin:/bin\n".into()),
+                Some("set-environment") => Some(String::new()),
+                _ => None,
+            }
+        });
+        let want: Vec<Vec<String>> = [
+            &["list-sessions"][..],
+            &["show-environment", "-g", "PATH"],
+            &["set-environment", "-g", "PATH", "/new:/usr/bin:/bin"],
+            &["-L", "tabit", "list-sessions"],
+        ]
+        .iter()
+        .map(|v| v.iter().map(|s| s.to_string()).collect())
+        .collect();
+        assert_eq!(calls, want, "no server on -L tabit: nothing but the probe runs there");
+
+        // both servers already have it: only reads
+        let mut writes = 0;
+        ensure_tmux_path_with("/usr/bin", |args| {
+            if args.contains(&"set-environment") {
+                writes += 1;
+            }
+            if args.contains(&"list-sessions") {
+                Some("s: 1 windows".into())
+            } else {
+                Some("PATH=/usr/bin".into())
+            }
+        });
+        assert_eq!(writes, 0);
+    }
+
+    /// A child that has exited and that nothing waits for, like one an
+    /// earlier tabit spawned.
+    fn zombie() -> std::process::Child {
+        let child = std::process::Command::new("/bin/true").spawn().unwrap();
+        for _ in 0..200 {
+            if proc_state_start(child.id() as i32).is_some_and(|(st, _)| st == 'Z') {
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the child did not exit");
+    }
+
+    #[test]
+    fn stat_line_gives_state_and_start() {
+        let line = "1234 (a (b) c) Z 1 1234 1234 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0";
+        assert_eq!(parse_state_start(line, 100.0), Some(('Z', 5.0)));
+        assert_eq!(parse_state_start("garbage", 100.0), None);
+    }
+
+    #[test]
+    fn a_zombie_from_an_earlier_run_is_waited_for() {
+        let child = zombie();
+        let pid = child.id() as i32;
+        assert!(child_pids().contains(&pid));
+        assert_eq!(reap_old_children(f64::INFINITY, &[pid]), 1);
+        assert!(!child_pids().contains(&pid));
+    }
+
+    #[test]
+    fn a_zombie_this_run_started_is_left_to_its_owner() {
+        let mut child = zombie();
+        let pid = child.id() as i32;
+        assert_eq!(reap_old_children(0.0, &[pid]), 0);
+        assert_eq!(proc_state_start(pid).map(|s| s.0), Some('Z'));
+        // whoever spawned it can still wait for it
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn the_run_start_clock_matches_proc_start_times() {
+        let before = uptime_s() - 0.02;
+        let mut child = zombie();
+        let pid = child.id() as i32;
+        assert_eq!(reap_old_children(before, &[pid]), 0, "started after `before`: this run's");
+        assert_eq!(proc_state_start(pid).map(|s| s.0), Some('Z'));
+        assert_eq!(reap_old_children(uptime_s() + 1.0, &[pid]), 1);
+        assert!(child.try_wait().is_err(), "already waited for");
+    }
+
+    #[test]
+    fn a_live_child_is_left_alone() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        assert_eq!(reap_old_children(f64::INFINITY, &[child.id() as i32]), 0);
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

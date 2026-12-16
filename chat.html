@@ -267,6 +267,12 @@
   .b.queued .qn { margin-top: 6px; font-size: calc(12px * var(--fs, 1)); opacity: .9; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; white-space: normal; }
   .b.queued .unq { padding: 3px 12px; font-size: calc(12px * var(--fs, 1)); border-radius: 12px; border: 0; background: #ffffff33; color: inherit; }
   .b.sel .rp { display: block; } .b:hover .rp { display: block; }
+  /* shown by hover, the button floats over the bubble's bottom row: if it
+     made the bubble taller, the list would move under the pointer, the
+     hover would end, and the list would jump up and down. A tapped (.sel)
+     bubble keeps it below the text, where a finger finds it */
+  .b { position: relative; }
+  .b:hover:not(.sel) .rp { position: absolute; left: 12px; bottom: 6px; margin: 0; }
   .quote { border-left: 3px solid #ffffffb0; background: #00000026; border-radius: 8px; padding: 4px 8px; margin-bottom: 6px; font-size: calc(13px * var(--fs, 1));
            overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; opacity: .92; }
   .quote[data-go] { cursor: pointer; }

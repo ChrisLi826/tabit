@@ -1116,3 +1116,78 @@ fn working_mirrored_send_surfaces_in_sent_queue_until_confirmed_or_calm() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn the_status_stream_is_gzipped_and_each_event_arrives_at_once() {
+    // Python `_GzipStream`: a sync flush per event, so the first one can
+    // be read while the stream stays open
+    let base = temp_dir("sse-gz");
+    let bridge = MockBridge::new(base.clone());
+    let sock = base.join("remote.sock");
+    let owner = "me@example.com".to_string();
+    let chat = ChatService::new(bridge.clone(), sock.clone(), owner.clone());
+    let router = Arc::new(AppRouter::new(bridge.clone(), chat.clone()));
+    let server = TabitServer::start(
+        router,
+        ServerConfig { unix_sock: Some(sock.clone()), owner: owner.clone(), local_bind: None, local_key: String::new() },
+    )
+    .unwrap();
+    let mut s = UnixStream::connect(&sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let req = format!("GET /api/events HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nAccept-Encoding: gzip\r\n\r\n");
+    s.write_all(req.as_bytes()).unwrap();
+    let mut reader = BufReader::new(s);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        head.push_str(&line.to_ascii_lowercase());
+    }
+    assert!(head.contains("content-encoding: gzip"), "{head}");
+    assert!(head.contains("text/event-stream"), "{head}");
+    // the 10-byte gzip header, then raw deflate up to a sync flush: no
+    // gzip end is needed to read what came so far
+    let mut gz_head = [0u8; 10];
+    reader.read_exact(&mut gz_head).unwrap();
+    assert_eq!(&gz_head[..3], &[0x1f, 0x8b, 8]);
+    let mut inflate = flate2::Decompress::new(false);
+    let mut got: Vec<u8> = Vec::with_capacity(1 << 16);
+    let mut buf = [0u8; 256];
+    while !got.windows(2).any(|w| w == b"\n\n") {
+        let n = reader.read(&mut buf).unwrap();
+        assert!(n > 0, "the stream ended before an event");
+        inflate.decompress_vec(&buf[..n], &mut got, flate2::FlushDecompress::Sync).unwrap();
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.starts_with("event: status\ndata: {"), "{text}");
+    drop(reader);
+    server.stop();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_taken_local_port_falls_back_to_a_free_one() {
+    // Python `_local_start`: another program on the port does not stop
+    // Remote; the link in Settings shows the port it got
+    let base = temp_dir("port");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let b_dyn: Arc<dyn TabitBridge> = MockBridge::new(base.clone());
+    let chat = ChatService::new(Arc::clone(&b_dyn), base.join("s.sock"), String::new());
+    let router = Arc::new(AppRouter::new(Arc::clone(&b_dyn), Arc::clone(&chat)));
+    let srv = TabitServer::start(
+        router,
+        ServerConfig { unix_sock: None, owner: String::new(), local_bind: Some(format!("127.0.0.1:{busy}")), local_key: "k".repeat(40) },
+    )
+    .expect("a taken port is no reason to fail");
+    let port = srv.local_port.unwrap();
+    assert_ne!(port, busy);
+    let raw = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key={}\r\n\r\n", "k".repeat(40));
+    assert_eq!(tcp_req(port, raw.as_bytes()).status, 200);
+    drop(taken);
+    srv.stop();
+    let _ = fs::remove_dir_all(&base);
+}

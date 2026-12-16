@@ -117,14 +117,8 @@ impl AppRouter {
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(0)
                 .min(3000);
-            let cols = q
-                .get("cols")
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&c| (20..=300).contains(&c));
-            let rows = q
-                .get("rows")
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&r| (5..=120).contains(&r));
+            let want = wanted_room(q.get("cols").map(String::as_str), q.get("rows").map(String::as_str));
+            let (cols, rows) = (want.map(|w| w.0), want.map(|w| w.1));
             let (code, body) = self.bridge.tab_screen(&tab_id, color, back, cols, rows);
             writer.send_json(code, &body);
             return;
@@ -888,6 +882,15 @@ impl AppRouter {
     }
 }
 
+/// The (cols, rows) a phone asked for on the screen route, or None when it
+/// did not ask, or asked for a size out of range (Python
+/// `_remote_wanted_room`): both, 24..=120 columns and 12..=80 rows.
+pub fn wanted_room(cols: Option<&str>, rows: Option<&str>) -> Option<(u16, u16)> {
+    let cols: u16 = cols?.trim().parse().ok()?;
+    let rows: u16 = rows?.trim().parse().ok()?;
+    ((24..=120).contains(&cols) && (12..=80).contains(&rows)).then_some((cols, rows))
+}
+
 fn expand_tilde(raw: &str) -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     if raw == "~" {
@@ -958,7 +961,19 @@ fn today_ymd() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::markdown_body;
+    use super::{markdown_body, wanted_room};
+
+    #[test]
+    fn the_phone_room_is_both_sizes_in_range_or_none() {
+        assert_eq!(wanted_room(Some("42"), Some("40")), Some((42, 40)));
+        assert_eq!(wanted_room(Some("24"), Some("12")), Some((24, 12)));
+        assert_eq!(wanted_room(Some("120"), Some("80")), Some((120, 80)));
+        assert_eq!(wanted_room(Some("23"), Some("40")), None);
+        assert_eq!(wanted_room(Some("42"), Some("81")), None);
+        assert_eq!(wanted_room(Some("42"), None), None);
+        assert_eq!(wanted_room(None, Some("40")), None);
+        assert_eq!(wanted_room(Some("x"), Some("40")), None);
+    }
 
     #[test]
     fn markdown_renders_tables_fences_and_line_breaks() {

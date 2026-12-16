@@ -114,6 +114,14 @@ fn a_tab_chats_model_and_login_change_through_the_gui() {
     *t.bridge.accounts.lock().unwrap() = json!({ "claude": [{ "name": "home", "cli": "/a/home/bin/claude" }], "codex": [] });
     let (code, out) = t.chat.handle_chats_api("POST", &[&cid, "edit"], &json!({ "account": "gone" }));
     assert_eq!((code, out["error"].as_str()), (400, Some("no such Claude account")));
+    // a login folder with no bin/claude (never finished): said plainly, and
+    // the tab is not restarted
+    fs::create_dir_all(t.bridge.share_dir().join("claude-accounts").join("half")).unwrap();
+    let (code, out) = t.chat.handle_chats_api("POST", &[&cid, "edit"], &json!({ "account": "half" }));
+    let why = out["error"].as_str().unwrap_or("");
+    assert_eq!(code, 400, "{out}");
+    assert!(why.contains("“half” is not set up") && why.contains("half/bin/claude is missing"), "{why}");
+    assert!(t.ops("account").is_empty());
     assert_eq!(t.chat.handle_chats_api("POST", &[&cid, "edit"], &json!({ "account": "home" })).0, 200);
     assert_eq!(t.ops("account"), vec![("tab-1".to_string(), json!({ "account": "home" }))]);
     // and back to the default login: "" is a choice (Python _edit_tab)

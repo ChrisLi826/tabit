@@ -909,6 +909,100 @@ pub fn switch_sessions(
     (out, resume)
 }
 
+/// Python `_ai_cmd_grok_minimal` / `_ai_cmd_codex_notify`: add `extra` to
+/// every `prog` that starts a command in a stored AI command, unless its
+/// args say `done`. Only where a command starts (after the cd, at the
+/// start, after "|| " or "exec "): a folder named grok is not the program.
+fn add_to_prog(cmd: &str, prog: &str, done: impl Fn(&str) -> bool, extra: &str) -> String {
+    let marker = " || exit 1; ";
+    let (head, rest) = match cmd.find(marker) {
+        Some(i) => cmd.split_at(i + marker.len()),
+        None => ("", cmd),
+    };
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '-');
+    let ends_args = |c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&');
+    let mut out = head.to_string();
+    let (mut i, mut copied) = (0, 0);
+    while i < rest.len() {
+        let before = &rest[..i];
+        if i == 0 || before.ends_with("|| ") || before.ends_with("exec ") {
+            let word_end = rest[i..].find(|c: char| !in_word(c)).map_or(rest.len(), |k| i + k);
+            let word = &rest[i..word_end];
+            let is_prog = word == prog || (word.len() > prog.len() + 1 && word.ends_with(&format!("/{prog}")));
+            if is_prog && rest[word_end..].chars().next().is_none_or(char::is_whitespace) {
+                // its args: words up to the next ; | & (and not "&&" / "||")
+                let mut end = word_end;
+                loop {
+                    let after = &rest[end..];
+                    let gap = after.len() - after.trim_start().len();
+                    let tok = &after[gap..];
+                    let len = tok.find(ends_args).unwrap_or(tok.len());
+                    if gap == 0 || tok.starts_with("&&") || tok.starts_with("||") || len == 0 {
+                        break;
+                    }
+                    end += gap + len;
+                }
+                out.push_str(&rest[copied..end]);
+                if !done(&rest[word_end..end]) {
+                    out.push_str(extra);
+                }
+                (i, copied) = (end, end);
+                continue;
+            }
+        }
+        i += rest[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out.push_str(&rest[copied..]);
+    out
+}
+
+/// Python `_ai_cmd_grok_minimal`: `--minimal` on every grok of a command
+/// stored before it was the default; `--fullscreen` is left as it is.
+pub fn ai_cmd_grok_minimal(cmd: &str) -> String {
+    let done = |args: &str| args.split_whitespace().any(|w| w == "--minimal" || w == "--fullscreen");
+    add_to_prog(cmd, "grok", done, " --minimal")
+}
+
+/// Python `_ai_cmd_codex_notify`: tabit's notify on every codex of a
+/// command stored before it was added.
+pub fn ai_cmd_codex_notify(cmd: &str, t: &AiTokens) -> String {
+    let extra = format!(" -c {}", sh_quote(&t.notify_arg()));
+    add_to_prog(cmd, "codex", |args| args.contains("notify="), &extra)
+}
+
+/// Python `_ai_ensure_grok_minimal(argv, fix)`: the same command with
+/// `fix` done to its shell line, its tmux wrapper kept; argv itself when
+/// nothing changed.
+fn ai_ensure_cmd_with(argv: &[String], fix: impl Fn(&str) -> String, scopes: bool, conf: Option<&str>) -> Vec<String> {
+    if !is_sh_c3(argv) {
+        return argv.to_vec();
+    }
+    let (inner, sess) = ai_tmux_unwrap(argv);
+    if !is_sh_c3(&inner) {
+        return argv.to_vec();
+    }
+    let new_cmd = fix(&inner[2]);
+    if new_cmd == inner[2] {
+        return argv.to_vec();
+    }
+    let new_inner = vec!["/bin/sh".to_string(), "-c".to_string(), new_cmd];
+    match sess {
+        Some(s) => ai_tmux_wrap_with(&new_inner, &s, scopes, conf),
+        None => new_inner,
+    }
+}
+
+/// Python `_add_session` for a saved AI tab: Grok starts in minimal mode
+/// and Codex with tabit's notify, as a tab built now does.
+pub fn ai_migrate_saved_with(argv: &[String], t: &AiTokens, scopes: bool, conf: Option<&str>) -> Vec<String> {
+    let argv = ai_ensure_cmd_with(argv, ai_cmd_grok_minimal, scopes, conf);
+    ai_ensure_cmd_with(&argv, |c| ai_cmd_codex_notify(c, t), scopes, conf)
+}
+
+pub fn ai_migrate_saved(argv: &[String]) -> Vec<String> {
+    ai_migrate_saved_with(argv, &AiTokens::real(), ai_scopes_on(), user_tmux_conf().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,5 +1399,58 @@ tmux has-session -t =ai-a: 2>/dev/null || tmux new-session -d -s ai-a \"$@\" ; }
 
     fn is_uuid_v4(s: &str) -> bool {
         crate::session::is_uuid(s) && &s[14..15] == "4"
+    }
+
+    #[test]
+    fn an_old_saved_command_gains_minimal_and_notify_once() {
+        let t = tk();
+        let sh = |c: &str| vec!["/bin/sh".to_string(), "-c".to_string(), c.to_string()];
+        let mig = |a: &[String]| ai_migrate_saved_with(a, &t, false, None);
+        // grok: the try and the exec, once
+        let new = mig(&sh("cd /tmp || exit 1; grok --continue || exec grok"));
+        assert_eq!(new[2], "cd /tmp || exit 1; grok --continue --minimal || exec grok --minimal");
+        assert_eq!(mig(&new), new);
+        // --fullscreen stays as it is
+        assert_eq!(ai_cmd_grok_minimal("cd /tmp || exit 1; exec grok --fullscreen"), "cd /tmp || exit 1; exec grok --fullscreen");
+        // a folder named grok is not the program
+        for c in [
+            "cd /home/chris/grok-x || exit 1; exec claude",
+            "cd /home/u/grok || exit 1; exec claude",
+            "cd '/x/my grok' || exit 1; exec claude",
+            "cd /grokking || exit 1; exec claude",
+        ] {
+            assert_eq!(ai_cmd_grok_minimal(c), c);
+        }
+        assert_eq!(
+            ai_cmd_grok_minimal("cd /home/u/grok || exit 1; grok --continue || exec grok"),
+            "cd /home/u/grok || exit 1; grok --continue --minimal || exec grok --minimal"
+        );
+        assert_eq!(ai_cmd_grok_minimal("exec /opt/bin/grok"), "exec /opt/bin/grok --minimal");
+        // codex: every one gets the notify, once
+        let old = sh("cd /tmp/codex || exit 1; codex --continue || codex resume --last || exec codex");
+        let new = mig(&old);
+        assert_eq!(new[2].matches("notify=[\"/h/codex-notify.sh\"]").count(), 3);
+        assert!(new[2].starts_with("cd /tmp/codex || exit 1; codex --continue -c 'notify=[\"/h/codex-notify.sh\"]' || "));
+        assert_eq!(mig(&new), new);
+        // a command tabit builds now is left as it is
+        let built = ai_argv("codex", "/tmp", &["resume --last".to_string()], &AiOpts::default(), &t);
+        assert_eq!(mig(&built), built);
+        let built = ai_argv("grok", "/tmp", &["--continue".to_string()], &AiOpts::default(), &t);
+        assert_eq!(mig(&built), built);
+        let claude = sh("cd /home/u/codex || exit 1; exec claude");
+        assert_eq!(mig(&claude), claude);
+        assert_eq!(mig(&["bash".to_string()]), vec!["bash".to_string()]);
+    }
+
+    #[test]
+    fn an_old_tmux_tab_keeps_its_session_when_migrated() {
+        let t = tk();
+        let inner = vec!["/bin/sh".to_string(), "-c".to_string(), "cd /tmp/x || exit 1; grok --resume abc || exec grok".to_string()];
+        let old = ai_tmux_wrap_with(&inner, "ai-grok-x-123456", false, None);
+        let fixed = ai_migrate_saved_with(&old, &t, false, None);
+        let (inner, sess) = ai_tmux_unwrap(&fixed);
+        assert_eq!(sess.as_deref(), Some("ai-grok-x-123456"));
+        assert_eq!(inner[2].matches("--minimal").count(), 2);
+        assert_eq!(ai_migrate_saved_with(&fixed, &t, false, None), fixed);
     }
 }
