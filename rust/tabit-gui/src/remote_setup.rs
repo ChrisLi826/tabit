@@ -620,6 +620,9 @@ mod tests {
         installed: bool,
         answers: HashMap<String, RunOut>,
         ran: Mutex<Vec<String>>,
+        /// This command line installs tailscale (then `which` finds it).
+        installs: Option<String>,
+        became: Mutex<bool>,
     }
 
     fn ok(stdout: &str) -> RunOut {
@@ -638,7 +641,7 @@ mod tests {
             answers.insert("tailscale status --json".into(), ok(&status.to_string()));
             answers.insert("tailscale debug prefs".into(), ok(r#"{"OperatorUser":"me"}"#));
             answers.insert("tailscale serve status --json".into(), ok(&serve.to_string()));
-            Fake { installed: true, answers, ran: Mutex::new(Vec::new()) }
+            Fake { installed: true, answers, ran: Mutex::new(Vec::new()), installs: None, became: Mutex::new(false) }
         }
         fn ran(&self) -> Vec<String> {
             lock(&self.ran).clone()
@@ -649,6 +652,9 @@ mod tests {
         fn run(&self, argv: &[String], _env: &[(String, String)], _t: Duration) -> Result<RunOut, String> {
             let key = argv.join(" ");
             lock(&self.ran).push(key.clone());
+            if self.installs.as_deref() == Some(key.as_str()) {
+                *lock(&self.became) = true;
+            }
             self.answers.get(&key).cloned().ok_or_else(|| format!("unexpected: {key}"))
         }
         fn stream(
@@ -661,8 +667,8 @@ mod tests {
         ) -> Result<Option<i32>, String> {
             Err(format!("unexpected: {}", argv.join(" ")))
         }
-        fn which(&self, _prog: &str) -> bool {
-            self.installed
+        fn which(&self, prog: &str) -> bool {
+            prog != "tailscale" || self.installed || *lock(&self.became)
         }
         fn sleep(&self, _d: Duration) {}
     }
@@ -695,6 +701,50 @@ mod tests {
         assert!(ui.asked.is_empty(), "nothing to set up: no question");
         // mapped already: no new `serve` from us
         assert!(!r.ran().iter().any(|c| c.starts_with("tailscale serve --bg")));
+    }
+
+    const SCRIPT: &str = "sudo -A sh -c curl -fsSL https://tailscale.com/install.sh | sh";
+    const APT: &str = "sudo -A apt-get install -y tailscale";
+
+    fn failed(stderr: &str) -> RunOut {
+        RunOut { code: Some(100), stdout: String::new(), stderr: stderr.into() }
+    }
+
+    #[test]
+    fn a_broken_apt_source_does_not_stop_the_install() {
+        // the script stops at `apt-get update` (another source is broken);
+        // apt then installs from the Tailscale source the script added
+        let sock = Path::new("/s");
+        let mut r = Fake::ready(sock);
+        r.installed = false;
+        r.answers.insert(SCRIPT.into(), failed("E: The repository 'https://ppa.x/y jammy Release' does not have a Release file."));
+        r.answers.insert(APT.into(), ok(""));
+        r.installs = Some(APT.into());
+        let mut st = SetupState::new("me", false);
+        let mut ui = Ui { answer: true, ..Ui::default() };
+        let out = run_setup(&r, sock, &mut st, &mut ui, None, &|| false);
+        assert_eq!(out, Outcome::Online { url: "https://box.tail1.ts.net/".into(), owner: "me@x".into() });
+        let ran = r.ran();
+        let at = |c: &str| ran.iter().position(|x| x == c);
+        assert!(at(SCRIPT) < at(APT) && at(APT).is_some(), "the script first, then apt: {ran:?}");
+    }
+
+    #[test]
+    fn a_failed_install_says_how_to_find_the_broken_source() {
+        let sock = Path::new("/s");
+        let mut r = Fake::ready(sock);
+        r.installed = false;
+        let e = "E: The repository 'http://deb.x all InRelease' is not signed.";
+        r.answers.insert(SCRIPT.into(), failed(e));
+        r.answers.insert(APT.into(), failed("E: Unable to locate package tailscale"));
+        let mut st = SetupState::new("me", false);
+        let mut ui = Ui { answer: true, ..Ui::default() };
+        let Outcome::Failed { why, retry } = run_setup(&r, sock, &mut st, &mut ui, None, &|| false) else {
+            panic!("should fail")
+        };
+        assert!(!retry);
+        assert!(why.contains(e) && why.contains("Unable to locate package tailscale"), "{why}");
+        assert!(why.contains("sudo apt-get update"), "{why}");
     }
 
     #[test]

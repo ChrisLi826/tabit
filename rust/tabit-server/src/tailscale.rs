@@ -379,6 +379,20 @@ fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// Why Tailscale did not install, after the script and then apt failed: a
+/// broken apt source is the usual cause, and `sudo apt-get update` names it.
+fn install_failed_text(script_why: &str, apt_why: &str) -> String {
+    let mut text = format!("Tailscale did not install: {script_why}");
+    if apt_why != script_why {
+        text.push_str(&format!(" (apt: {apt_why})"));
+    }
+    text.push_str(
+        ". A broken apt source on this computer can stop it: run `sudo apt-get update` in a terminal to see which, \
+         fix or remove it, then try again.",
+    );
+    text
+}
+
 fn last_line(text: &str, dflt: &str) -> String {
     text.trim().lines().last().map(str::to_string).unwrap_or_else(|| dflt.to_string())
 }
@@ -879,14 +893,37 @@ fn prepare_steps(
         if !consent(setup, ui, steps) {
             return Ok(Some(failed("Tailscale is not installed (setup declined)", false)));
         }
-        step(
+        // a second try in the same "on" runs neither step again
+        let ran_before = setup.steps_done.contains("install");
+        let script = step(
             setup,
             ui,
             "install",
             "installing Tailscale…",
             argv(&["sh", "-c", "curl -fsSL https://tailscale.com/install.sh | sh"]),
             900,
-        )?;
+        );
+        if let (Err(SetupErr::NeedsUser(why)), false) = (&script, ran_before) {
+            let why = why.clone();
+            // the script stops when `apt-get update` meets any broken apt
+            // source on this computer, often after it has added Tailscale's
+            // own: install from that source anyway
+            if !r.which("apt-get") {
+                return Err(SetupErr::NeedsUser(format!("Tailscale did not install: {why}")));
+            }
+            if let Err(SetupErr::NeedsUser(apt_why)) = step(
+                setup,
+                ui,
+                "install-apt",
+                "installing Tailscale with apt…",
+                argv(&["apt-get", "install", "-y", "tailscale"]),
+                600,
+            ) {
+                return Err(SetupErr::NeedsUser(install_failed_text(&why, &apt_why)));
+            }
+        } else {
+            script?;
+        }
         if !r.which("tailscale") {
             return Ok(Some(failed("Tailscale did not install", false)));
         }
