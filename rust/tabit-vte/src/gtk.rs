@@ -185,6 +185,7 @@ extern "C" {
     pub fn gtk_label_set_xalign(label: *mut c_void, xalign: libc::c_float);
     pub fn gtk_label_set_ellipsize(label: *mut c_void, mode: c_int);
     pub fn gtk_label_set_max_width_chars(label: *mut c_void, n: c_int);
+    pub fn gtk_label_set_width_chars(label: *mut c_void, n: c_int);
 
     pub fn gtk_button_new_with_label(label: *const c_char) -> *mut c_void;
     pub fn gtk_button_set_label(btn: *mut c_void, label: *const c_char);

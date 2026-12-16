@@ -72,6 +72,7 @@ impl Drop for T {
 fn the_new_chat_forms_fields_reach_the_gui() {
     let t = T::new("newtab");
     let cwd = t.base.display().to_string();
+    *t.bridge.accounts.lock().unwrap() = json!({ "claude": [{ "name": "work", "cli": "" }], "codex": [] });
     let rid = "0b5e2f4a-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
     let (code, out) = t.chat.handle_chats_api("POST", &[], &json!({
         "kind": "tab", "cli": "claude", "cwd": cwd, "group": "red", "group_name": "  Backend ",
@@ -97,6 +98,55 @@ fn the_new_chat_forms_fields_reach_the_gui() {
     assert_eq!(bad(base(json!({ "group_name": "x".repeat(41) }))).1["error"], "group name up to 40 characters");
     assert_eq!(bad(base(json!({ "group": 3 }))).1["error"], "unknown group colour");
     assert_eq!(bad(base(json!({ "cli": "grok", "model": "grok-4" }))).1["error"], "a Grok tab's model is set in the tab");
+}
+
+#[test]
+fn a_new_tabs_login_and_model_are_checked_as_python_does() {
+    let t = T::new("newcheck");
+    let cwd = t.base.display().to_string();
+    *t.bridge.accounts.lock().unwrap() = json!({ "claude": [{ "name": "work", "cli": "" }], "codex": [{ "name": "team", "cli": "" }] });
+    {
+        let mut answers = t.bridge.usage_answers.lock().unwrap();
+        answers.insert("codex_models".into(), (200, json!({ "rows": [
+            { "name": "", "label": "default", "efforts": [""] },
+            { "name": "gpt-5.6", "label": "GPT-5.6", "efforts": ["", "low", "high"] },
+        ] })));
+        answers.insert("agy_models".into(), (200, json!({ "rows": [
+            { "name": "", "label": "default", "efforts": [""] },
+            { "name": "gemini-4-neon", "label": "Neon", "efforts": ["", "high"] },
+        ] })));
+    }
+    let new = |extra: Value| {
+        let mut b = json!({ "kind": "tab", "cwd": cwd });
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        t.chat.handle_chats_api("POST", &[], &b)
+    };
+    let err = |extra: Value| new(extra).1["error"].as_str().unwrap_or("").to_string();
+    // a login that is not set up, and Grok's and agy's, which are set in the tab
+    assert_eq!(err(json!({ "cli": "claude", "account": "nobody" })), "no such Claude account");
+    assert_eq!(err(json!({ "cli": "codex", "account": "work" })), "no such Codex account");
+    assert_eq!(err(json!({ "cli": "grok", "account": "work" })), "no such Grok account");
+    assert_eq!(err(json!({ "cli": "agy", "account": "work" })), "no such Antigravity account");
+    // Codex and agy: the model must be one of theirs, the effort one it takes
+    assert_eq!(err(json!({ "cli": "codex", "model": "gpt-9" })), "no such model");
+    assert_eq!(err(json!({ "cli": "codex", "model": "gpt-5.6", "effort": "max" })), "that model has no such effort");
+    assert_eq!(err(json!({ "cli": "agy", "model": "gemini-9" })), "no such model");
+    assert_eq!(err(json!({ "cli": "agy", "model": "gemini-4-neon", "effort": "low" })), "that model has no such effort");
+    assert_eq!(err(json!({ "cli": "claude", "effort": "huge" })), "no such effort");
+    assert!(t.ops("new").is_empty(), "nothing refused reached the GUI");
+    assert_eq!(new(json!({ "cli": "codex", "account": "team", "model": "gpt-5.6", "effort": "high" })).0, 200);
+    let (_, want) = t.ops("new").pop().unwrap();
+    assert_eq!((want["account"].as_str(), want["model"].as_str(), want["effort"].as_str()), (Some("team"), Some("gpt-5.6"), Some("high")));
+    assert_eq!(new(json!({ "cli": "agy", "model": "gemini-4-neon", "effort": "high" })).0, 200);
+    // a Claude tab with no login picked gets the default one (account.json)
+    fs::write(t.bridge.share_dir().join("chats").join("account.json"), r#"{"account": "work"}"#).unwrap();
+    assert_eq!(new(json!({ "cli": "claude" })).0, 200);
+    assert_eq!(t.ops("new").pop().unwrap().1["account"], "work");
+    // "" picked in the form is the plain login, not the default
+    assert_eq!(new(json!({ "cli": "claude", "account": "" })).0, 200);
+    assert_eq!(t.ops("new").pop().unwrap().1["account"], "");
 }
 
 #[test]
@@ -129,6 +179,38 @@ fn a_tab_chats_model_and_login_change_through_the_gui() {
     assert_eq!(t.ops("account").last().unwrap().1, json!({ "account": "" }));
     // a wrong model is refused before the GUI is asked
     assert_eq!(t.chat.handle_chats_api("POST", &[&cid, "edit"], &json!({ "model": "gpt-9" })).1["error"], "no such model");
+    assert_eq!(t.ops("model").len(), 1);
+}
+
+#[test]
+fn an_existing_codex_or_agy_tabs_model_is_checked_against_its_list() {
+    let t = T::new("editlist");
+    let cid = t.cid_of("tab-1");
+    {
+        let mut answers = t.bridge.usage_answers.lock().unwrap();
+        answers.insert("codex_models".into(), (200, json!({ "rows": [
+            { "name": "", "label": "default", "efforts": [""] },
+            { "name": "gpt-5.6", "label": "GPT-5.6", "efforts": ["", "low", "high"] },
+        ] })));
+        answers.insert("agy_models".into(), (200, json!({ "rows": [
+            { "name": "", "label": "default", "efforts": [""] },
+            { "name": "gemini-4-neon", "label": "Neon", "efforts": ["", "high"] },
+        ] })));
+    }
+    // Python _edit_tab: a Codex model it does not list, or an effort its model has not
+    t.set_tab(&cid, json!({ "cli": "codex", "model": "gpt-5.6", "effort": "", "account": "" }));
+    let c = ChatService::new(Arc::clone(&t.b), t.base.join("s2.sock"), "me@example.com".into());
+    let err = |c: &Arc<ChatService>, b: Value| c.handle_chats_api("POST", &[&cid, "edit"], &b).1["error"].as_str().unwrap_or("").to_string();
+    assert_eq!(err(&c, json!({ "model": "gpt-9" })), "no such model");
+    assert_eq!(err(&c, json!({ "effort": "max" })), "that model has no such effort");
+    assert!(t.ops("model").is_empty(), "nothing refused reached the GUI");
+    assert_eq!(c.handle_chats_api("POST", &[&cid, "edit"], &json!({ "effort": "high" })).0, 200);
+    assert_eq!(t.ops("model"), vec![("tab-1".to_string(), json!({ "effort": "high" }))]);
+    // Python _edit_agy_tab: the model and effort pair must be one agy lists
+    t.set_tab(&cid, json!({ "cli": "agy", "model": "gemini-4-neon-high", "effort": "", "account": "" }));
+    let c = ChatService::new(Arc::clone(&t.b), t.base.join("s3.sock"), "me@example.com".into());
+    assert_eq!(err(&c, json!({ "model": "gemini-9" })), "no such model");
+    assert_eq!(err(&c, json!({ "effort": "low" })), "that model has no such effort");
     assert_eq!(t.ops("model").len(), 1);
 }
 
@@ -192,6 +274,10 @@ fn an_untouched_save_restarts_no_tab() {
         &json!({ "title": "claude", "mode": "ask", "model": "opus", "effort": "high" }));
     assert_eq!(code, 200, "{out}");
     // an Antigravity tab: its model id ends in the effort, the page sends them apart
+    t.bridge.usage_answers.lock().unwrap().insert("agy_models".into(), (200, json!({ "rows": [
+        { "name": "", "label": "default", "efforts": [""] },
+        { "name": "gemini-4-neon", "label": "Neon", "efforts": ["", "low", "high"] },
+    ] })));
     t.set_tab(&cid, json!({ "cli": "agy", "model": "gemini-4-neon-high", "effort": "", "account": "" }));
     let c3 = ChatService::new(Arc::clone(&t.b), t.base.join("s3.sock"), "me@example.com".into());
     let (code, out) = c3.handle_chats_api("POST", &[&cid, "edit"], &json!({ "title": "claude", "model": "gemini-4-neon", "effort": "high" }));

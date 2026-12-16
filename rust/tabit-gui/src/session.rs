@@ -908,10 +908,12 @@ fn tmux_kill_args(session: &str) -> Vec<String> {
 }
 
 pub fn tmux_kill_session(session: &str) {
-    let _ = Command::new("tmux")
-        .args(tmux_sock(session))
-        .args(tmux_kill_args(session))
-        .output();
+    // the GTK thread calls this (close, switch, connect): a hung tmux must
+    // not freeze the window
+    let _ = crate::ai_launch::run_timeout(
+        Command::new("tmux").args(tmux_sock(session)).args(tmux_kill_args(session)),
+        TMUX_GTK_LIMIT,
+    );
 }
 
 /// Quote one word for `/bin/sh`, like Python `shlex.quote`.
@@ -1440,6 +1442,16 @@ pub fn names_of(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
+/// The choices argparse shows for `flag` in a `--help` text:
+/// "--env {prod,staging}" gives ["prod", "staging"]; none: empty.
+pub fn help_choices(help: &str, flag: &str) -> Vec<String> {
+    let key = format!("{flag} {{");
+    help.find(&key)
+        .and_then(|i| help[i + key.len()..].split('}').next())
+        .map(|list| list.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// `connect.py <flag>` in ssh_tool's folder, 8 s at most, as Python.
 fn ssh_tool_list(flag: &str) -> Vec<String> {
     let dir = ssh_tool_dir();
@@ -1456,8 +1468,24 @@ fn ssh_tool_list(flag: &str) -> Vec<String> {
 /// and prints its usage): ["prod"] and CONNECT_DEVICE_TYPES, so no choice
 /// is ever empty.
 fn connect_lists_now() -> (Vec<String>, Vec<String>) {
-    let envs = ssh_tool_list("--list-envs");
-    let types = ssh_tool_list("--list-device-types");
+    let mut envs = ssh_tool_list("--list-envs");
+    let mut types = ssh_tool_list("--list-device-types");
+    if envs.is_empty() || types.is_empty() {
+        // an older connect.py has no --list-* but names the choices in its
+        // help: "--env {prod,staging,...}", "--device-type {auto,ap,...}"
+        let dir = ssh_tool_dir();
+        let help = stdout_within(
+            Command::new("python3").arg(dir.join("connect.py")).arg("--help").current_dir(&dir),
+            std::time::Duration::from_secs(8),
+        )
+        .unwrap_or_default();
+        if envs.is_empty() {
+            envs = help_choices(&help, "--env");
+        }
+        if types.is_empty() {
+            types = help_choices(&help, "--device-type");
+        }
+    }
     (
         if envs.is_empty() { vec!["prod".to_string()] } else { envs },
         if types.is_empty() { crate::serial::CONNECT_DEVICE_TYPES.iter().map(|s| s.to_string()).collect() } else { types },
@@ -1948,6 +1976,20 @@ mod tests {
 
 #[cfg(test)]
 mod screen_tests {
+
+    #[test]
+    fn an_old_ssh_tool_names_its_choices_in_its_help() {
+        // the usage of a real older connect.py (a coworker's, 2026-12-16)
+        let help = "usage: connect.py [-h] --sn SN [--device-type {auto,ap,gateway,camera}]\n\
+                    [--env {prod,staging,dev,prod-jp,staging-jp,kokomo,ehr,ehr-staging,ehr-dev,engenius,engenius_jp,prod-support,prod-jp-support}]\n\
+                    [--cloud {prod,staging}] [--kokomo] [--no-cache]";
+        let envs = help_choices(help, "--env");
+        assert_eq!(envs.len(), 13);
+        assert_eq!((envs[0].as_str(), envs[12].as_str()), ("prod", "prod-jp-support"));
+        assert_eq!(help_choices(help, "--device-type"), ["auto", "ap", "gateway", "camera"]);
+        assert!(help_choices(help, "--org").is_empty());
+        assert!(help_choices("", "--env").is_empty());
+    }
 
     #[test]
     fn ssh_tool_list_names_and_an_old_ssh_tool() {

@@ -1072,23 +1072,21 @@
     letter-spacing: .04em;
   }
   body.metro .t-flip { display: grid; }
-  body.metro .t-flip > .t-q { grid-area: 1 / 1; animation: tFlipQ 10s ease-in-out var(--flip-at, 0ms) infinite; }
+  body.metro .t-flip > .t-q { grid-area: 1 / 1; animation: tFlipQ 20s ease-in-out var(--flip-at, 0ms) infinite; }
   body.metro .t-flip > .t-a { animation-name: tFlipA; }
   body.metro .a-tag { background: rgba(255, 255, 255, 0.26); }
+  /* 10 s each side, a 0.6 s turn */
   @keyframes tFlipQ {
-    0%, 44%, 100% { opacity: 1; transform: none; }
-    50%, 94% { opacity: 0; transform: translateY(-10px); }
+    0%, 47%, 100% { opacity: 1; transform: none; }
+    50%, 97% { opacity: 0; transform: translateY(-10px); }
   }
   @keyframes tFlipA {
-    0%, 44%, 100% { opacity: 0; transform: translateY(10px); }
-    50%, 94% { opacity: 1; transform: none; }
+    0%, 47%, 100% { opacity: 0; transform: translateY(10px); }
+    50%, 97% { opacity: 1; transform: none; }
   }
-  body.metro .t-cli-flip { display: inline-grid; justify-items: center; overflow: hidden; max-width: 170px; vertical-align: middle; }
-  body.metro .t-cli-face { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; animation: tFlipQ 10s ease-in-out var(--flip-at, 0ms) infinite; }
-  body.metro .t-cli-model { animation-name: tFlipA; }
   @media (prefers-reduced-motion: reduce) {
-    body.metro .t-flip > .t-q, body.metro .t-cli-face { animation: none; }
-    body.metro .t-flip > .t-a, body.metro .t-cli-model { display: none; }
+    body.metro .t-flip > .t-q { animation: none; }
+    body.metro .t-flip > .t-a { display: none; }
   }
   body.metro .t-wait {
     margin-top: 3px;
@@ -2332,17 +2330,6 @@ function groupColorHex(c) {
 // which tabit group a mirrored chat's tab sits in; "" when it sits in none
 // "claude-sonnet-5-5" -> "sonnet 5.5"; an alias or an unknown id stays as it is
 const modelShort = (id) => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id || ""); return m ? `${m[1]} ${m[2]}${m[3] ? "." + m[3] : ""}` : (id || ""); };
-// a tab's model and effort for its tile, the same way for every AI:
-// "opus 5.5 · high" (Claude), "gpt 5.5 codex · high" (Codex), and
-// "gemini 4 neon · high" (Antigravity, whose id ends in its effort)
-const modelFace = (tab) => {
-  let model = String(tab.model || ""), effort = String(tab.effort || "");
-  if (!model) return "";
-  const tail = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model);
-  if (tab.cli === "agy" && tail) { model = tail[1]; effort = effort || tail[2]; }
-  const name = /^claude-/.test(model) ? modelShort(model) : model.replace(/-/g, " ");
-  return [name, effort].filter(Boolean).join(" · ");
-};
 // the login and the model a chat uses, as one small badge
 const usingBadge = (r) => {
   const model = (r.tab ? modelShort(r.tab.model) : (r.model || "default")) + ((r.tab ? r.tab.effort : r.effort) ? " " + (r.tab ? r.tab.effort : r.effort) : "");
@@ -2869,13 +2856,20 @@ function metroTileHtml(r) {
   const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
   const aRaw = String(r.last_ai || "").trim();
-  // a live tile: the question, then the AI's latest reply, 5 s each. The
+  // a live tile: the question, then the AI's latest reply, 10 s each. The
   // delay comes from the clock (plus the tile's id, so tiles do not all
   // turn at once): the list redraws every 5 s without restarting it
-  const flipAt = (Date.now() + [...String(r.id)].reduce((h, c) => h * 31 + c.charCodeAt(0) | 0, 7) % 10000 + 10000) % 10000;
-  const qHtml = qRaw && aRaw
+  const flipAt = (Date.now() + [...String(r.id)].reduce((h, c) => h * 31 + c.charCodeAt(0) | 0, 7) % 20000 + 20000) % 20000;
+  // which side: a reply not seen yet turns Q <-> A; one already seen stays
+  // on A; while the AI works it stays on the question it works on
+  const unseen = st === "ready" || !!r.unseen;
+  const flip = !!(qRaw && aRaw && unseen);
+  const onA = !!(aRaw && !flip && st !== "working" && (st !== "waiting" || !qRaw));
+  const qHtml = flip
     ? `<div class="t-flip" style="--flip-at:-${flipAt}ms"><div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>` +
       `<div class="t-q t-a"><span class="q-tag a-tag">A</span>${esc(aRaw)}</div></div>`
+    : onA
+    ? `<div class="t-q"><span class="q-tag a-tag">A</span>${esc(aRaw)}</div>`
     : qRaw
     ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
     : r.last
@@ -2892,13 +2886,7 @@ function metroTileHtml(r) {
   const ac = ak ? accountColor(ak) : "";
   const acFg = ac ? contrastInk(ac) : "#ffffff";
   const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
-  // the badge turns with the body: the CLI while the question shows, its
-  // model and effort ("opus 5.5 · high") while the reply shows
-  // only when the body turns too: a badge turning alone looks like a glitch
-  const modelLbl = qRaw && aRaw && !isGroup && r.tab && st !== "asleep" && st !== "exited" ? modelFace(r.tab) : "";
-  const cliFaces = modelLbl
-    ? `<span class="t-cli-face">${cli}</span><span class="t-cli-face t-cli-model">${esc(modelLbl)}</span>` : cli;
-  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}${modelLbl ? " t-cli-flip" : ""}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg};--flip-at:-${flipAt}ms" title="${esc(acTitle)}"`}>${cliFaces}</span>`;
+  const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +

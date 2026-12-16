@@ -1077,6 +1077,40 @@ pub fn transcript_events(raw: &Value, cli: &str) -> Vec<Value> {
     }
 }
 
+/// The model a transcript line names: a Claude reply, a Codex turn, a Grok
+/// prompt or an Antigravity model step (Python's raw_model).
+pub fn raw_model(raw: &Value) -> Option<String> {
+    let said = match raw.get("type").and_then(Value::as_str) {
+        Some("assistant") => raw.get("message").and_then(|m| m.get("model")),
+        _ if raw.get("method").and_then(Value::as_str) == Some("session/update") => {
+            // Grok: each prompt names it
+            let u = raw.get("params").and_then(|p| p.get("update"));
+            u.filter(|u| u.get("sessionUpdate").and_then(Value::as_str) == Some("user_message_chunk"))
+                .and_then(|u| u.get("_meta"))
+                .and_then(|m| m.get("modelId"))
+        }
+        Some("turn_context") => raw.get("payload").and_then(|p| p.get("model")),
+        Some("PLANNER_RESPONSE") => raw.get("model"),
+        _ => None,
+    }?;
+    said.as_str().filter(|s| !s.is_empty() && !s.starts_with('<')).map(str::to_string)
+}
+
+/// The model that answered last in a transcript, read from its last
+/// `tail` bytes (Python's transcript_model), or None.
+pub fn transcript_model(path: &std::path::Path, tail: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(size.saturating_sub(tail))).ok()?;
+    let mut data = Vec::new();
+    f.read_to_end(&mut data).ok()?;
+    data.split(|&b| b == b'\n')
+        .rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find_map(|raw| raw_model(&raw))
+}
+
 pub fn has_unanswered_user(events: &[Value]) -> bool {
     for e in events.iter().rev() {
         let t = e.get("t").and_then(|v| v.as_str()).unwrap_or("");
@@ -1454,6 +1488,35 @@ pub fn transcript_skills(path: &std::path::Path, cli: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_is_read_from_each_ais_transcript_lines() {
+        let claude = json!({ "type": "assistant", "message": { "model": "claude-opus-5-5", "content": [] } });
+        let synthetic = json!({ "type": "assistant", "message": { "model": "<synthetic>" } });
+        let codex = json!({ "type": "turn_context", "payload": { "model": "gpt-5.6-luna" } });
+        let grok = json!({ "method": "session/update", "params": { "update": {
+            "sessionUpdate": "user_message_chunk", "_meta": { "modelId": "grok-4.8" } } } });
+        let grok_other = json!({ "method": "session/update", "params": { "update": {
+            "sessionUpdate": "agent_message_chunk", "_meta": { "modelId": "grok-x" } } } });
+        let agy = json!({ "type": "PLANNER_RESPONSE", "model": "gemini-4-neon" });
+        assert_eq!(raw_model(&claude).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(raw_model(&synthetic), None);
+        assert_eq!(raw_model(&codex).as_deref(), Some("gpt-5.6-luna"));
+        assert_eq!(raw_model(&grok).as_deref(), Some("grok-4.8"));
+        assert_eq!(raw_model(&grok_other), None);
+        assert_eq!(raw_model(&agy).as_deref(), Some("gemini-4-neon"));
+        assert_eq!(raw_model(&json!({ "type": "user" })), None);
+
+        // the last one in the file wins, and a line cut in half is skipped
+        let dir = std::env::temp_dir().join(format!("tabit-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, format!("{claude}\n{}\n{synthetic}\n{{\"type\":\"user\"}}\n", json!({
+            "type": "assistant", "message": { "model": "claude-sonnet-5" } }))).unwrap();
+        assert_eq!(transcript_model(&path, 1 << 20).as_deref(), Some("claude-sonnet-5"));
+        assert_eq!(transcript_model(&dir.join("none.jsonl"), 1 << 20), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn queue_step_tracks_enqueue_dequeue_remove_and_pop_all() {

@@ -667,6 +667,23 @@ impl UsageBook {
         st.agy_rows.clone().unwrap_or_default()
     }
 
+    /// agy's model rows, asked of the bridge now when none are kept yet
+    /// (Python `agy_models(block=True)`): a new tab's model is checked
+    /// against them. May take seconds the first time.
+    pub fn agy_models_wait(self: &Arc<Self>) -> Vec<Value> {
+        if let Some(rows) = self.st.lock().unwrap().agy_rows.clone().filter(|r| !r.is_empty()) {
+            return rows;
+        }
+        let (code, out) = self.bridge.tab_ops("agy_models", None, &json!({}));
+        let rows = out.get("rows").and_then(Value::as_array).cloned().filter(|r| code == 200 && r.len() > 1);
+        let mut st = self.st.lock().unwrap();
+        if let Some(rows) = &rows {
+            st.agy_rows = Some(rows.clone());
+            st.agy_ts = now();
+        }
+        rows.unwrap_or_default()
+    }
+
     /// Codex's models, as the bridge reads them from Codex's home; the
     /// default row alone when it cannot.
     pub fn codex_models(&self) -> Vec<Value> {

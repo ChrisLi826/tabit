@@ -230,7 +230,7 @@ pub fn remote_on_from_settings() {
 
 /// Run `f` with the app on the GTK thread; while the app is borrowed (a
 /// dialog of its own runs), try again a little later instead of dropping it.
-fn on_app<F: FnOnce(&mut TabitApp) + Send + 'static>(f: F) {
+pub(crate) fn on_app<F: FnOnce(&mut TabitApp) + Send + 'static>(f: F) {
     idle_add(move || {
         let mut f = Some(f);
         let mut once = move || {

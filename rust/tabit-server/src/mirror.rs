@@ -17,14 +17,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 use crate::usage::{codex_limits, raw_event_time, raw_time};
-use tabit_chat::translate::{queue_step, transcript_events};
+use tabit_chat::translate::{queue_step, raw_model, transcript_events};
 
 const MIRROR_EVERY: Duration = Duration::from_secs(2);
 const SYNC_EVERY: Duration = Duration::from_secs(10);
 const GONE_AFTER: usize = 6;
-const MIRROR_TAIL: u64 = 262_144;
+const MIRROR_TAIL: u64 = 1 << 20; // the first look reads this many bytes from the end (Python)
 const MIRROR_STEP: usize = 4 * 1024 * 1024;
-const MIRROR_FIRST: usize = 40;
+const MIRROR_FIRST: usize = 300; // ... and keeps at most this many events of them
 
 // Python's ROSTER, word for word: it is what each Claude tab is told once
 const ROSTER_TEMPLATE: &str = "You are the AI tab @{me} in tabit, on this computer. Other AI tabs you can \
@@ -82,6 +82,9 @@ impl MirrorPoller {
                 while Instant::now() < deadline {
                     if s_flag.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if c2.take_poll_now() {
+                        break; // a wake or a stopped task: look now
                     }
                     thread::sleep(Duration::from_millis(250));
                 }
@@ -268,11 +271,13 @@ impl MirrorPoller {
                 .unwrap_or("");
             if !tx_path.is_empty() {
                 seen_raw.insert(tx_path.to_string());
+                chat.look_for_model(&cid, tx_path);
                 Self::poll_file(chat, &cid, &cli, tx_path, initialized_chats, canon_cache);
             }
             // after the transcript, as Python's mirror_poll: the question's
             // card comes after the lines that ask it
             chat.sync_question(&cid, &tid, &cli, status, tx_path);
+            chat.sync_suggest(&cid, &tid, &cli, status);
             chat.send_handoff_when_up(&cid, &tid, &cli, status);
             chat.send_held(&cid, &tid, &cli, status);
         }
@@ -423,6 +428,7 @@ impl MirrorPoller {
 
         let mut events = Vec::new();
         let mut limits = None;
+        let mut model = None;
         let mut queue = if fresh { Vec::new() } else { prev_queue };
         for line_bytes in chunk.split(|&b| b == b'\n') {
             if line_bytes.is_empty() {
@@ -431,7 +437,9 @@ impl MirrorPoller {
             let Ok(raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
                 continue;
             };
-            queue_step(&mut queue, &raw_val);
+            if !queue_step(&mut queue, &raw_val) {
+                model = raw_model(&raw_val).or(model); // the model that answered last
+            }
             let line_ts = raw_event_time(&raw_val, cli);
             let mut line_evs = transcript_events(&raw_val, cli);
             if let Some(ts) = line_ts {
@@ -452,6 +460,9 @@ impl MirrorPoller {
         }
         if let Some((windows, ts)) = limits {
             chat.note_tab_usage(cid, windows, ts);
+        }
+        if let Some(m) = model {
+            chat.note_tab_model(cid, &m);
         }
 
         let switched = switch_at.is_some_and(|t| {

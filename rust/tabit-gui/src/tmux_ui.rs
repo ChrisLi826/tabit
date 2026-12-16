@@ -1,13 +1,14 @@
 //! "+tmux": attach, create, rename and kill tmux sessions (Python
 //! `_on_add_tmux`, `_tmux_sessions`, `_tmux_session_category`).
 //!
-//! A session that a live tab holds is never renamed or killed from
-//! here: its row shows which tab has it, and those buttons are off.
-//! Every `-t` target is the exact `=name:` form.
+//! A session that a live tab holds shows which tab has it. Renaming it
+//! points those tabs at the new name (Python `_retarget_tmux_rows`);
+//! killing it ends them. Every `-t` target is the exact `=name:` form.
 
 use crate::app::TabitApp;
 use crate::serial::{held_by, open_tag, tab_title};
-use crate::session::{expand_tilde, tmux_exact, tmux_sock, SavedTab};
+use crate::ai_launch::run_timeout;
+use crate::session::{expand_tilde, tmux_exact, tmux_sock, SavedTab, TMUX_GTK_LIMIT};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::process::Command;
@@ -52,18 +53,27 @@ pub fn connect_sn(name: &str) -> String {
     }
 }
 
-/// Python `_short_path`: the home folder as `~`.
-fn short_path(path: &str) -> String {
-    let home = expand_tilde("~");
+/// Python `_short_path`: the home folder as `~`, and a path longer than
+/// 34 characters cut to "…" and its last 33.
+pub fn short_path(path: &str) -> String {
+    short_path_in(path, &expand_tilde("~"))
+}
+
+pub fn short_path_in(path: &str, home: &str) -> String {
+    let mut path = path.to_string();
     if !home.is_empty() && home != "~" {
         if path == home {
             return "~".into();
         }
         if let Some(rest) = path.strip_prefix(&format!("{home}/")) {
-            return format!("~/{rest}");
+            path = format!("~/{rest}");
         }
     }
-    path.to_string()
+    let n = path.chars().count();
+    if n <= 34 {
+        return path;
+    }
+    format!("\u{2026}{}", path.chars().skip(n - 33).collect::<String>())
 }
 
 /// One live session, as the picker lists it.
@@ -121,12 +131,89 @@ pub fn attach_argv(name: &str) -> Vec<String> {
     ["tmux", "new-session", "-A", "-s", name].iter().map(|s| s.to_string()).collect()
 }
 
+/// Why renaming tmux session `old` to `new` is refused, or None. tabit
+/// picks a session's tmux server by its "ai-" prefix (`tmux_sock`): a
+/// name that gains or loses it would be looked for on the wrong server,
+/// and a tab on it could no longer sleep, wake or switch.
+pub fn rename_refusal(old: &str, new: &str) -> Option<&'static str> {
+    match (old.starts_with("ai-"), new.starts_with("ai-")) {
+        (true, false) => Some("an AI session keeps the ai- prefix: tabit finds it by that name"),
+        (false, true) => Some("the ai- prefix is kept for AI sessions: tabit would take this one for an AI tab's"),
+        _ => None,
+    }
+}
+
 pub fn rename_args(old: &str, new: &str) -> Vec<String> {
     vec!["rename-session".into(), "-t".into(), tmux_exact(old), new.into()]
 }
 
 pub fn kill_args(name: &str) -> Vec<String> {
     vec!["kill-session".into(), "-t".into(), tmux_exact(name)]
+}
+
+/// Python `_retarget_tmux_rows` for one tab: its argv pointed at tmux
+/// session `new` when it holds `old`, else None. A wrapped AI tab is
+/// wrapped again; a plain tmux argv changes only the name after -s / -t;
+/// an `sh -c` command changes the name after its -s / -t.
+pub fn retarget_argv(t: &SavedTab, old: &str, new: &str) -> Option<Vec<String>> {
+    if old.is_empty() || new.is_empty() || old == new || t.tmux_session().as_deref() != Some(old) {
+        return None;
+    }
+    let argv = &t.argv;
+    let (inner, sess) = crate::ai_launch::ai_tmux_unwrap(argv);
+    let out = if sess.is_some() {
+        crate::ai_launch::ai_tmux_wrap(&inner, new)
+    } else if argv.first().map(String::as_str) == Some("tmux") {
+        // only the name after -s / -t: never the program or a flag
+        argv.iter()
+            .enumerate()
+            .map(|(i, a)| if a == old && i > 0 && matches!(argv[i - 1].as_str(), "-s" | "-t") { new.to_string() } else { a.clone() })
+            .collect()
+    } else if argv.len() >= 3 && argv[1] == "-c" {
+        let mut v = argv.clone();
+        v[2] = swap_tmux_target(&argv[2], old, new);
+        v
+    } else {
+        return None;
+    };
+    (out != *argv).then_some(out)
+}
+
+/// Python's `re.sub(r"(-[st]\s+)(['\"]?)(=?)OLD(?=[:'\"\s;]|$)", ...)`:
+/// each `-s` / `-t` target named `old` in a shell command becomes `new`,
+/// quoted for the shell unless it sits in quotes already.
+fn swap_tmux_target(cmd: &str, old: &str, new: &str) -> String {
+    let b = cmd.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'-' && matches!(b.get(i + 1), Some(b's' | b't')) {
+            let mut k = i + 2;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k > i + 2 {
+                let quoted = matches!(b.get(k), Some(b'\'' | b'"'));
+                if quoted {
+                    k += 1;
+                }
+                if b.get(k) == Some(&b'=') {
+                    k += 1;
+                }
+                let end = k + old.len();
+                if cmd[k..].starts_with(old) && b.get(end).is_none_or(|c| matches!(c, b':' | b'\'' | b'"' | b';') || c.is_ascii_whitespace()) {
+                    out.push_str(&cmd[i..k]);
+                    out.push_str(&if quoted { new.to_string() } else { crate::session::sh_quote(new) });
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = cmd[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Sessions live tabs hold, with each tab's title (Python
@@ -140,7 +227,7 @@ pub fn held_sessions(tabs: &[(&SavedTab, bool, String)]) -> Vec<(String, String)
 
 /// `held`, or, when the tabs could not be read (None: the app is busy),
 /// every one of `names` as held by an unknown tab: Kill and Rename then
-/// stay off instead of acting on a session a tab may use.
+/// stay off, as a rename could not point the tabs at the new name.
 pub fn held_or_all(held: Option<Vec<(String, String)>>, names: &[String]) -> Vec<(String, String)> {
     held.unwrap_or_else(|| names.iter().map(|n| (n.clone(), "a tab".to_string())).collect())
 }
@@ -160,7 +247,8 @@ fn list_sessions() -> Vec<TmuxRow> {
 }
 
 /// None when the app is borrowed right now (its tabs cannot be read).
-fn held_now(app: &Rc<RefCell<TabitApp>>) -> Option<Vec<(String, String)>> {
+/// An asleep tab holds nothing, as an exited one (Python `dead`).
+pub(crate) fn held_now(app: &Rc<RefCell<TabitApp>>) -> Option<Vec<(String, String)>> {
     let b = app.try_borrow().ok()?;
     let names = Value::Object(b.group_names.clone());
     let facts: Vec<(&SavedTab, bool, String)> = b
@@ -168,10 +256,47 @@ fn held_now(app: &Rc<RefCell<TabitApp>>) -> Option<Vec<(String, String)>> {
         .iter()
         .map(|t| {
             let g = t.saved.color.as_deref().map(|c| crate::theme::group_label(c, Some(&names))).unwrap_or_default();
-            (&t.saved, t.exited, tab_title(&g, &t.saved.label))
+            (&t.saved, t.exited || t.saved.asleep, tab_title(&g, &t.saved.label))
         })
         .collect();
     Some(held_sessions(&facts))
+}
+
+/// Python `_session_open_tag`: "● <tab>" for a session a tab holds, "●
+/// open" for one attached from outside tabit, else None.
+pub(crate) fn open_tag_label(holder: Option<String>, attached: bool) -> Option<*mut libc::c_void> {
+    let is_held = holder.is_some();
+    let tag = open_tag(holder, attached)?;
+    let t = unsafe { gtk_label_new(cstr(&tag).as_ptr()) };
+    add_class(t, "session-sub");
+    unsafe {
+        gtk_label_set_xalign(t, 1.0);
+        gtk_label_set_ellipsize(t, 3); // end
+        // the tab name is the half that gets read: a floor and a cap
+        tabit_vte::gtk::gtk_label_set_width_chars(t, 20);
+        tabit_vte::gtk::gtk_label_set_max_width_chars(t, 38);
+        gtk_widget_set_tooltip_text(t, cstr(if is_held { "Open in this tab" } else { "Attached from outside tabit" }).as_ptr());
+    }
+    Some(t)
+}
+
+/// Python `_retarget_tmux_rows`: every tab on tmux session `old` now
+/// names `new`. False when the tabs cannot be changed right now.
+fn retarget_tabs(app: &Rc<RefCell<TabitApp>>, old: &str, new: &str) -> bool {
+    let Ok(mut m) = app.try_borrow_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for t in m.tabs.iter_mut() {
+        if let Some(argv) = retarget_argv(&t.saved, old, new) {
+            t.saved.argv = argv;
+            changed = true;
+        }
+    }
+    if changed {
+        m.save_state_soon();
+    }
+    true
 }
 
 /// A plain tmux tab's icon (Python `ICON_TMUX`).
@@ -333,7 +458,9 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
         let want = filt_r.borrow().to_string();
         let rows: Vec<TmuxRow> = list_sessions().into_iter().filter(|r| want == "all" || r.category == want).collect();
         let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-        let held = held_or_all(held_now(&app_r), &names);
+        let now = held_now(&app_r);
+        let readable = now.is_some();
+        let held = held_or_all(now, &names);
         if rows.is_empty() {
             let t = match want.as_str() {
                 "all" | "" => "No running tmux sessions.".to_string(),
@@ -369,18 +496,8 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 }
                 gtk_box_pack_start(row, text_col, 1, 1, 0);
             }
-            let holder = held_by(&held, &r.name);
-            let is_held = holder.is_some();
-            if let Some(tag) = open_tag(holder, r.attached) {
-                let t = unsafe { gtk_label_new(cstr(&tag).as_ptr()) };
-                add_class(t, "session-sub");
-                unsafe {
-                    gtk_widget_set_tooltip_text(
-                        t,
-                        cstr(if is_held { "Open in this tab" } else { "Attached from outside tabit" }).as_ptr(),
-                    );
-                    gtk_box_pack_start(row, t, 0, 0, 0);
-                }
+            if let Some(t) = open_tag_label(held_by(&held, &r.name), r.attached) {
+                unsafe { gtk_box_pack_start(row, t, 0, 0, 0) };
             }
             // Python: Attach, a copy-name icon, then rename / kill icons
             let att = unsafe { gtk_button_new_with_label(cstr("Attach").as_ptr()) };
@@ -397,18 +514,19 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
             for b in [att, copy, ren, kill] {
                 unsafe { gtk_box_pack_start(row, b, 0, 0, 0) };
             }
-            if is_held {
-                // another tab holds it: leave it alone
+            if !readable {
+                // the tabs cannot be read now: a rename could not follow them
                 for b in [ren, kill] {
                     unsafe {
                         gtk_widget_set_sensitive(b, 0);
-                        gtk_widget_set_tooltip_text(b, cstr("A tab holds this session").as_ptr());
+                        gtk_widget_set_tooltip_text(b, cstr("tabit is busy: reopen this list").as_ptr());
                     }
                 }
             }
             let ch = Rc::clone(&ch_r);
             let r_att = r.clone();
             connect_void(att, "clicked", move || {
+                crate::serial::tmux_apply_user_conf();
                 *ch.borrow_mut() = Some(if r_att.category == "ai" {
                     ai_attach_tab(&r_att.tab_label, &r_att.name, &r_att.path, bypass)
                 } else {
@@ -418,6 +536,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
             });
             let w1 = weak.clone();
             let name1 = r.name.clone();
+            let app_ren = Rc::clone(&app_r);
             connect_void(ren, "clicked", move || {
                 let Some(new) = crate::ui_util::prompt_text(dlg, "Rename session", "", &name1, "Rename") else {
                     return;
@@ -426,16 +545,28 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 if new.is_empty() || new == name1 {
                     return;
                 }
-                let out = Command::new("tmux").args(tmux_sock(&name1)).args(rename_args(&name1, &new)).output();
+                if let Some(why) = rename_refusal(&name1, &new) {
+                    crate::ui_util::message(dlg, "Could not rename", why);
+                    return;
+                }
+                // the tabs on it are pointed at the new name below
+                if app_ren.try_borrow_mut().is_err() {
+                    crate::ui_util::message(dlg, "Could not rename", "tabit is busy: try again");
+                    return;
+                }
+                // GTK thread: a hung tmux server must not freeze the window
+                let out = run_timeout(Command::new("tmux").args(tmux_sock(&name1)).args(rename_args(&name1, &new)), TMUX_GTK_LIMIT);
                 let err = match out {
-                    Ok(o) if o.status.success() => None,
-                    Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                    Err(e) => Some(e.to_string()),
+                    Some((true, _)) => None,
+                    Some((false, e)) => Some(e.trim().to_string()),
+                    None => Some("tmux did not answer in time".to_string()),
                 };
                 if let Some(e) = err {
+                    // tabs keep the old name: it is still the session's name
                     crate::ui_util::message(dlg, "Could not rename", &e);
                     return;
                 }
+                retarget_tabs(&app_ren, &name1, &new);
                 if let Some(f) = w1.upgrade().and_then(|c| c.borrow().clone()) {
                     f();
                 }
@@ -447,7 +578,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 if !crate::ui_util::confirm(dlg, "Kill session", &format!("{q}\nIts running programs will be terminated."), "Kill") {
                     return;
                 }
-                let _ = Command::new("tmux").args(tmux_sock(&name2)).args(kill_args(&name2)).output();
+                let _ = run_timeout(Command::new("tmux").args(tmux_sock(&name2)).args(kill_args(&name2)), TMUX_GTK_LIMIT);
                 if let Some(f) = w2.upgrade().and_then(|c| c.borrow().clone()) {
                     f();
                 }
@@ -460,6 +591,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
 
     let ch_c = Rc::clone(&chosen);
     let create_new = move || {
+        crate::serial::tmux_apply_user_conf();
         let raw = unsafe { ptr_to_string(gtk_entry_get_text(entry)) };
         let name = clean_name(&raw);
         let label = if name.is_empty() { "tmux".to_string() } else { name.clone() };
@@ -586,7 +718,7 @@ mod tests {
         let (inner, sess) = crate::ai_launch::ai_tmux_unwrap(&t.argv);
         assert_eq!(sess.as_deref(), Some("ai-claude-tmp-1"));
         assert!(inner[2].contains("claude"), "{inner:?}");
-        assert_eq!(t.sub, crate::ai_dialog::ai_tab("x", vec![], "", &dir, false).sub);
+        assert_eq!(t.sub, crate::ai_dialog::ai_sub(&dir, "claude"));
         // the folder is gone: home, as Python
         let home = expand_tilde("~");
         let g = ai_attach_tab("", "ai-codex-x-1", "/no/such/dir", false);
@@ -635,6 +767,63 @@ mod tests {
         assert_eq!(rename_args("work", "w2"), ["rename-session", "-t", "=work:", "w2"]);
         assert_eq!(kill_args("work"), ["kill-session", "-t", "=work:"]);
         assert_eq!(clean_name(" a.b:c "), "a_b_c");
+    }
+
+    #[test]
+    fn a_rename_keeps_the_ai_prefix_as_it_was() {
+        // the prefix picks the tmux server: losing or gaining it is refused
+        assert!(rename_refusal("ai-claude-x-1", "work").unwrap().contains("keeps the ai- prefix"));
+        assert!(rename_refusal("work", "ai-work").unwrap().contains("kept for AI sessions"));
+        assert_eq!(rename_refusal("ai-claude-x-1", "ai-claude-y-1"), None);
+        assert_eq!(rename_refusal("work", "work2"), None);
+        // "ai" alone or "AI-" is no prefix, as tmux_sock sees it
+        assert_eq!(rename_refusal("ai", "work"), None);
+        assert!(rename_refusal("ai-x", "AI-x").is_some());
+    }
+
+    #[test]
+    fn short_paths_follow_python() {
+        let h = "/home/u";
+        assert_eq!(short_path_in("/home/u", h), "~");
+        assert_eq!(short_path_in("/home/u/src/p", h), "~/src/p");
+        assert_eq!(short_path_in("/home/user2", h), "/home/user2");
+        let long = "/home/u/a/very/long/folder/name/that/goes/on";
+        let got = short_path_in(long, h);
+        assert_eq!(got.chars().count(), 34);
+        assert!(got.starts_with('\u{2026}') && got.ends_with("/that/goes/on"), "{got}");
+        // 34 is kept whole; characters, not bytes, are counted
+        let p34 = format!("/{}", "x".repeat(33));
+        assert_eq!(short_path_in(&p34, h), p34);
+        let cjk = format!("/{}", "台".repeat(40));
+        assert_eq!(short_path_in(&cjk, h), format!("\u{2026}{}", "台".repeat(33)));
+    }
+
+    #[test]
+    fn a_rename_points_the_tabs_at_the_new_name() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // plain tmux: only the name after -s / -t
+        let t = tab(&["tmux", "new-session", "-A", "-s", "work"]);
+        assert_eq!(retarget_argv(&t, "work", "w2"), Some(s(&["tmux", "new-session", "-A", "-s", "w2"])));
+        // another session, no name, or the same name: nothing
+        assert_eq!(retarget_argv(&t, "other", "w2"), None);
+        assert_eq!(retarget_argv(&t, "work", "work"), None);
+        assert_eq!(retarget_argv(&t, "work", ""), None);
+        // a wrapped AI tab is wrapped again on the new name
+        let inner = s(&["/bin/sh", "-c", "cd /p || exit 1; exec claude"]);
+        let ai = tab(&[]);
+        let ai = SavedTab { argv: crate::ai_launch::ai_tmux_wrap(&inner, "ai-claude-p-1"), ..ai };
+        let got = retarget_argv(&ai, "ai-claude-p-1", "mine").unwrap();
+        assert_eq!(crate::ai_launch::ai_tmux_unwrap(&got), (inner.clone(), Some("mine".to_string())));
+        // sh -c: each -s / -t target, quoted unless in quotes already
+        let c = tab(&["/bin/sh", "-c", "tmux has-session -t =conn-ab: 2>/dev/null && exec tmux attach-session -t 'conn-ab' || exec tmux new -s conn-ab x"]);
+        let got = retarget_argv(&c, "conn-ab", "my box").unwrap();
+        assert_eq!(
+            got[2],
+            "tmux has-session -t ='my box': 2>/dev/null && exec tmux attach-session -t 'my box' || exec tmux new -s 'my box' x"
+        );
+        // a longer name that starts with the old one stays
+        assert_eq!(swap_tmux_target("tmux attach -t work2", "work", "w"), "tmux attach -t work2");
+        assert_eq!(swap_tmux_target("tmux attach -t work", "work", "w"), "tmux attach -t w");
     }
 
     #[test]
