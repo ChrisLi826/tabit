@@ -864,21 +864,33 @@
   body.metro .card.mtile:hover { filter: brightness(1.06); background: var(--tc, #0078d7); }
   body.metro .card.mtile.wide { grid-column: span 2; }
   body.metro .card.mtile.sel { outline: 3px solid #ffffff; outline-offset: -3px; background: var(--tc, #0078d7); }
+  /* a working tile: dots running round all four edges. The open chat's
+     tile turns it over: a white frame, its dots in the tile's own colour */
+  @property --wp-a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+  body.metro .card.mtile.st-working .wp-dots { display: none; }
   body.metro .card.mtile.sel.st-working {
     outline: none;
-    box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 0 0 3px #ffffff;
   }
-  body.metro .card.mtile.sel.st-working::after {
+  body.metro .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
+  body.metro .card.mtile.st-working::after {
+    --wp-c: #ffffff;
     content: "";
     position: absolute;
-    top: 3px;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    box-shadow: inset 3px 0 0 #ffffff, inset -3px 0 0 #ffffff, inset 0 -3px 0 #ffffff;
+    inset: 0;
+    padding: 3px;
+    background: conic-gradient(from var(--wp-a),
+      color-mix(in srgb, var(--wp-c) 52%, transparent) 0deg 14deg, transparent 14deg 24deg,
+      color-mix(in srgb, var(--wp-c) 78%, transparent) 24deg 42deg, transparent 42deg 52deg,
+      var(--wp-c) 52deg 76deg, transparent 76deg);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    animation: wpRing 2.4s linear var(--ring-off, 0ms) infinite;
     pointer-events: none;
     z-index: 3;
   }
+  @keyframes wpRing { to { --wp-a: 360deg; } }
   body.metro .card.mtile.st-asleep {
     background: #1c1c1c;
     color: #b8b8b8;
@@ -1048,9 +1060,7 @@
     body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i,
     body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin,
     body.metro .m-hav .hav-sweep span { animation: none; }
-    body.metro .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #ffffff; }
-    body.metro .card.mtile.sel.st-working::after,
-    body.metro .card.mtile.sel.st-working .wp-dots { display: none; }
+    body.metro .card.mtile.st-working::after { animation: none; }
   }
 
   body.metro .t-body {
@@ -2182,7 +2192,10 @@
   body.metro.light .card.mtile { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
   body.metro.light .card.mtile.st-asleep { background: #e6e6e6; color: #555555; border-color: #d0d0d0; }
   body.metro.light .card.mtile.st-exited { background: #fbe9eb; color: #a4262c; }
+  /* the open chat's tile: the dark mode frame, in black (a working one
+     keeps its white frame and running dots) */
   body.metro.light .card.mtile.sel { outline-color: #111111; }
+
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
   body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
   body.metro.light .ask { background: #fff1e8; }
@@ -3125,6 +3138,7 @@ function renderList(data, keep = listScroll().scrollTop) {
     const nowMs = Date.now();
     $("cards").style.setProperty("--wp-off", `-${nowMs % 1800}ms`);
     $("cards").style.setProperty("--bg-off", `-${nowMs % 950}ms`);
+    $("cards").style.setProperty("--ring-off", `-${nowMs % 2400}ms`);
     $("cards").innerHTML = cardsHtml;
     listScroll().scrollTop = keep;
   }
