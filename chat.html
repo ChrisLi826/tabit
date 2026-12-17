@@ -585,7 +585,7 @@
   #q { border-radius: 99px; padding: 12px 18px; background: #1d2030; }
   body:has(#list.on) header h1 { visibility: hidden; }
   #sbhead a button, #remote button { font-size: 24px; line-height: 1; padding: 0 12px; }
-  #setbtn, #sb-set, #stylebtn, #sb-style { font-size: 20px; line-height: 1; padding: 0 10px; }
+  #setbtn, #sb-set, #stylebtn, #sb-style, #lightbtn, #sb-light { font-size: 20px; line-height: 1; padding: 0 10px; }
   #sbhead, #pick { display: none; }
   /* a wide screen: the list stays on the left, the conversation on the right */
   @media (min-width: 900px) {
@@ -602,7 +602,7 @@
     #pl-msg, #pl-list { padding-left: max(28px, calc((100% - 900px) / 2)); padding-right: max(28px, calc((100% - 900px) / 2)); }
     #grip { display: block; position: fixed; top: 0; bottom: 0; left: calc(var(--listw, 340px) - 4px); width: 9px; cursor: col-resize; z-index: 4; touch-action: none; }
     #grip:hover, #grip.on { background: #7aa2f744; }
-    #back, #add, #nearby, #remote, #stylebtn, #setbtn { display: none !important; }
+    #back, #add, #nearby, #remote, #stylebtn, #lightbtn, #setbtn { display: none !important; }
     body:has(#list.on) header h1 { visibility: visible; }
     #sbhead { display: flex; align-items: center; gap: 8px; padding: 14px 14px 4px; }
     #sbhead h1 { flex: 1; margin: 0; font-size: calc(22px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; }
@@ -946,6 +946,23 @@
     letter-spacing: -.03em;
     flex: none;
   }
+  /* needs you (asks, or a reply not seen yet): a solid white mark */
+  body.metro .t-badge-num.t-mark {
+    width: calc(24px * var(--fs, 1));
+    height: calc(24px * var(--fs, 1));
+    border-radius: 50%;
+    background: #ffffff;
+    color: color-mix(in srgb, var(--tc, #0078d7) 70%, #000000);
+    font-size: calc(15px * var(--fs, 1));
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+  body.metro .t-badge-num.t-ask { border-radius: 3px; }
   body.metro .t-time {
     font-size: calc(11.5px * var(--fs, 1));
     color: rgba(255, 255, 255, 0.80);
@@ -1127,7 +1144,6 @@
   body.metro .t-state-tag {
     font-size: calc(10.5px * var(--fs, 1));
     font-weight: 700;
-    text-transform: uppercase;
     letter-spacing: .05em;
     color: rgba(255, 255, 255, 0.86);
     flex: 0 1 auto;
@@ -1911,6 +1927,14 @@
     white-space: nowrap;
     font-weight: 700;
   }
+  .ctx-info {
+    padding: 0 12px 6px;
+    font-size: 11.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .ctx-hd-st {
     text-transform: uppercase;
     font-size: 9.5px;
@@ -2105,6 +2129,159 @@
   #ctxtoast.err { border-color: var(--red); color: var(--red); }
   body.metro #ctxtoast { background: #181818; border: 1px solid #444444; border-radius: 0; color: #ffffff; }
   body.metro #ctxtoast.err { border-color: #e51400; background: #2a0a0a; color: #ffb3b3; }
+
+  /* =========================================================
+     LIGHT MODE (the sun button in the header): the page's own surfaces
+     turn light; coloured surfaces (tiles, my bubbles) keep white ink
+     ========================================================= */
+  body.light {
+    --bg: #f5f6fa; --panel: #ffffff; --line: #dcdfe8; --fg: #1d2130; --dim: #5d6477; --glass: #f5f6facc;
+    --red: #d1242f; --orange: #bc4c00; --yellow: #9a6700; --green: #1a7f37;
+    --teal: #1b7c83; --cyan: #0a7ea4; --blue: #0969da; --purple: #8250df; --pink: #bf3989;
+    color-scheme: light;
+  }
+  body.metro.light { --bg: #ffffff; --panel: #f2f2f2; --line: #dddddd; --fg: #111111; --dim: rgba(0, 0, 0, 0.6); --glass: #ffffffee; }
+  body.light :is(.mtile, .b.me, #pin, #plfab, .m-hav, .m-prof-tile, .m-mgr-tile) { --fg: #ffffff; --dim: rgba(255, 255, 255, 0.68); }
+  body.metro.light #pltoday { --fg: #ffffff; --dim: rgba(255, 255, 255, 0.68); }
+  html:has(body.light), html:has(body.light) * { scrollbar-color: #c4c8d4 transparent; }
+  /* classic */
+  body.light #q { background: #e9ebf2; }
+  body.light #tabs button.on { background: #ffffff; box-shadow: 0 1px 4px #0002; }
+  body.light .card:hover { background: #0000000a; }
+  body.light .card.sel { background: #e3e8f8; }
+  body.light .card .av .dot { border-color: var(--bg); }
+  body.light .card.sel .av .dot { border-color: #e3e8f8; }
+  body.light .card .sub.last { color: #4a5068; }
+  body.light #composer { background: linear-gradient(to top, var(--bg) 70%, #f5f6fa00); }
+  body.light .b.ai { box-shadow: 0 1px 2px #0000001a; }
+  body.light .b.ai b { color: #000000; }
+  body.light .b.ai code { color: #4b3fc7; }
+  body.light .b code { background: #0000000d; }
+  body.light :is(.b pre, #scr pre, .tool pre) { background: #f0f2f7; color: var(--fg); }
+  body.light .b :is(th, td) { border-color: #d0d4e0; }
+  @media (min-width: 900px) {
+    body.light #list { background: #eceef4; }
+    body.light .card .av .dot { border-color: #eceef4; }
+  }
+  /* WP tiles */
+  body.metro.light header { background: #ffffff; border-bottom-color: #e2e2e2; }
+  body.metro.light :is(header, #sbhead) button { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
+  body.metro.light :is(header #add, #sbhead #sb-add) { border-color: #0078d7; color: #ffffff; }
+  body.metro.light :is(#stylebtn, #sb-style, #notify).on { border-color: #0078d7; color: #0078d7; }
+  body.metro.light :is(#list, #searchbar, #talk, #msgs, #composer) { background: #ffffff; }
+  body.metro.light #list { border-right-color: #e2e2e2; }
+  body.metro.light #tabs button { color: rgba(0, 0, 0, 0.35); }
+  body.metro.light #tabs button.on { color: #111111; }
+  body.metro.light :is(#q, #text, #attach, #jump, #pladd) { background: #f2f2f2; border-color: #d0d0d0; color: #111111; }
+  body.metro.light #composer { border-top-color: #e2e2e2; }
+  body.metro.light .b.ai { background: #f2f2f2; box-shadow: none; }
+  body.metro.light #usage .u { background: #f2f2f2; }
+  body.metro.light #usage .who { color: rgba(0, 0, 0, 0.8); }
+  body.metro.light #usage .bar { background: rgba(0, 0, 0, 0.12); }
+  body.metro.light #usage .u.on { outline-color: #111111; }
+  body.metro.light .card.mtile { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
+  body.metro.light .card.mtile.st-asleep { background: #e6e6e6; color: #555555; border-color: #d0d0d0; }
+  body.metro.light .card.mtile.st-exited { background: #fbe9eb; color: #a4262c; }
+  body.metro.light .card.mtile.sel { outline-color: #111111; }
+  body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
+  body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
+  body.metro.light .ask { background: #fff1e8; }
+  body.metro.light #pin { border-left-color: #111111; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+  body.metro.light .m-hav.st-asleep { background: #e6e6e6; border-color: #cccccc; color: #555555; }
+  body.metro.light .m-hav.st-exited { background: #fbe9eb; color: #a4262c; }
+  /* sheets: settings, new chat, profile */
+  body.metro.light :is(#sheet, #sheet2) { background: rgba(0, 0, 0, 0.35); }
+  body.metro.light :is(#sheet, #sheet2) .in { background: #ffffff; border-color: #d0d0d0; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25); }
+  body.metro.light :is(#sheet, #sheet2) .in > :is(h2, h3):first-child { background: #f2f2f2; border-bottom-color: #dddddd; color: #111111; }
+  body.metro.light #sheet .in:not(.sheet-flex) > :is(.acts, .row):last-child { background: #ffffff; border-top-color: #e2e2e2; }
+  body.metro.light :is(#sheet, #sheet2, .pl-edit, #plnew) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), select, textarea) {
+    background: #f7f7f7; border-color: #c8c8c8; color: #111111;
+  }
+  body.metro.light :is(#sheet, #sheet2, .pl-edit, #plnew) :where(button:not(.primary):not(.danger):not(.go):not(.btnlink):not(.sel):not(.on):not([data-h]):not([data-e]):not(.plx)) {
+    background: #eeeeee; border-color: #c8c8c8; color: #111111;
+  }
+  body.metro.light :is(#sheet, #sheet2, .pl-edit, #plnew) :where(button:not(.primary):not(.danger):not(.go):not(.btnlink):not(.sel):not(.on):not([data-h]):not([data-e]):not(.plx)):hover { background: #e2e2e2; border-color: #b0b0b0; }
+  body.metro.light #sheet #e-switch { background: #e5f1fb; color: #005a9e; }
+  body.metro.light .prof-acts { border-top-color: #e2e2e2; }
+  body.metro.light .prof-scroll { scrollbar-color: #c4c4c4 #ffffff; }
+  body.metro.light .prof-scroll::-webkit-scrollbar-track { background: #ffffff; }
+  body.metro.light .prof-scroll::-webkit-scrollbar-thumb { background: #c4c4c4; }
+  body.metro.light :is(.prof, #sheet) .badge { background: #f2f2f2; border-color: #dddddd; color: #333333; }
+  body.metro.light .stats div { background: #f2f2f2; border-color: #e2e2e2; }
+  body.metro.light .lib h3 { color: #555555; }
+  body.metro.light .lh { color: #666666; }
+  body.metro.light :is(.file, .bgrow, .prow) { background: #f2f2f2; border-color: #e2e2e2; }
+  body.metro.light :is(.file, .prow):hover { background: #e8e8e8; border-color: #cccccc; }
+  body.metro.light .file .f-ic { background: #e2e2e2; color: #333333; }
+  body.metro.light :is(#sheet .box, .dirs) { background: #f2f2f2; border-color: #dddddd; }
+  body.metro.light :is(.pk-mode, .pk-tabs) button:not(.on), body.metro.light .pk-animals button:not(.on) { background: #f2f2f2; border-color: #d0d0d0; color: #333333; }
+  body.metro.light .pk-animals button:not(.on):hover { background: #e6e6e6; }
+  body.metro.light .pk-animals button.on { border-color: #111111; }
+  body.metro.light .pk-hues button[data-roll] { background: #f2f2f2; border-color: #cccccc; color: #333333; }
+  body.metro.light .pk-hues button.on { border-color: #111111; box-shadow: inset 0 0 0 2px #ffffff; }
+  /* right-click menu and the toast */
+  body.metro.light :is(#ctxmenu, .ctx-sub) { background: #ffffff; border-color: #cccccc; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2); }
+  body.metro.light .ctx-hd { border-bottom-color: #e2e2e2; color: #555555; }
+  body.metro.light .ctx-sep { background: #e2e2e2; }
+  body.metro.light .ctx-item, body.metro.light .ctx-item:disabled:hover { color: #111111; }
+  body.metro.light button.ctx-item.danger { color: #c50f1f; }
+  body.metro.light .ctx-info { color: #666666; }
+  body.metro.light #ctxtoast { background: #ffffff; border-color: #cccccc; color: #111111; }
+  body.metro.light #ctxtoast.err { background: #fde7e9; color: #a4262c; }
+  /* the Planner */
+  body.metro.light :is(#pl-list h3, #pl-list summary) { color: #111111; }
+  body.metro.light #pl-list h4 { color: #333333; }
+  body.metro.light .pl-item, body.metro.light .pl-sub { background: #f2f2f2; }
+  body.metro.light .pl-item:hover { background: #ebebeb; }
+  body.metro.light .pl-item:active { background: #e2e2e2; }
+  body.metro.light .pl-item.editing { background: #ffffff; border-color: #cccccc; }
+  body.metro.light :is(.pl-item.done .pl-t, .pl-sub.done .pl-subt) { color: rgba(0, 0, 0, 0.5); }
+  body.metro.light #plan :is(.pl-tick, .pl-subtick) { color: #111111; }
+  body.metro.light #plan :is(.pl-tick, .pl-subtick)::before, body.metro.light :is(.pl-edit, #plnew) label.check input { border-color: rgba(0, 0, 0, 0.65); }
+  body.metro.light #plan :is(.pl-item.hold > .pl-tick, .pl-sub.paused > .pl-subtick)::before { border-color: rgba(0, 0, 0, 0.4); }
+  body.metro.light :is(#plan, #plnew) button:focus-visible, body.metro.light :is(.pl-edit, #plnew) label.check input:focus-visible { outline-color: #111111; }
+  body.metro.light .pl-when:not(.late):not(.pri-urgent):not(.pri-important):not(.pl-prog):not(.pri-low) { background: #e2e2e2; color: #222222; }
+  body.metro.light .pl-when.pri-low { box-shadow: inset 0 0 0 1px #bbbbbb; color: rgba(0, 0, 0, 0.7); }
+  body.metro.light .pl-who { color: #005a9e; }
+  body.metro.light .pl-who:not(.gone):hover { background: #d6d6d6; }
+  body.metro.light .pl-who.gone { color: rgba(0, 0, 0, 0.6); box-shadow: inset 0 0 0 1px #bbbbbb; }
+  body.metro.light :is(.pl-edit, #plnew) .plx { background: #eeeeee; border-color: #c8c8c8; color: #111111; }
+  body.metro.light :is(#plnew, .pl-edit) .pl-tabs button:not(.on) { background: #f2f2f2; border-color: #d0d0d0; color: #333333; }
+  body.metro.light :is(#plnew, .pl-edit) .pl-note { background: #f2f2f2; }
+  body.metro.light #plnew { background: #ffffff; border-color: #cccccc; }
+  body.metro.light #plnew .bar { background: #f2f2f2; border-bottom-color: #dddddd; }
+  body.metro.light.planchat #talk { background: #ffffff; border-color: #cccccc; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25); }
+  body.metro.light.planchat #dlgbar { background: #f2f2f2; border-bottom-color: #dddddd; }
+  body.metro.light #dlg-st { background: #e6e6e6; color: #333333; }
+  body.metro.light #dlg-x { background: #f2f2f2; border-color: #cccccc; color: #111111; }
+  /* classic: the sheets, the Planner and the smaller surfaces */
+  body.light:not(.metro) :is(#sheet, #sheet2) .in > :is(h2, h3):first-child, body.light:not(.metro) #plnew .bar, body.light:not(.metro).planchat #dlgbar { background: #e8ebf5; }
+  body.light:not(.metro) #sheet { background: #0004; }
+  body.light:not(.metro) #sheet2 { background: #0005; }
+  body.light:not(.metro) .pl-item.editing { background: #ffffff; box-shadow: 0 8px 30px #0002; }
+  body.light:not(.metro) .pl-item:active { background: #e3e8f8; }
+  body.light:not(.metro) :is(.badge, #pltoday .n, .pl-when:not(.late):not(.pri-urgent):not(.pri-important):not(.pl-prog), .b th, .tool summary) { background: #0000000a; }
+  body.light:not(.metro) :is(#pltoday, .pl-item) { border-color: #0000000f; }
+  body.light:not(.metro) .pl-item.editing .pl-sub { background: #00000008; }
+  body.light:not(.metro) :is(#vframe, #vimg) { background: #f0f2f7; }
+  body.light:not(.metro) #sheet .slog, body.light :is(.ask .pv pre, .ask pre.prompt) { background: #0000000a; }
+  body.light:not(.metro) .av.gav > i { background: #dfe3ee; }
+  body.light:not(.metro) .av.gav > i.more { background: #cfd5e4; }
+  body.light:not(.metro) #ctxtoast { background: #ffffff; }
+  body.light:not(.metro) .ctx-item:hover, body.light:not(.metro) .ctx-item.hi { background: #0000000f; }
+  body.light:not(.metro) .card.ctx-open { background: #0000000d; }
+  body.light:not(.metro) #replybar .rq b { color: #2f3650; }
+  body.light :is(.pk-hues, .gswatches) button.on { border-color: #111111; }
+  body.light .b.ai.cx :is(b, i, .h1) { color: #b4233c; }
+  body.light .b.ai.cx code, body.light .b.ai.cx .h4 { color: #2e7d32; }
+  body.light .b.ai.cx .h2 { color: #b35400; }
+  body.light .b.ai.cx .h3 { color: #8a6100; }
+  body.light .b.ai.cx .h5 { color: #0b6e99; }
+  body.light .b.ai.cx .h6 { color: #4a4fc4; }
+  body.light .b.ai.cx :is(ul, ol) li::marker { color: #1b7c83; }
+  body.light .b.ai.cx blockquote { color: #a0307a; }
+  body.light .b.ai.cx a:not(.path) { color: #0969da; }
+  body.light .b.ai .quote { border-left-color: #0000004d; background: #0000000a; }
 </style>
 </head>
 <body>
@@ -2120,12 +2297,13 @@
   <button id="nearby" type="button" title="Nearby: send to a tabit on this LAN">📡</button>
   <a id="remote" href="terminal" title="the terminal view"><button type="button">⌨</button></a>
   <button id="stylebtn" type="button" title="Switch Tile / Classic style">⊞</button>
+  <button id="lightbtn" type="button" title="Light / dark">☀</button>
   <button id="setbtn" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button>
 </header>
 <div id="conn">Reconnecting…</div>
 <main>
   <section id="list" class="view on">
-    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
+    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-light" type="button" title="Light / dark">☀</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
     <div id="scroller">
     <div id="top">
     <div id="usage"></div>
@@ -2810,20 +2988,16 @@ function bgRingHtml(n) {
     ? `<span class="bg-spinner has-n" aria-label="${n} running in the background"><b>${n}</b></span>`
     : '<span class="bg-spinner" aria-label="Background running"></span>';
 }
-// the tile's top right for background work: the ring, and the ✓ beside it
-// while the reply is not seen yet
+// the tile's top right for background work: the ring, and the solid ✓
+// beside it while the reply is not seen yet
 function bgCornerHtml(r) {
   const ring = bgRingHtml(+r.bg_count || 0);
-  return r.unseen ? `<span class="t-corner">${ring}<span class="t-badge-num">&#10003;</span></span>` : ring;
+  return r.unseen ? `<span class="t-corner">${ring}<span class="t-badge-num t-mark">&#10003;</span></span>` : ring;
 }
-// the foot tag: "RUN · 2" while two tasks run beside the turn, "DONE · BG 2"
-// when the reply is not seen yet and the work still runs
-function tileFootTag(st, r, isGroup) {
-  const n = +r.bg_count || 0;
-  if (st === "working" && n > 0) return `RUN · ${n}`;
-  if (st === "background" && r.unseen) return n > 0 ? `DONE · BG ${n}` : "DONE · BG";
-  return { waiting: "ASK", working: "RUN", background: "BG", ready: "DONE", asleep: "WAKE", exited: "RESTORE" }[st]
-    || (isGroup ? "GROUP" : (r.tab && r.tab.group) || "IDLE");
+// the foot: the tab's tabit group. The state shows in the top right: a
+// solid white mark when it needs you, a moving part while it runs
+function tileFootText(r, isGroup) {
+  return isGroup ? "" : (r.tab && r.tab.group) || "";
 }
 function metroTileHtml(r) {
   const isGroup = kind === "groups" || Array.isArray(r.members);
@@ -2836,19 +3010,15 @@ function metroTileHtml(r) {
         : (r.state || "idle");
   const cli = isGroup
     ? `GROUP · ${(r.members || []).length}`
-    : st === "asleep"
-      ? "SLEEP"
-      : st === "exited"
-        ? "EXITED"
-        : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
+    : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
   const bypass = !isGroup && r.mode === "bypass" ? '<span class="t-bypass">BYPASS</span>' : "";
   const right = st === "waiting"
-    ? '<span class="t-badge-num">!</span>'
+    ? '<span class="t-badge-num t-mark t-ask">!</span>'
     : st === "ready"
-      ? '<span class="t-badge-num">&#10003;</span>'
+      ? '<span class="t-badge-num t-mark">&#10003;</span>'
       : st === "exited"
         ? '<span class="t-badge-num">&times;</span>'
-        : st === "background"
+        : st === "background" || (st === "working" && +r.bg_count > 0)
           ? bgCornerHtml(r)
           : st === "asleep"
             ? '<span class="t-time">SLEEP</span>'
@@ -2876,7 +3046,7 @@ function metroTileHtml(r) {
       ? `<div class="t-q">${esc(r.last)}</div>`
       : `<div class="t-q t-empty">${st === "asleep" ? "Tap to wake · saved RAM" : st === "exited" ? "Session ended · Tap to restore" : "No messages yet"}</div>`;
   const waitHtml = st === "waiting" ? `<div class="t-wait">Needs OK: ${esc(r.ask_text || "needs your OK")}</div>` : "";
-  const footTag = tileFootTag(st, r, isGroup);
+  const footTag = tileFootText(r, isGroup);
   const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "working" ? "st-working" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
     .filter(Boolean).join(" ");
   const style = (st === "asleep" || st === "exited") ? "" : `--tc:${wp8TileColor(r)}`;
@@ -3027,6 +3197,8 @@ const METRO_ICONS = {
   attach: METRO_SVG('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'),
   chat: METRO_SVG('<path d="M4 5h16v11H8l-4 4V5z"/>'),
   back: METRO_SVG('<path d="M15 5l-7 7 7 7"/>'),
+  sun: METRO_SVG('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+  moon: METRO_SVG('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
 };
 const bellOn = () => localStorage.getItem("notify") === "1" && Notification.permission === "granted";
 function bell() {
@@ -3065,17 +3237,39 @@ function metroApplyIcons(metro) {
     $("back").textContent = "‹";
   }
   bell();
+  lightIcon();
+}
+// light or dark, set by the sun / moon button; this browser keeps it.
+// The icon shows the mode a tap turns on
+const lightOn = () => localStorage.getItem("tabit-chat-light") === "1";
+function lightIcon() {
+  const on = lightOn(), metro = document.body.classList.contains("metro");
+  for (const id of ["lightbtn", "sb-light"]) {
+    if (metro) $(id).innerHTML = on ? METRO_ICONS.moon : METRO_ICONS.sun;
+    else $(id).textContent = on ? "🌙" : "☀";
+    $(id).title = on ? "dark mode" : "light mode";
+  }
+}
+function applyChatLight() {
+  const on = lightOn(), metro = document.body.classList.contains("metro");
+  document.body.classList.toggle("light", on);
+  const tc = document.querySelector('meta[name="theme-color"]');
+  if (tc) tc.content = on ? (metro ? "#ffffff" : "#f5f6fa") : (metro ? "#000000" : "#0f111a");
+  lightIcon();
 }
 function applyChatStyle(mode) {
   const metro = mode !== "classic";
   document.body.classList.toggle("metro", metro);
   $("stylebtn").classList.toggle("on", metro);
   $("sb-style").classList.toggle("on", metro);
-  const tc = document.querySelector('meta[name="theme-color"]');
-  if (tc) tc.content = metro ? "#000000" : "#0f111a";
   metroApplyIcons(metro);
+  applyChatLight();
 }
 applyChatStyle(localStorage.getItem("tabit-chat-style") || "metro");
+$("lightbtn").onclick = $("sb-light").onclick = () => {
+  localStorage.setItem("tabit-chat-light", lightOn() ? "0" : "1");
+  applyChatLight();
+};
 $("stylebtn").onclick = $("sb-style").onclick = () => {
   const next = document.body.classList.contains("metro") ? "classic" : "metro";
   localStorage.setItem("tabit-chat-style", next);
@@ -3088,7 +3282,7 @@ function showList() {
   cur = null;
   $("list").classList.add("on"); $("talk").classList.remove("on");
   $("title").textContent = "Chat"; $("back").hidden = true; $("pill").hidden = true; $("hav").hidden = true;
-  $("more").hidden = true; $("add").hidden = false; $("nearby").hidden = !NEARBY_SHOWN; $("remote").hidden = false; $("stylebtn").hidden = false; $("setbtn").hidden = false; $("notify").hidden = true;
+  $("more").hidden = true; $("add").hidden = false; $("nearby").hidden = !NEARBY_SHOWN; $("remote").hidden = false; $("stylebtn").hidden = false; $("lightbtn").hidden = false; $("setbtn").hidden = false; $("notify").hidden = true;
   loadList();
   clearInterval(listTimer);
   listTimer = setInterval(() => { if (!document.hidden && (!cur || wide.matches)) loadList(); }, 5000);
@@ -3247,7 +3441,7 @@ function planFab(r) {
 }
 function planHead() {
   $("title").textContent = "Planner"; $("back").hidden = false; $("pill").hidden = true; $("hav").hidden = true;
-  $("more").hidden = true; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("setbtn").hidden = true; $("notify").hidden = true;
+  $("more").hidden = true; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("lightbtn").hidden = true; $("setbtn").hidden = true; $("notify").hidden = true;
 }
 function planSay(text, bad) { $("pl-msg").textContent = text || ""; $("pl-msg").classList.toggle("err", !!bad); }
 function planTook(out) {
@@ -3580,7 +3774,7 @@ function openTalk(k, id) {
   } else { clearInterval(listTimer); listTimer = null; }
   cur = { kind: k, id, es: null, lastSeq: 0, pending: new Set(), tools: new Map(), asks: new Map(), members: {}, codex: new Set(), firstSeq: 0, state: "idle", live: {} };
   $("list").classList.remove("on"); $("talk").classList.add("on");
-  $("back").hidden = false; $("more").hidden = false; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("setbtn").hidden = true;
+  $("back").hidden = false; $("more").hidden = false; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("lightbtn").hidden = true; $("setbtn").hidden = true;
   $("notify").hidden = !("Notification" in window); bell();
   $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("title").textContent = "…"; status("");
   $("chips").style.display = "none"; $("atlist").hidden = true; setReply(null);
@@ -5292,6 +5486,8 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     : ({ waiting: "ASK", working: "WORKING", background: "BG", asleep: "ASLEEP", exited: "EXITED", ready: "READY", idle: "IDLE" }[st] || "IDLE");
   const parts = [];
   if (rowKind === "chats") {
+    const mdl = row.tab ? [modelShort(row.tab.model), row.tab.effort].filter(Boolean).join(" · ") : "";
+    if (mdl) parts.push(`<div class="ctx-info">${esc(mdl)}</div>`);
     if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: "Stop", icon: CTX_ICONS.stop }));
     else if (st === "asleep" || st === "exited") parts.push(ctxBtnHtml({ act: "wake", label: st === "asleep" ? "Wake tab" : "Resume tab", icon: CTX_ICONS.wake }));
     parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));

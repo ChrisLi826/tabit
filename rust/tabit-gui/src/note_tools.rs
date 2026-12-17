@@ -657,9 +657,34 @@ pub fn md_body(text: &str) -> String {
     out
 }
 
-/// Markdown rendered to a dark-themed page (Python `_md_to_html`).
+/// Markdown rendered to a dark-themed page (Python `_md_to_html`); a
+/// light tabit theme gets the same page in light colours.
 pub fn md_to_html(text: &str) -> String {
-    let body = md_body(text);
+    themed(&md_page("@@BODY@@")).replacen("@@BODY@@", &md_body(text), 1)
+}
+
+/// The note pages' dark colours and their light twins. Swapped in the
+/// page's own text, before the note goes in.
+const LIGHT_PAGE: &[(&str, &str)] = &[
+    ("#101016", "#ffffff"), ("#d5d5df", "#1f2328"), ("#ececf4", "#1f2328"), ("#2c2c38", "#d0d7de"),
+    ("#1a1a24", "#f3f4f6"), ("#9a9aa8", "#57606a"), ("#1a1b26", "#ffffff"), ("#15161e", "#f6f8fa"),
+    ("#24283b", "#f3f4f6"), ("#414868", "#d0d7de"), ("#c0caf5", "#1f2328"), ("#a9b1d6", "#1f2328"),
+    ("#565f89", "#6e7781"), ("#7dcfff", "#0a7ea4"), ("#7aa2f7", "#0969da"), ("#f7768e", "#cf222e"),
+    ("#ff9e64", "#bc4c00"), ("#e0af68", "#9a6700"), ("#bb9af7", "#8250df"), ("#9ece6a", "#1a7f37"),
+    ("#89ddff", "#0550ae"), ("#2ac3de", "#1b7c83"),
+    ("rgba(26, 27, 38, 0.88)", "rgba(255, 255, 255, 0.92)"), ("rgba(65, 72, 104, 0.5)", "rgba(208, 215, 222, 0.8)"),
+];
+
+/// A note page as it is on a dark tabit theme, in light colours on a light one.
+fn themed(page: &str) -> String {
+    if crate::chrome::ui_dark() { page.to_string() } else { light_page(page) }
+}
+
+fn light_page(page: &str) -> String {
+    LIGHT_PAGE.iter().fold(page.to_string(), |p, (a, b)| p.replace(a, b))
+}
+
+fn md_page(body: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -715,20 +740,20 @@ pub fn yaml_browser_doc(text: &str) -> String {
             v.write(&mut data, None, 0, true);
             let mut lines = String::new();
             yaml_line_map(text).write(&mut lines, None, 0, true);
-            YAML_BROWSER_HTML
+            themed(YAML_BROWSER_HTML)
                 .replacen("@@YAML_DATA@@", &data, 1)
                 .replacen("@@YAML_LINES@@", &lines, 1)
         }
-        Err(e) => format!(
+        Err(e) => themed(&format!(
             r#"<!DOCTYPE html><html><head><meta charset="utf-8">
 <style>
   body {{ background-color: #1a1b26; color: #a9b1d6; font-family: monospace; padding: 16px; }}
   .err-box {{ background: rgba(247, 118, 142, 0.15); border-left: 4px solid #f7768e; color: #f7768e; padding: 12px; border-radius: 4px; white-space: pre-wrap; }}
 </style></head><body>
-<div class="err-box"><b>YAML Syntax Error:</b><br><br>{}</div>
-</body></html>"#,
-            html_escape(&e)
-        ),
+<div class="err-box"><b>YAML Syntax Error:</b><br><br>@@ERR@@</div>
+</body></html>"#
+        ))
+        .replacen("@@ERR@@", &html_escape(&e), 1),
     }
 }
 
@@ -1663,6 +1688,19 @@ mod tests {
         assert_eq!(json_parse("{} x").unwrap_err().msg, "Extra data");
         assert_eq!(json_parse("").unwrap_err().msg, "Expecting value");
         assert_eq!(json_parse("\"abc").unwrap_err().msg, "Unterminated string starting at");
+    }
+
+    #[test]
+    fn light_note_preview_has_no_dark_colours() {
+        let doc = light_page(&md_page("<p>x</p>"));
+        assert!(doc.contains("background:#ffffff") && doc.contains("color:#1f2328"));
+        for dark in ["#101016", "#d5d5df", "#2c2c38", "#1a1a24", "#9a9aa8", "#ececf4"] {
+            assert!(!doc.contains(dark), "{dark} left");
+        }
+        let yaml = light_page(YAML_BROWSER_HTML);
+        for dark in ["#1a1b26", "#15161e", "#24283b", "#c0caf5", "#a9b1d6", "rgba(26, 27, 38"] {
+            assert!(!yaml.contains(dark), "yaml {dark} left");
+        }
     }
 
     #[test]

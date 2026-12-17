@@ -312,7 +312,7 @@ impl TabitApp {
         tabit_vte::gtk::load_css(css_provider, &build_theme_css(theme_key, ui_sz));
 
         // Python main: the dark variant, so menus and entries draw dark
-        crate::chrome::prefer_dark_theme();
+        crate::chrome::prefer_dark_theme(!get_theme(theme_key).is_light());
         let win = unsafe { gtk_window_new(0) };
         unsafe {
             gtk_window_set_title(win, cstr("tabit").as_ptr());
@@ -1355,6 +1355,7 @@ impl TabitApp {
             .and_then(|v| v.as_i64())
             .unwrap_or(10) as i32;
         tabit_vte::gtk::load_css(self.css_provider, &build_theme_css(theme_key, ui_sz));
+        crate::chrome::prefer_dark_theme(!get_theme(theme_key).is_light());
 
         let font = updated
             .get("term_font")
@@ -1380,6 +1381,7 @@ impl TabitApp {
         let wrap = updated.get("note_wrap").and_then(|v| v.as_bool()).unwrap_or(true);
         for np in self.open_notes() {
             np.set_wrap(wrap);
+            np.apply_theme();
         }
         let (note_font, note_sz) = crate::note::note_font(updated);
         self.apply_note_font(&note_font, note_sz);
@@ -1407,7 +1409,7 @@ impl TabitApp {
         }
     }
 
-    fn open_notes(&self) -> impl Iterator<Item = &Rc<NotePane>> {
+    pub fn open_notes(&self) -> impl Iterator<Item = &Rc<NotePane>> {
         self.tabs.iter().filter_map(|t| match &t.content {
             Some(TabContent::Note(np)) => Some(np),
             _ => None,

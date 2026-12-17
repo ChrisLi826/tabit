@@ -999,6 +999,8 @@ pub(crate) mod ffi {
     extern "C" {
         pub fn gtk_settings_get_default() -> *mut c_void;
         pub fn g_object_set(obj: *mut c_void, first: *const c_char, ...);
+        pub fn g_object_get(obj: *mut c_void, first: *const c_char, ...);
+        pub fn g_free(p: *mut c_void);
         pub fn g_object_set_data(obj: *mut c_void, key: *const c_char, data: *mut c_void);
         pub fn g_object_get_data(obj: *mut c_void, key: *const c_char) -> *mut c_void;
         pub fn gtk_image_new() -> *mut c_void;
@@ -1031,13 +1033,65 @@ pub(crate) mod ffi {
     pub const GTK_RELIEF_NONE: c_int = 2;
 }
 
+/// Whether the tabit theme in use is a dark one; pages tabit draws
+/// itself (the note preview) follow it.
+static UI_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn ui_dark() -> bool {
+    UI_DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The desktop's "-dark" GTK theme a light tabit theme swapped out.
+    static SWAPPED_GTK_THEME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A desktop set to a dark GTK theme ("Yaru-dark") ignores the light
+/// variant hint, so a light tabit theme uses its light twin ("Yaru")
+/// while it is on, and a dark one puts the desktop's theme back.
+unsafe fn swap_dark_gtk_theme(s: *mut libc::c_void, dark: bool) {
+    let set = |name: &str| {
+        let c = std::ffi::CString::new(name).unwrap_or_default();
+        ffi::g_object_set(s, c"gtk-theme-name".as_ptr(), c.as_ptr(), std::ptr::null::<libc::c_char>());
+    };
+    if dark {
+        if let Some(name) = SWAPPED_GTK_THEME.with(|t| t.borrow_mut().take()) {
+            set(&name);
+        }
+        return;
+    }
+    let mut p: *mut libc::c_char = std::ptr::null_mut();
+    ffi::g_object_get(s, c"gtk-theme-name".as_ptr(), &mut p as *mut _, std::ptr::null::<libc::c_char>());
+    if p.is_null() {
+        return;
+    }
+    let name = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+    ffi::g_free(p.cast());
+    if let Some(base) = light_twin(&name) {
+        SWAPPED_GTK_THEME.with(|t| *t.borrow_mut() = Some(name));
+        set(&base);
+    }
+}
+
+/// "Yaru-dark" -> "Yaru" when that theme is installed.
+fn light_twin(name: &str) -> Option<String> {
+    let base = name.strip_suffix("-dark").or_else(|| name.strip_suffix("-Dark"))?;
+    let home = std::env::var("HOME").unwrap_or_default();
+    [format!("/usr/share/themes/{base}"), format!("{home}/.themes/{base}"), format!("{home}/.local/share/themes/{base}")]
+        .iter()
+        .any(|d| std::path::Path::new(d).is_dir())
+        .then(|| base.to_string())
+}
+
 /// Ask for the dark theme variant like Python's `main`: menus, entries
 /// and buttons then draw dark, and the WM gets the dark title bar hint.
-pub fn prefer_dark_theme() {
+/// A light tabit theme asks for the light variant instead.
+pub fn prefer_dark_theme(dark: bool) {
+    UI_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let s = ffi::gtk_settings_get_default();
         if !s.is_null() {
-            ffi::g_object_set(s, c"gtk-application-prefer-dark-theme".as_ptr(), 1 as libc::c_int, std::ptr::null::<libc::c_char>());
+            ffi::g_object_set(s, c"gtk-application-prefer-dark-theme".as_ptr(), dark as libc::c_int, std::ptr::null::<libc::c_char>());
+            swap_dark_gtk_theme(s, dark);
         }
     }
 }

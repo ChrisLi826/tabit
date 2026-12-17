@@ -38,7 +38,7 @@ use tabit_vte::gtk::{
     GTK_ORIENTATION_VERTICAL, GTK_POLICY_AUTOMATIC, GTK_RESPONSE_OK, GTK_WRAP_NONE, GTK_WRAP_WORD_CHAR,
 };
 use tabit_vte::optional::{
-    new_note_editor_widget, note_buffer_language, note_buffer_set_language, note_guess_language, note_language_by_id,
+    new_note_editor_widget, note_buffer_language, set_note_editor_scheme, note_buffer_set_language, note_guess_language, note_language_by_id,
     note_not_undoable, note_view_highlight_line, NoteSearch, WebKitPreview,
 };
 
@@ -321,6 +321,9 @@ impl NotePane {
         }
 
         let (editor, is_src) = new_note_editor_widget();
+        if is_src && !crate::chrome::ui_dark() {
+            set_note_editor_scheme(editor, true);
+        }
         let buffer = unsafe {
             gtk_text_view_set_monospace(editor, 1);
             gtk_text_view_set_wrap_mode(editor, if wrap { GTK_WRAP_WORD_CHAR } else { GTK_WRAP_NONE });
@@ -535,6 +538,14 @@ impl NotePane {
     /// Show the note in `family` at `size` pt (Python `_apply_editor_font`).
     pub fn set_font(&self, family: &str, size: i64) {
         crate::settings_extra::set_widget_font(self.editor, family, size);
+    }
+
+    /// Follow a theme change: the editor's colours and an open preview.
+    pub fn apply_theme(&self) {
+        if self.is_src {
+            set_note_editor_scheme(self.editor, !crate::chrome::ui_dark());
+        }
+        self.render_webview();
     }
 
     /// Wrap long lines or not (Python `_apply_note_wrap_setting`).

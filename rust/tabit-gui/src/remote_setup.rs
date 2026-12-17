@@ -155,12 +155,12 @@ pub fn markup_escape(s: &str) -> String {
 /// The sidebar label's markup and tooltip (Python `_remote_show`).
 /// `state`: online, connecting, off, or anything else for failed.
 pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(String, String)>) -> (String, String) {
-    let color = match state {
+    let color = crate::theme::ink(match state {
         "online" => "#9ece6a",
         "connecting" => "#e0af68",
         "off" => "#565f89",
         _ => "#f7768e",
-    };
+    });
     let mut text = match state {
         "online" => "Remote on".to_string(),
         "off" => "Remote off".to_string(),
