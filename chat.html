@@ -873,16 +873,18 @@
     box-shadow: inset 0 0 0 3px #ffffff;
   }
   body.metro .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
-  body.metro .card.mtile.st-working::after {
+  body.metro .card.mtile.st-working::after,
+  body.metro :is(.m-hav, .m-mgr-tile).st-working::after,
+  body.metro #plfab.st-working:not(.open)::after {
     --wp-c: #ffffff;
     content: "";
     position: absolute;
     inset: 0;
     padding: 3px;
     background: conic-gradient(from var(--wp-a),
-      color-mix(in srgb, var(--wp-c) 52%, transparent) 0deg 14deg, transparent 14deg 24deg,
-      color-mix(in srgb, var(--wp-c) 78%, transparent) 24deg 42deg, transparent 42deg 52deg,
-      var(--wp-c) 52deg 76deg, transparent 76deg);
+      color-mix(in srgb, var(--wp-c) 52%, transparent) 0deg 18deg, transparent 18deg 28deg,
+      color-mix(in srgb, var(--wp-c) 78%, transparent) 28deg 46deg, transparent 46deg 56deg,
+      var(--wp-c) 56deg 74deg, transparent 74deg);
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     -webkit-mask-composite: xor;
     mask-composite: exclude;
@@ -891,6 +893,10 @@
     z-index: 3;
   }
   @keyframes wpRing { to { --wp-a: 360deg; } }
+  /* thinner on the small squares; a whole pixel, since a half one draws
+     1px on some edges and 2px on others */
+  body.metro :is(.m-hav, .m-mgr-tile).st-working::after,
+  body.metro #plfab.st-working:not(.open)::after { padding: 2px; }
   body.metro .card.mtile.st-asleep {
     background: #1c1c1c;
     color: #b8b8b8;
@@ -1057,10 +1063,8 @@
     body.metro .bg-spinner::before,
     body.metro .bg-spinner::after,
     body.metro .wp-dots span,
-    body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i,
-    body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin,
-    body.metro .m-hav .hav-sweep span { animation: none; }
-    body.metro .card.mtile.st-working::after { animation: none; }
+    body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin { animation: none; }
+    body.metro :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab).st-working::after { animation: none; }
   }
 
   body.metro .t-body {
@@ -1473,27 +1477,7 @@
     justify-content: center;
     z-index: 2;
   }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.working { background: #6a00ff; padding: 0 2px; }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.waiting { background: #e51400; }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.ready { background: #107c10; }
   body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.background { background: #008a8e; padding: 0; }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i {
-    width: 2.5px;
-    height: 2.5px;
-    background: #ffffff;
-    animation: havDot 1.1s ease-in-out infinite;
-  }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i:nth-child(2) { animation-delay: .18s; }
-  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-dots i:nth-child(3) { animation-delay: .36s; }
-  @keyframes havDot {
-    0%, 60%, 100% { transform: translateY(0); opacity: .55; }
-    30% { transform: translateY(-2px); opacity: 1; }
-  }
   body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin {
     width: 9px;
     height: 9px;
@@ -1503,25 +1487,19 @@
     border-right-color: #73daca;
     animation: bubspin 0.95s linear var(--bg-off, 0ms) infinite;
   }
-  body.metro .m-hav .hav-sweep {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 3px;
-    overflow: hidden;
-    pointer-events: none;
-  }
-  body.metro .m-hav .hav-sweep span {
-    position: absolute;
-    top: 0;
-    width: 8px;
-    height: 3px;
+  /* the chat header's picture, the Planner button and the manager's tile:
+     the tile's solid white marks */
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.hav-mark {
+    width: 16px;
+    padding: 0;
     background: #ffffff;
-    animation: wpSweep 1.8s var(--wp-off, 0ms) infinite cubic-bezier(.4, 0, .2, 1);
+    color: color-mix(in srgb, var(--tc, #0078d7) 70%, #000000);
+    border: 0;
+    border-radius: 50%;
+    font-weight: 900;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   }
-  body.metro .m-hav .hav-sweep span:nth-child(2) { animation-delay: calc(var(--wp-off, 0ms) - 1620ms); opacity: .75; }
-  body.metro .m-hav .hav-sweep span:nth-child(3) { animation-delay: calc(var(--wp-off, 0ms) - 1440ms); opacity: .48; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-st.hav-mark.ask { border-radius: 3px; }
   body.metro #pltoday .m-mgr-badge {
     position: relative;
     width: auto;
@@ -2674,10 +2652,10 @@ function bub(r) {
 // picture): "" when idle
 function metroMark(r) {
   const st = r.asks ? "waiting" : r.state;
-  const mark = st === "background" ? '<span class="m-hav-spin"></span>'
-    : st === "working" ? '<span class="m-hav-dots"><i></i><i></i><i></i></span>'
-    : esc({ waiting: "!", ready: "✓", exited: "×" }[st] || "");
-  return mark ? `<span class="m-hav-st ${esc(st)}">${mark}</span>` : "";
+  return st === "waiting" ? '<span class="m-hav-st hav-mark ask">!</span>'
+    : st === "ready" ? '<span class="m-hav-st hav-mark">&#10003;</span>'
+    : st === "background" ? '<span class="m-hav-st background"><span class="m-hav-spin"></span></span>'
+    : st === "exited" ? '<span class="m-hav-st exited">&times;</span>' : "";
 }
 // [class, words] under a chat's name when it needs you; null otherwise: the
 // bubble on the picture says the state, and the last message shows here
@@ -3367,7 +3345,7 @@ function renderPlanToday(p) {
       (due || late
         ? `${due ? `<span class="n">${due} due</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
         : `<span class="n">nothing today</span>`) +
-      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
+      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile${mgrState === "working" ? " st-working" : ""}" style="--ring-off:-${Date.now() % 2400}ms" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
       `</div>` +
       (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
   } else {
@@ -3447,6 +3425,8 @@ function planFab(r) {
   const fab = $("plfab");
   if (document.body.classList.contains("metro")) {
     fab.style.setProperty("--tc", r ? wp8TileColor(r) : "#0078d7");
+    fab.style.setProperty("--ring-off", `-${Date.now() % 2400}ms`);
+    fab.classList.toggle("st-working", !!r && !r.asks && r.state === "working");
     fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? metroMark(r) : ""}`;
   } else {
     fab.style.removeProperty("--tc");
@@ -3885,15 +3865,15 @@ function renderMetroAvatar(el, m, st, isGroup) {
   el.hidden = false;
   if (el.dataset.key !== havKey) {
     const nowMs = Date.now();
-    const markHtml = st === "background"
-      ? '<span class="m-hav-spin"></span>'
-      : esc({ waiting: "!", ready: "✓", exited: "×" }[st] || "");
-    const sweepHtml = st === "working" ? '<span class="hav-sweep"><span></span><span></span><span></span></span>' : "";
+    const markHtml = st === "waiting" ? '<span class="m-hav-st hav-mark ask">!</span>'
+      : st === "ready" ? '<span class="m-hav-st hav-mark">&#10003;</span>'
+      : st === "background" ? '<span class="m-hav-st background"><span class="m-hav-spin"></span></span>'
+      : st === "exited" ? '<span class="m-hav-st exited">&times;</span>' : "";
     const bodyHtml = logoSvg ? `<span class="m-hav-logo" aria-hidden="true">${logoSvg}</span>` : esc(code);
     el.dataset.key = havKey;
-    el.className = "m-hav" + (st === "asleep" ? " st-asleep" : st === "exited" ? " st-exited" : "");
-    el.style.cssText = `${tc ? `--tc:${tc};` : ""}--wp-off:-${nowMs % 1800}ms;--bg-off:-${nowMs % 950}ms`;
-    el.innerHTML = `${bodyHtml}${markHtml ? `<span class="m-hav-st ${esc(st)}">${markHtml}</span>` : ""}${sweepHtml}`;
+    el.className = "m-hav" + (st === "asleep" ? " st-asleep" : st === "exited" ? " st-exited" : st === "working" ? " st-working" : "");
+    el.style.cssText = `${tc ? `--tc:${tc};` : ""}--ring-off:-${nowMs % 2400}ms;--bg-off:-${nowMs % 950}ms`;
+    el.innerHTML = `${bodyHtml}${markHtml}`;
   }
 }
 
