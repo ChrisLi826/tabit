@@ -152,6 +152,60 @@ pub const SCHEMES: &[ThemeScheme] = &[
             "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
         ],
     },
+    ThemeScheme {
+        key: "light",
+        name: "Light",
+        bg: "#ffffff",
+        fg: "#1f2328",
+        sidebar_bg: "#f3f4f6",
+        border: "#d0d7de",
+        accent: "#0969da",
+        selection: "rgba(9,105,218,0.14)",
+        hover: "rgba(0,0,0,0.06)",
+        text: "#1f2328",
+        subtext: "#6e7781",
+        slider_bg: "#c4cad1",
+        slider_hover: "#8c959f",
+        slider_active: "#6e7781",
+        adder_bg: "#eaeef2",
+        palette: [
+            "#24292f", "#cf222e", "#116329", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#6e7781",
+            "#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a475f9", "#3192aa", "#8c959f",
+        ],
+    },
+];
+
+impl ThemeScheme {
+    /// A light background: dark text, darker status and group colours,
+    /// and GTK's light widgets.
+    pub fn is_light(&self) -> bool {
+        let (r, g, b) = parse_rgb_hex(self.bg);
+        0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64 > 160.0
+    }
+}
+
+/// A status colour for Pango markup: as it is on a dark tabit theme, its
+/// darker twin from `LIGHT_SWAPS` on a light one.
+pub fn ink(hex: &'static str) -> &'static str {
+    if crate::chrome::ui_dark() {
+        return hex;
+    }
+    LIGHT_SWAPS.iter().find(|(a, _)| *a == hex).map(|(_, b)| *b).unwrap_or(hex)
+}
+
+/// On a light theme the dark themes' pale status and icon colours turn
+/// into darker ones of the same hue, so they read on white.
+const LIGHT_SWAPS: &[(&str, &str)] = &[
+    ("#7aa2f7", "#0969da"),
+    ("#f7768e", "#cf222e"),
+    ("#9ece6a", "#1a7f37"),
+    ("#e0af68", "#9a6700"),
+    ("#bb9af7", "#8250df"),
+    ("#a9b1d6", "#57606a"),
+    ("#7dcfff", "#0a7ea4"),
+    ("#73daca", "#1b7c83"),
+    ("rgba(255, 255, 255, 0.12)", "rgba(0, 0, 0, 0.08)"),
+    ("rgba(255, 255, 255, 0.4)", "rgba(0, 0, 0, 0.35)"),
 ];
 
 pub const BASE_GROUP_COLORS: &[(&str, &str)] = &[
@@ -265,7 +319,7 @@ const PY_CSS: &str = r#".sidebar {{ background-color: {sidebar_bg}; border-right
 .sidebar row label {{ font-size: {ui_sz}pt; }}
 .sidebar row:hover {{ background: {hover}; }}
 .sidebar row:selected {{ background: {selection};
-                        border-left-color: {accent}; color: #ffffff;
+                        border-left-color: {accent}; color: {strong};
                         outline: none; box-shadow: none; }}
 .sidebar row.dead label {{ color: {subtext}; }}
 .sidebar row.dragging {{ opacity: 0.35; }}
@@ -298,7 +352,7 @@ const PY_CSS: &str = r#".sidebar {{ background-color: {sidebar_bg}; border-right
 .sidebar row:selected.group-header .group-name,
 .sidebar row:selected.group-header .group-chevron,
 .sidebar row:selected.group-header .group-count {{
-    color: #ffffff;
+    color: {strong};
 }}
 .group-dot {{ border-radius: 50%; }}
 {grp_dot_css}
@@ -306,7 +360,7 @@ const PY_CSS: &str = r#".sidebar {{ background-color: {sidebar_bg}; border-right
 .sidebar row:hover .close, .sidebar row:selected .close {{ opacity: 1; }}
 .sidebar button {{ background: transparent; border: none; border-radius: 6px;
                   padding: 3px 6px; color: {subtext}; }}
-.sidebar button:hover {{ color: #ffffff; background: {hover}; }}
+.sidebar button:hover {{ color: {strong}; background: {hover}; }}
 .ic-shell   {{ color: #9ece6a; }}
 .ic-serial  {{ color: #7dcfff; }}
 .ic-note    {{ color: #e0af68; }}
@@ -510,7 +564,7 @@ const PY_CSS: &str = r#".sidebar {{ background-color: {sidebar_bg}; border-right
 .adder {{ background-color: {adder_bg}; border-top: 1px solid {border};
          padding-top: 4px; }}
 .adder button {{ padding: 4px 8px; font-size: {sz_btn}pt; color: {subtext}; }}
-.adder button:hover {{ color: #ffffff; background: {hover}; }}
+.adder button:hover {{ color: {strong}; background: {hover}; }}
 .section {{ color: {subtext}; font-size: {sz_sub}pt; font-weight: 600;
            padding: 12px 8px 3px 8px; }}
 .sidebar eventbox {{ background-color: transparent; }}
@@ -580,7 +634,7 @@ scrollbar.term-scroll slider:active {{ background-color: {slider_active}; }}
     text-shadow: none;
 }}
 {grp_menu_css}
-menuitem.grp-menu-item:hover {{ background-color: {selection}; color: #ffffff; }}
+menuitem.grp-menu-item:hover {{ background-color: {selection}; color: {strong}; }}
 .group-dot.grp-none {{ background-color: rgba(255, 255, 255, 0.12); border: 1px dashed rgba(255, 255, 255, 0.4); }}"#;
 
 /// Classes only the Rust build has: the sidebar filter entry. It keeps
@@ -620,6 +674,7 @@ fn fill_css(tpl: &str, vals: &[(&str, &str)]) -> String {
 
 pub fn build_theme_css(theme_key: &str, ui_font_size: i32) -> String {
     let s = get_theme(theme_key);
+    let light = s.is_light();
     let ui_sz = ui_font_size.clamp(6, 24);
     let sz_sub = (ui_sz - 2).max(6);
     let sz_btn = (ui_sz - 1).max(7);
@@ -631,12 +686,19 @@ pub fn build_theme_css(theme_key: &str, ui_font_size: i32) -> String {
     for (name, hx) in all_group_colors() {
         let (r, g, b) = parse_rgb_hex(hx);
         let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
-        let text_hx = if lum < 130.0 {
+        // light theme: a pale group colour turns darker, so its name reads
+        // on white; a very pale one (white, light gray) darkens its bar too
+        let dim = |v: u8| (v as f64 * 0.55) as u8;
+        let darker = format!("#{:02x}{:02x}{:02x}", dim(r), dim(g), dim(b));
+        let text_hx = if light {
+            if lum > 110.0 { darker.clone() } else { hx.clone() }
+        } else if lum < 130.0 {
             let lift = |v: u8| (v as f64 + (255.0 - v as f64) * 0.35).min(255.0) as u8;
             format!("#{:02x}{:02x}{:02x}", lift(r), lift(g), lift(b))
         } else {
             hx.clone()
         };
+        let hx = &if light && lum > 200.0 { darker } else { hx.clone() };
         bars.push(format!(".group-bar.grp-{name} {{ background-color: {hx}; }}"));
         hdrs.push(format!(
             ".sidebar row.group-header.grp-{name} {{ background: rgba({r}, {g}, {b}, 0.08); }}\n\
@@ -652,7 +714,8 @@ pub fn build_theme_css(theme_key: &str, ui_font_size: i32) -> String {
     }
     let (bars, hdrs, dots, menus) = (bars.join("\n"), hdrs.join("\n"), dots.join("\n"), menus.join("\n"));
     let (ui_s, sub_s, btn_s) = (ui_sz.to_string(), sz_sub.to_string(), sz_btn.to_string());
-    let vals: [(&str, &str); 19] = [
+    let strong = if light { s.text } else { "#ffffff" };
+    let vals: [(&str, &str); 20] = [
         ("accent", s.accent),
         ("adder_bg", s.adder_bg),
         ("bg", s.bg),
@@ -665,6 +728,7 @@ pub fn build_theme_css(theme_key: &str, ui_font_size: i32) -> String {
         ("slider_hover", s.slider_hover),
         ("subtext", s.subtext),
         ("text", s.text),
+        ("strong", strong),
         ("ui_sz", &ui_s),
         ("sz_sub", &sub_s),
         ("sz_btn", &btn_s),
@@ -673,7 +737,12 @@ pub fn build_theme_css(theme_key: &str, ui_font_size: i32) -> String {
         ("grp_dot_css", &dots),
         ("grp_menu_css", &menus),
     ];
-    let mut out = fill_css(PY_CSS, &vals);
+    let tpl = if light {
+        LIGHT_SWAPS.iter().fold(PY_CSS.to_string(), |t, (a, b)| t.replace(a, b))
+    } else {
+        PY_CSS.to_string()
+    };
+    let mut out = fill_css(&tpl, &vals);
     out.push_str(&fill_css(RS_CSS, &vals));
     out
 }
@@ -694,5 +763,26 @@ mod tests {
         assert!(css.contains("scrollbar.term-scroll slider"));
         // every brace opens and closes
         assert_eq!(css.matches('{').count(), css.matches('}').count());
+        assert!(css.contains(".sidebar button:hover { color: #ffffff;"));
+    }
+
+    #[test]
+    fn light_theme_turns_pale_colours_dark() {
+        assert!(get_theme("light").is_light());
+        assert!(SCHEMES.iter().filter(|s| s.key != "light").all(|s| !s.is_light()));
+        let css = build_theme_css("light", 10);
+        assert!(!css.contains("{s"), "unfilled key");
+        assert_eq!(css.matches('{').count(), css.matches('}').count());
+        // selected and pointed rows: the theme's dark text, not white
+        assert!(css.contains("border-left-color: #0969da; color: #1f2328;"));
+        assert!(css.contains(".sidebar button:hover { color: #1f2328;"));
+        // the status colours: darker of the same hue
+        assert!(css.contains(".ai-toast-ready .ai-toast-state { color: #9a6700; }"));
+        assert!(css.contains(".ic-shell   { color: #1a7f37; }"));
+        // a pale group: a darker name; the white group: a darker bar too
+        assert!(css.contains(".group-bar.grp-white { background-color: #8c8c8c; }"));
+        assert!(!css.contains(".group-bar.grp-white { background-color: #ffffff; }"));
+        // the swatch check stays white on its colour
+        assert!(css.contains(".swatch-check {\n    font-size: 10pt;\n    font-weight: 900;\n    color: #ffffff;"));
     }
 }

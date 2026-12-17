@@ -393,12 +393,12 @@ impl ProgressUi {
         }
         match res {
             Ok(msg) => {
-                self.show(1.0, "100% - Done", "<span color='#9ece6a'><b>\u{2713} Update Completed Successfully!</b></span>");
+                self.show(1.0, "100% - Done", &format!("<span color='{}'><b>\u{2713} Update Completed Successfully!</b></span>", crate::theme::ink("#9ece6a")));
                 self.log(msg);
                 self.log("\n>>> Success! tabit has been updated to the latest version.");
             }
             Err(e) => {
-                let markup = format!("<span color='#f7768e'><b>\u{274c} Update Failed:</b> {}</span>", markup_escape(e));
+                let markup = format!("<span color='{}'><b>\u{274c} Update Failed:</b> {}</span>", crate::theme::ink("#f7768e"), markup_escape(e));
                 unsafe { uf::gtk_label_set_markup(self.status as *mut c_void, cstr(&markup).as_ptr()) };
                 self.log(&format!("\n[ERROR] {e}"));
             }

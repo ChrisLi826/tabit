@@ -306,7 +306,11 @@ pub fn preview_theme(key: &str, ui_sz: i32, note_font: &str, note_sz: i64) {
     if let Some(app) = crate::chrome::app_rc() {
         if let Ok(b) = app.try_borrow() {
             tabit_vte::gtk::load_css(b.css_provider, &crate::theme::build_theme_css(key, ui_sz));
+            crate::chrome::prefer_dark_theme(!crate::theme::get_theme(key).is_light());
             b.recolor_terminals(key);
+            for np in b.open_notes() {
+                np.apply_theme();
+            }
             b.apply_note_font(note_font, note_sz);
         }
     }

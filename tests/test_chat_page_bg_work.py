@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Work beside an AI turn on the chat page: the tile's foot tag and corner,
+"""Work beside an AI turn on the chat page: the tile's foot text and corner,
 and the note under the working dots (Rust tabit sends `bg` while the tab
 works, and `unseen` while it replied and work still runs)."""
 import os
@@ -24,20 +24,16 @@ class TestBgWork(unittest.TestCase):
     def test_tags_corner_and_note(self):
         src = _page()
         code = "const esc = (s) => String(s);\n" + "".join(
-            _fn(src, n) for n in ("bgRingHtml", "bgCornerHtml", "tileFootTag", "bgNoteHtml"))
+            _fn(src, n) for n in ("bgRingHtml", "bgCornerHtml", "tileFootText", "bgNoteHtml"))
         script = code + r"""
 const eq = (a, b, what) => { if (a !== b) { console.error(what, JSON.stringify(a), "!=", JSON.stringify(b)); process.exit(1); } };
 const tab = { tab: { cli: "claude" } };
-eq(tileFootTag("working", { ...tab, bg_count: 2 }, false), "RUN · 2", "run n");
-eq(tileFootTag("working", { ...tab, bg_count: 0 }, false), "RUN", "run 0");
-eq(tileFootTag("background", { ...tab, bg_count: 2, unseen: true }, false), "DONE · BG 2", "done bg n");
-eq(tileFootTag("background", { ...tab, bg_count: 0, unseen: true }, false), "DONE · BG", "done bg 0");
-eq(tileFootTag("background", { ...tab, bg_count: 2 }, false), "BG", "bg seen");
-eq(tileFootTag("ready", tab, false), "DONE", "ready");
-eq(tileFootTag("idle", { tab: { group: "red" } }, false), "red", "idle group");
+eq(tileFootText({ tab: { group: "red" } }, false), "red", "group");
+eq(tileFootText({ ...tab, bg_count: 2, unseen: true }, false), "", "no group");
+eq(tileFootText({ members: [] }, true), "", "a group row");
 // the corner: ring and ✓ side by side while unseen; the ring alone once seen
 const both = bgCornerHtml({ bg_count: 2, unseen: true });
-if (!/^<span class="t-corner"><span class="bg-spinner has-n"[^>]*><b>2<\/b><\/span><span class="t-badge-num">&#10003;<\/span><\/span>$/.test(both)) { console.error(both); process.exit(1); }
+if (!/^<span class="t-corner"><span class="bg-spinner has-n"[^>]*><b>2<\/b><\/span><span class="t-badge-num t-mark">&#10003;<\/span><\/span>$/.test(both)) { console.error(both); process.exit(1); }
 eq(bgCornerHtml({ bg_count: 2 }).includes("t-badge-num"), false, "seen corner");
 eq(bgCornerHtml({ bg_count: 0 }), '<span class="bg-spinner" aria-label="Background running"></span>', "dot");
 // the note: kind, what, time while it works; no Stop then; nothing when none runs

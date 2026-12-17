@@ -462,21 +462,27 @@ pub fn new_note_editor_widget() -> (*mut c_void, bool) {
                 if let Some(f) = syms.tab_width {
                     f(w, 4);
                 }
-                if let (Some(mgr), Some(get), Some(set)) = (syms.scheme_mgr, syms.get_scheme, syms.set_scheme) {
-                    let m = mgr();
-                    let scheme = ["oblivion", "solarized-dark", "classic"]
-                        .iter()
-                        .map(|n| get(m, cstr(n).as_ptr()))
-                        .find(|p| !p.is_null());
-                    if let Some(sc) = scheme {
-                        set(crate::gtk::gtk_text_view_get_buffer(w), sc);
-                    }
-                }
             }
+            set_note_editor_scheme(w, false);
             return (w, true);
         }
     }
     (unsafe { crate::gtk::gtk_text_view_new() }, false)
+}
+
+/// The source view's colours: Python's dark `oblivion`, or a light
+/// scheme for a light tabit theme. Nothing without GtkSourceView.
+pub fn set_note_editor_scheme(w: *mut c_void, light: bool) {
+    let Some(syms) = source_view_syms() else { return };
+    if let (Some(mgr), Some(get), Some(set)) = (syms.scheme_mgr, syms.get_scheme, syms.set_scheme) {
+        let names: &[&str] = if light { &["classic", "tango", "solarized-light"] } else { &["oblivion", "solarized-dark", "classic"] };
+        unsafe {
+            let m = mgr();
+            if let Some(sc) = names.iter().map(|n| get(m, cstr(n).as_ptr())).find(|p| !p.is_null()) {
+                set(crate::gtk::gtk_text_view_get_buffer(w), sc);
+            }
+        }
+    }
 }
 
 /// The language GtkSourceView guesses from a file name (NULL when none,
