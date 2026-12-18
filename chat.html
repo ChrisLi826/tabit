@@ -2173,13 +2173,14 @@
   body.metro.light .card.mtile { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
   body.metro.light .card.mtile.st-asleep { background: #e6e6e6; color: #555555; border-color: #d0d0d0; }
   body.metro.light .card.mtile.st-exited { background: #fbe9eb; color: #a4262c; }
-  /* the open chat's tile: the dark mode frame, in black (a working one
-     keeps its white frame and running dots) */
-  body.metro.light .card.mtile.sel { outline-color: #111111; }
-  body.metro.light .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #111111; }
+  /* the open chat's tile: the dark mode frame, in yellow (a working one
+     keeps the frame; its dots run in the tile's own colour) */
+  body.metro.light .card.mtile.sel { outline-color: #ffd400; }
+  body.metro.light .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #ffd400; }
+  /* running dots in yellow: black was lost on the darker tiles, white on the page */
   body.metro.light .card.mtile.st-working::after,
   body.metro.light :is(.m-hav, .m-mgr-tile).st-working::after,
-  body.metro.light #plfab.st-working::after { --wp-c: #111111; }
+  body.metro.light #plfab.st-working::after { --wp-c: #ffd400; }
   body.metro.light .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
 
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
