@@ -14,7 +14,7 @@ pub const APP_VERSION: &str = "3.0.7";
 
 /// The release codename (docs/releasing.md). Keep it equal to APP_CODENAME
 /// in tabit.py when cutting a release.
-pub const APP_CODENAME: &str = "Turkey Rice + Chicken Cutlet";
+pub const APP_CODENAME: &str = "Turkey Rice + Almond Tofu";
 
 /// "v3.0.3 · Turkey Rice + Tangyuan"; a pre-release says "Develop Preview".
 pub fn version_label(version: &str) -> String {
