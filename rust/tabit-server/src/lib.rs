@@ -1,5 +1,6 @@
 //! Native HTTP/1.1 + SSE + gzip + Tailscale + Chat + Planner server.
 
+pub mod askpass;
 pub mod bridge;
 pub mod chat_service;
 pub mod http;

@@ -7,3 +7,4 @@ description = "Native GTK3 SUDO_ASKPASS password dialog for tabit"
 
 [dependencies]
 libc.workspace = true
+serde_json.workspace = true

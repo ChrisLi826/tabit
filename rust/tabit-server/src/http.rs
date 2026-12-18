@@ -44,6 +44,11 @@ impl HttpRequest {
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
     }
+
+    /// Came in on the 127.0.0.1 door, not through Tailscale.
+    pub fn is_local(&self) -> bool {
+        self.header(LOCAL_MARK) == Some("1")
+    }
 }
 
 pub struct ResponseMeta {
@@ -452,6 +457,10 @@ fn expected_origin(req: &HttpRequest, local_port: Option<u16>) -> Option<String>
     Some(format!("{proto}://{host}"))
 }
 
+/// The header the server sets on a request that came in on the 127.0.0.1
+/// door (a client's own is dropped): see `HttpRequest::is_local`.
+pub const LOCAL_MARK: &str = "x-tabit-local";
+
 enum AuthMode {
     Unix { owner: String },
     Local { key: String, port: u16 },
@@ -468,6 +477,8 @@ fn handle_connection(
     let Ok(mut req) = read_head(&mut reader) else {
         return;
     };
+    // set below only for the 127.0.0.1 door: what only this computer may ask
+    req.headers.remove(LOCAL_MARK);
     let gzip = wants_gzip(&req.headers);
     let (path, _) = split_target(&req.target);
     // gzip when the client takes it: whole for a reply, flushed chunk by
@@ -536,6 +547,10 @@ fn handle_connection(
                     );
                     return;
                 }
+            }
+            if !exempt {
+                // the key was checked: this computer
+                req.headers.insert(LOCAL_MARK.to_string(), "1".to_string());
             }
             Some(*port)
         }

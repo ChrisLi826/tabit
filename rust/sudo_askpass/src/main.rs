@@ -1,6 +1,12 @@
 //! Native GTK3 SUDO_ASKPASS dialog replacing `sudo_askpass.py`.
 //!
 //! Prints the entered password to stdout (exit 0) or nothing on cancel (exit 1).
+//!
+//! In an AI tab (`TABIT_ASKPASS_PORT` set, see `askpass_env` in tabit-gui)
+//! it is also the tab's `SSH_ASKPASS`: the question goes to Tabit Chat as a
+//! card, and the desktop dialog shows too; the first answer wins.
+
+mod chat;
 
 use libc::{c_char, c_int, c_void};
 use std::env;
@@ -64,13 +70,65 @@ extern "C" {
 
     fn g_markup_escape_text(text: *const c_char, length: isize) -> *mut c_char;
     fn g_free(mem: *mut c_void);
+    fn g_signal_connect_data(
+        instance: *mut c_void,
+        signal: *const c_char,
+        handler: *const c_void,
+        data: *mut c_void,
+        destroy: *const c_void,
+        flags: c_int,
+    ) -> std::os::raw::c_ulong;
+}
+
+/// What the dialog asks for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ask {
+    /// tabit's own sudo (install, Tailscale): the text it always had
+    Sudo,
+    /// a command in an AI tab: a hidden field
+    Secret,
+    /// a question to type an answer to (ssh's yes/no)
+    Text,
+    /// only yes or no (`SSH_ASKPASS_PROMPT=confirm`)
+    Confirm,
 }
 
 fn cstr(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
 }
 
-fn run_dialog(prompt: &str) -> Option<String> {
+fn run_dialog(prompt: &str, ask: Ask) -> Option<String> {
+    let (dialog, entry) = build_dialog(prompt, ask)?;
+    unsafe {
+        let resp = gtk_dialog_run(dialog);
+        let password = if resp == GTK_RESPONSE_OK { Some(entry_text(entry)) } else { None };
+        close_dialog(dialog);
+        password
+    }
+}
+
+unsafe fn entry_text(entry: *mut c_void) -> String {
+    if entry.is_null() {
+        return String::new();
+    }
+    let ptr = gtk_entry_get_text(entry);
+    if ptr.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    }
+}
+
+unsafe fn close_dialog(dialog: *mut c_void) {
+    gtk_widget_destroy(dialog);
+    while gtk_events_pending() != 0 {
+        gtk_main_iteration_do(0);
+    }
+}
+
+/// The dialog, shown, and its field (null for `Ask::Confirm`); None with
+/// no display.
+fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
     if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == 0 {
         return None;
     }
@@ -111,28 +169,37 @@ fn run_dialog(prompt: &str) -> Option<String> {
         gtk_widget_set_margin_end(content, 14);
 
         let head = gtk_label_new(ptr::null());
-        let head_markup = cstr(
+        let head_markup = cstr(if ask == Ask::Sudo {
             "<b>Administrator privileges are required</b>\n\
-             System packages (GTK/VTE/…) may need updating via apt.",
-        );
+             System packages (GTK/VTE/…) may need updating via apt."
+        } else {
+            "<b>A command in an AI tab asks you</b>\n\
+             You can also answer in Tabit Chat. The answer goes only to that command."
+        });
         gtk_label_set_markup(head, head_markup.as_ptr());
         gtk_label_set_xalign(head, 0.0);
         gtk_label_set_line_wrap(head, 1);
         gtk_box_pack_start(content, head, 0, 0, 0);
 
-        let who_txt = cstr(&format!("Password for {user}:"));
-        let who = gtk_label_new(who_txt.as_ptr());
-        gtk_label_set_xalign(who, 0.0);
-        gtk_box_pack_start(content, who, 0, 0, 0);
+        if ask == Ask::Sudo {
+            let who_txt = cstr(&format!("Password for {user}:"));
+            let who = gtk_label_new(who_txt.as_ptr());
+            gtk_label_set_xalign(who, 0.0);
+            gtk_box_pack_start(content, who, 0, 0, 0);
+        }
 
-        let entry = gtk_entry_new();
-        gtk_entry_set_visibility(entry, 0);
-        gtk_entry_set_input_purpose(entry, GTK_INPUT_PURPOSE_PASSWORD);
-        gtk_entry_set_activates_default(entry, 1);
-        gtk_widget_set_hexpand(entry, 1);
-        gtk_box_pack_start(content, entry, 0, 0, 0);
+        let entry = if ask == Ask::Confirm { ptr::null_mut() } else { gtk_entry_new() };
+        if !entry.is_null() {
+            gtk_entry_set_visibility(entry, (ask == Ask::Text) as c_int);
+            if ask != Ask::Text {
+                gtk_entry_set_input_purpose(entry, GTK_INPUT_PURPOSE_PASSWORD);
+            }
+            gtk_entry_set_activates_default(entry, 1);
+            gtk_widget_set_hexpand(entry, 1);
+            gtk_box_pack_start(content, entry, 0, 0, 0);
+        }
 
-        if !prompt.is_empty() && prompt != "Password:" && prompt != "password:" {
+        if !prompt.is_empty() && (ask != Ask::Sudo || (prompt != "Password:" && prompt != "password:")) {
             let p_c = cstr(prompt);
             let esc_ptr = g_markup_escape_text(p_c.as_ptr(), -1);
             if !esc_ptr.is_null() {
@@ -148,29 +215,77 @@ fn run_dialog(prompt: &str) -> Option<String> {
         }
 
         gtk_widget_show_all(dialog);
-        gtk_widget_grab_focus(entry);
-        let resp = gtk_dialog_run(dialog);
-        let password = if resp == GTK_RESPONSE_OK {
-            let ptr = gtk_entry_get_text(entry);
-            if ptr.is_null() {
-                Some(String::new())
-            } else {
-                Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
-            }
-        } else {
-            None
-        };
-        gtk_widget_destroy(dialog);
-        while gtk_events_pending() != 0 {
-            gtk_main_iteration_do(0);
+        if !entry.is_null() {
+            gtk_widget_grab_focus(entry);
         }
-        password
+        Some((dialog, entry))
+    }
+}
+
+static RESPONSE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn on_response(_dialog: *mut c_void, resp: c_int, _data: *mut c_void) {
+    RESPONSE.store(if resp == GTK_RESPONSE_OK { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Esc or the window's close button: a cancel. TRUE keeps GTK from
+/// destroying the window itself; `close_dialog` does that once.
+extern "C" fn on_delete(_w: *mut c_void, _ev: *mut c_void, _data: *mut c_void) -> c_int {
+    RESPONSE.store(2, std::sync::atomic::Ordering::SeqCst);
+    1
+}
+
+/// The desktop dialog without blocking: `poll` is called between events and
+/// ends the wait with its answer. Returns (answer, came from the dialog).
+/// With no display only `poll` answers.
+pub fn dialog_or(prompt: &str, ask: Ask, mut poll: impl FnMut() -> Option<Option<String>>) -> (Option<String>, bool) {
+    let shown = build_dialog(prompt, ask);
+    if let Some((dialog, _)) = shown {
+        let (sig, del) = (cstr("response"), cstr("delete-event"));
+        unsafe {
+            g_signal_connect_data(dialog, sig.as_ptr(), on_response as *const c_void, ptr::null_mut(), ptr::null(), 0);
+            g_signal_connect_data(dialog, del.as_ptr(), on_delete as *const c_void, ptr::null_mut(), ptr::null(), 0);
+        }
+    }
+    loop {
+        if let Some((dialog, entry)) = shown {
+            unsafe {
+                while gtk_events_pending() != 0 {
+                    gtk_main_iteration_do(0);
+                }
+                match RESPONSE.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => {}
+                    r => {
+                        let got = (r == 1).then(|| entry_text(entry));
+                        close_dialog(dialog);
+                        return (got, true);
+                    }
+                }
+            }
+        }
+        if let Some(got) = poll() {
+            if let Some((dialog, _)) = shown {
+                unsafe { close_dialog(dialog) };
+            }
+            return (got, false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
 
 fn main() -> ExitCode {
     let prompt = env::args().nth(1).unwrap_or_else(|| "Password:".to_string());
-    let Some(mut password) = run_dialog(&prompt) else {
+    let answer = match chat::ask(&prompt) {
+        Some(got) => got,
+        // in an AI tab that Tabit Chat could not take: the same question,
+        // on the desktop only
+        None if chat::in_ai_tab() => {
+            let ask = chat::ask_kind(&prompt);
+            run_dialog(&prompt, ask).map(|v| if ask == Ask::Confirm { String::new() } else { v })
+        }
+        None => run_dialog(&prompt, Ask::Sudo),
+    };
+    let Some(mut password) = answer else {
         return ExitCode::FAILURE;
     };
     if !password.ends_with('\n') {
