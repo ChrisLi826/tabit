@@ -866,20 +866,29 @@
   body.metro .card.mtile:active { transform: scale(.97); filter: brightness(1.1); background: var(--tc, #0078d7); }
   body.metro .card.mtile:hover { filter: brightness(1.06); background: var(--tc, #0078d7); }
   body.metro .card.mtile.wide { grid-column: span 2; }
-  body.metro .card.mtile.sel { outline: 3px solid #ffffff; outline-offset: -3px; background: var(--tc, #0078d7); }
+  /* the focus frame and the running dots: a colour opposite the tile's
+     own, so they show on every tile. Light on a dark page; deeper and more
+     saturated on a light page, where a light one fades into the white */
+  body.metro :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab) { --ring-c: #ffffff; }
+  body.metro.light :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab) { --ring-c: #111111; }
+  @supports (color: oklch(from red l c h)) {
+    body.metro :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab) { --ring-c: oklch(from var(--tc, #0078d7) 0.88 0.19 calc(h + 180)); }
+    body.metro.light :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab) { --ring-c: oklch(from var(--tc, #0078d7) 0.74 0.24 calc(h + 180)); }
+  }
+  body.metro .card.mtile.sel { outline: 3px solid var(--ring-c); outline-offset: -3px; background: var(--tc, #0078d7); }
   /* a working tile: dots running round all four edges. The open chat's
-     tile turns it over: a white frame, its dots in the tile's own colour */
+     tile turns it over: a frame, its dots in the tile's own colour */
   @property --wp-a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
   body.metro .card.mtile.st-working .wp-dots { display: none; }
   body.metro .card.mtile.sel.st-working {
     outline: none;
-    box-shadow: inset 0 0 0 3px #ffffff;
+    box-shadow: inset 0 0 0 3px var(--ring-c);
   }
   body.metro .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
   body.metro .card.mtile.st-working::after,
   body.metro :is(.m-hav, .m-mgr-tile).st-working::after,
   body.metro #plfab.st-working:not(.open)::after {
-    --wp-c: #ffffff;
+    --wp-c: var(--ring-c);
     content: "";
     position: absolute;
     inset: 0;
@@ -2173,15 +2182,6 @@
   body.metro.light .card.mtile { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
   body.metro.light .card.mtile.st-asleep { background: #e6e6e6; color: #555555; border-color: #d0d0d0; }
   body.metro.light .card.mtile.st-exited { background: #fbe9eb; color: #a4262c; }
-  /* the open chat's tile: the dark mode frame, in yellow (a working one
-     keeps the frame; its dots run in the tile's own colour) */
-  body.metro.light .card.mtile.sel { outline-color: #ffd400; }
-  body.metro.light .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #ffd400; }
-  /* running dots in yellow: black was lost on the darker tiles, white on the page */
-  body.metro.light .card.mtile.st-working::after,
-  body.metro.light :is(.m-hav, .m-mgr-tile).st-working::after,
-  body.metro.light #plfab.st-working::after { --wp-c: #ffd400; }
-  body.metro.light .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
 
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
   body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
