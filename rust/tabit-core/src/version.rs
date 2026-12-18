@@ -10,7 +10,7 @@ pub const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/ChrisLi826/tabit/";
 /// fourth; a hotfix (v3.0.6.1) adds the fourth here, as tabit.py's
 /// APP_VERSION does. Shown in Settings, `--version` and the phone, and
 /// compared with the latest release by the update check.
-pub const APP_VERSION: &str = "3.0.7.2";
+pub const APP_VERSION: &str = "3.0.7.3";
 
 /// The release codename (docs/releasing.md). Keep it equal to APP_CODENAME
 /// in tabit.py when cutting a release.
