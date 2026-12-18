@@ -1,6 +1,7 @@
 //! HTTP route dispatch for static assets, tabs, files, uploads, admin,
 //! chats, groups, planner, and SSE event streams.
 
+use crate::askpass::{Askpass, Waited};
 use crate::bridge::TabitBridge;
 use crate::chat_service::ChatService;
 use crate::http::{
@@ -69,6 +70,13 @@ pub struct AppRouter {
     pub chat: Arc<ChatService>,
     pub status_streams: Arc<StreamRegistry>,
     pub chat_streams: Arc<StreamRegistry>,
+    pub askpass: Arc<Askpass>,
+}
+
+/// The askpass helper's `?token=`.
+fn q_token(req: &HttpRequest) -> &str {
+    let (_, query) = split_target(&req.target);
+    query.split('&').find_map(|kv| kv.strip_prefix("token=")).unwrap_or("")
 }
 
 impl AppRouter {
@@ -78,6 +86,7 @@ impl AppRouter {
             chat,
             status_streams: Arc::new(StreamRegistry::new()),
             chat_streams: Arc::new(StreamRegistry::new()),
+            askpass: Arc::new(Askpass::new()),
         }
     }
 
@@ -121,6 +130,12 @@ impl AppRouter {
             let (cols, rows) = (want.map(|w| w.0), want.map(|w| w.1));
             let (code, body) = self.bridge.tab_screen(&tab_id, color, back, cols, rows);
             writer.send_json(code, &body);
+            return;
+        }
+
+        if parts.first() == Some(&"api") && parts.get(1) == Some(&"askpass") {
+            let (code, res) = self.askpass_get(req, &parts[2..]);
+            writer.send_json(code, &res);
             return;
         }
 
@@ -273,6 +288,11 @@ impl AppRouter {
             return;
         }
 
+        if parts.first() == Some(&"api") && parts.get(1) == Some(&"askpass") {
+            let (code, res) = self.askpass_post(req, &parts[2..], &body);
+            writer.send_json(code, &res);
+            return;
+        }
         if parts == ["api", "dirs", "new"] {
             let (code, res) = self.mkdir(&body);
             writer.send_json(code, &res);
@@ -345,6 +365,63 @@ impl AppRouter {
             }
         }
         writer.send_json(404, &json!({ "error": "not found" }));
+    }
+
+    /// GET /api/askpass: the open requests (the chat page). GET
+    /// /api/askpass/<id>/wait: the helper's wait for its answer, from this
+    /// computer only.
+    fn askpass_get(&self, req: &HttpRequest, rest: &[&str]) -> (u16, Value) {
+        let off = || (403, json!({ "error": "chat is off (Settings > Remote > Allow typing into tabs)" }));
+        match rest {
+            [] => {
+                if !self.bridge.send_enabled() {
+                    return off();
+                }
+                (200, json!({ "asks": self.askpass.list() }))
+            }
+            [id, "wait"] if req.is_local() => match self.askpass.wait(id, q_token(req), Duration::from_secs(20)) {
+                Waited::Pending => (200, json!({ "state": "pending" })),
+                Waited::Answered(v) => (200, json!({ "state": "answered", "value": v })),
+                Waited::Cancelled => (200, json!({ "state": "cancelled" })),
+                Waited::Gone => (200, json!({ "state": "gone" })),
+            },
+            _ => (404, json!({ "error": "not found" })),
+        }
+    }
+
+    /// POST /api/askpass {key, prompt, kind}: the helper in a tab asks (this
+    /// computer only; `key` is the tab's agent key: its id, or its tmux
+    /// session). POST /api/askpass/<id>/answer {value} or {cancel: true}.
+    fn askpass_post(&self, req: &HttpRequest, rest: &[&str], body: &Value) -> (u16, Value) {
+        if !self.bridge.send_enabled() {
+            return (403, json!({ "error": "chat is off (Settings > Remote > Allow typing into tabs)" }));
+        }
+        let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        match rest {
+            [] if req.is_local() => {
+                let (code, info) = self.bridge.tab_ops("tab_of_key", Some(s("key")), &json!({}));
+                let Some(tab) = info.get("tab").and_then(|v| v.as_str()).filter(|_| code == 200) else {
+                    return (404, json!({ "error": "no such tab" }));
+                };
+                match self.askpass.add(tab, s("prompt"), s("kind"), s("cmd")) {
+                    Some((id, token)) => (200, json!({ "id": id, "token": token })),
+                    None => (429, json!({ "error": "too many open" })),
+                }
+            }
+            [id, "answer"] => {
+                let value = if body.get("cancel").and_then(|v| v.as_bool()) == Some(true) {
+                    None
+                } else {
+                    Some(s("value").to_string())
+                };
+                if self.askpass.answer(id, value) {
+                    (200, json!({ "ok": true }))
+                } else {
+                    (404, json!({ "error": "the command stopped waiting" }))
+                }
+            }
+            _ => (404, json!({ "error": "not found" })),
+        }
     }
 
     fn handle_chat_get(

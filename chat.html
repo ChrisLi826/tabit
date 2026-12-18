@@ -243,7 +243,7 @@
   #dlg-x { width: 34px; height: 34px; padding: 0; border-radius: 50%; }
   @media (max-width: 899px) {
     body.planchat #talk { left: 0; right: 0; bottom: var(--kbb, 0px); top: calc(10vh + var(--kbt, 0px)); width: auto; height: auto; border-radius: 20px 20px 0 0; }
-    body.planchat #plfab { display: none; }            /* the sheet has its own ✕ */
+    body.planchat #plfab, body.metro.planchat #plfab { display: none; }   /* the sheet has its own ✕ (metro sets display: grid) */
     #plfab { right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); }
     #pladd { right: 84px; bottom: calc(22px + env(safe-area-inset-bottom)); }
     body.planchat #pladd { display: none; }
@@ -358,6 +358,9 @@
   .ask.closed h3 { color: var(--dim); }
   .ask.closed .opts button:not(.on) { opacity: .5; }
   .ask .verdict { color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
+  .ask.pw .pw-in { display: block; width: 100%; box-sizing: border-box; margin: 0 0 8px; font-size: 16px; }
+  .ask.pw .pw-note { margin-top: 6px; color: var(--dim); font-size: calc(12px * var(--fs, 1)); }
+  .ask.pw .pw-cmd { margin: -2px 0 8px; color: var(--dim); font-size: calc(12px * var(--fs, 1)); overflow-wrap: anywhere; }
   .note { align-self: center; font-size: calc(12.5px * var(--fs, 1)); color: var(--dim); text-align: center; max-width: 90%; }
   .note.err { color: var(--red); }
   .note .bgt { font-family: ui-monospace, monospace; font-size: .92em; overflow-wrap: anywhere; }
@@ -2173,6 +2176,11 @@
   /* the open chat's tile: the dark mode frame, in black (a working one
      keeps its white frame and running dots) */
   body.metro.light .card.mtile.sel { outline-color: #111111; }
+  body.metro.light .card.mtile.sel.st-working { box-shadow: inset 0 0 0 3px #111111; }
+  body.metro.light .card.mtile.st-working::after,
+  body.metro.light :is(.m-hav, .m-mgr-tile).st-working::after,
+  body.metro.light #plfab.st-working::after { --wp-c: #111111; }
+  body.metro.light .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
 
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
   body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
@@ -3098,7 +3106,8 @@ function renderList(data, keep = listScroll().scrollTop) {
     return;
   }
   const metro = document.body.classList.contains("metro");
-  const cardsHtml = rows.map((r) => {
+  const cardsHtml = rows.map((r0) => {
+    const r = pwFor(r0).length ? { ...r0, asks: (r0.asks || 0) + 1, ask_text: "a command asks for a password" } : r0;
     if (metro) return metroTileHtml(r);
     const badges = (kind === "chats" && r.mode === "bypass" ? '<span class="badge m-bypass">bypass</span>' : "") +
       (kind === "chats" ? groupBadge(r.tab) + usingBadge(r) : "");
@@ -3290,6 +3299,18 @@ function fitKbd() {
   s.setProperty("--kbt", up ? `${vv.offsetTop}px` : "0px");
   s.setProperty("--kbb", up ? `${kb}px` : "0px");
   document.body.classList.toggle("kbup", up);
+  // iOS can still leave the box under the keyboard (numbers that lag, or a
+  // page it slid): look where the box is once laid out, lift it by what is hidden
+  if (vv) requestAnimationFrame(() => {
+    const c = $("composer");
+    if (!c || !c.offsetParent || !c.contains(document.activeElement)) return;
+    const hidden = c.getBoundingClientRect().bottom - (vv.offsetTop + vv.height);
+    if (hidden > 2) {
+      s.setProperty("--kbb", `${(up ? kb : 0) + hidden}px`);
+      if (!up) s.setProperty("--kbt", `${vv.offsetTop}px`);
+      document.body.classList.add("kbup");
+    }
+  });
 }
 if (vv) { vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd); }
 // iOS can send its last resize while the keyboard is still sliding up, so the
@@ -3842,6 +3863,7 @@ function take(me, d) {
   // can be seen and closed (it may have been opened at the desk, or left)
   if (me.kind === "chats" && me.queued.some((q) => q.held) && $("scr").hidden) screenOpen("Your lines wait", false);
   paintAsks(me);
+  pwPaint();
   header(me);
   paintGhost();
   // not looking: another window or app in front counts, not only a hidden page,
@@ -3904,7 +3926,7 @@ function header(me) {
   $("title").textContent = m.title;
   const hav = $("hav");
   if (metro) {
-    const st = (me.pending && me.pending.size) || me.state === "waiting" ? "waiting" : (m.asleep ? "asleep" : (me.state || "idle"));
+    const st = (me.pending && me.pending.size) || me.state === "waiting" || pwFor(m).length ? "waiting" : (m.asleep ? "asleep" : (me.state || "idle"));
     renderMetroAvatar(hav, m, st, me.kind === "groups");
   } else {
     delete hav.dataset.key;
@@ -4160,6 +4182,71 @@ function pvOf(q, open, answers) {
 }
 
 // permission cards: keep open questions visible at the bottom above live items; buttons only while open
+// --- a password a command in a tab asks for (ssh, sudo -A) ---------------
+// Its own card, answered straight to the command: never a chat line, never
+// kept in this page or the browser
+let pwList = [], pwKey = "";
+const pwFor = (m) => (m && m.tab ? pwList.filter((a) => a.tab === m.tab.id) : []);
+let pwNone = false;                    // a tabit without it (404): stop asking
+async function pwLoad() {
+  if (document.hidden || pwNone) return;
+  let list;
+  try { list = (await api("api/askpass")).asks || []; }
+  catch (e) {
+    if (e.status === 404) pwNone = true;
+    if (e.status !== 403) return;        // a lost look keeps the cards (and what is typed)
+    list = [];
+  }
+  pwList = list;
+  const key = list.map((a) => a.id).join(",");
+  if (key === pwKey) return;
+  pwKey = key;
+  pwPaint();
+  if (cfg) renderList(cfg);
+  if (cur && cur.meta) header(cur);
+}
+setInterval(pwLoad, 3000);
+pwLoad();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pwLoad(); });
+function pwPaint() {
+  const want = cur && cur.kind === "chats" ? pwFor(cur.meta) : [];
+  const ids = new Set(want.map((a) => a.id));
+  document.querySelectorAll("#msgs .ask.pw").forEach((c) => { if (!ids.has(c.dataset.pid)) c.remove(); });
+  for (const a of want) {
+    if (document.querySelector(`#msgs .ask.pw[data-pid="${CSS.escape(a.id)}"]`)) continue;
+    const card = document.createElement("div");
+    card.className = "ask pw";
+    card.dataset.pid = a.id;
+    const confirm = a.kind === "confirm";
+    card.innerHTML = `<h3>🔑 ${a.kind === "secret" ? "A command needs a password" : "A command asks you"}</h3>` +
+      `<pre class="prompt">${esc(a.prompt || "Password:")}</pre>` +
+      (a.cmd ? `<div class="pw-cmd">Asked by <code>${esc(a.cmd)}</code></div>` : "") +
+      (confirm ? "" : `<input class="pw-in" type="${a.kind === "text" ? "text" : "password"}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="answer">`) +
+      `<div class="row"><button class="primary" data-pw="send">${confirm ? "Yes" : "Send"}</button><button data-pw="cancel">${confirm ? "No" : "Cancel"}</button></div>` +
+      '<div class="pw-note">Goes only to the command that asks. It is not put in the chat.</div>';
+    liveSpot().before(card);
+  }
+}
+async function pwSend(card, cancel) {
+  const inp = card.querySelector(".pw-in");
+  const body = cancel ? { cancel: true } : { value: inp ? inp.value : "" };
+  if (inp) inp.value = "";
+  card.querySelectorAll("button, input").forEach((b) => { b.disabled = true; });
+  try { await api(`api/askpass/${encodeURIComponent(card.dataset.pid)}/answer`, body); status(""); }
+  catch (e) { status(e.message, true); }
+  pwList = pwList.filter((a) => a.id !== card.dataset.pid);
+  pwKey = "";
+  card.remove();
+  pwLoad();
+}
+$("msgs").addEventListener("click", (e) => {
+  const b = e.target.closest(".ask.pw [data-pw]");
+  if (b) pwSend(b.closest(".ask.pw"), b.dataset.pw === "cancel");
+});
+$("msgs").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches(".ask.pw .pw-in")) { e.preventDefault(); pwSend(e.target.closest(".ask.pw"), false); }
+});
+
 function paintAsks(me) {
   const spot = liveSpot();
   const openCards = [];
@@ -4638,6 +4725,7 @@ $("wakebtn").onclick = async () => {
 // a file or a photo goes to tabit's uploads folder; its path goes into the message
 const PHOTO_MAX_SIDE = 1600;
 const PHOTO_MIN_SHRINK = 600 * 1024;
+const PHOTO_LONG_RATIO = 3;
 async function shrinkPhoto(file, name) {
   const raster = /^image\/(jpeg|webp|heic|heif)$/i.test(file?.type || "") ||
     /\.(jpe?g|webp|heic|heif)$/i.test(name || "");
@@ -4656,6 +4744,8 @@ async function shrinkPhoto(file, name) {
       });
       w = src.naturalWidth; h = src.naturalHeight;
     }
+    // a long screenshot (a chat log, a web page) becomes unreadable at 1600px: send it as it is
+    if (Math.max(w, h) > PHOTO_LONG_RATIO * Math.min(w, h)) return { blob: file, name };
     const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, h, 1));
     const c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w * scale));

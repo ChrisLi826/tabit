@@ -987,6 +987,16 @@ impl TabitApp {
             }
         }
         if saved.is_ai() {
+            // a password a command asks for with no terminal (ssh, sudo -A)
+            // comes to Tabit Chat as a card
+            let ask = askpass_env(self.server.as_ref().and_then(|s| s.local_port));
+            if saved.tmux_session().is_some() {
+                // tabit's tmux server outlives tabit: its new sessions take
+                // these from its own environment, not from this launch
+                set_tmux_env(&ask);
+            }
+            envv.retain(|e| !ask.iter().any(|(k, _)| e.starts_with(&format!("{k}="))));
+            envv.extend(ask.iter().map(|(k, v)| format!("{k}={v}")));
             // Python writes the hook files before each new AI tab
             crate::hooks::ensure_all();
             if saved.tmux_session().is_none() {
@@ -3883,6 +3893,18 @@ impl TabitApp {
                     };
                     (200, json!({ "tmux": t.saved.tmux_session() }))
                 }
+                // the askpass helper names its tab as the hooks do: the tab id,
+                // or the tmux session it runs in
+                "tab_of_key" => {
+                    let key = target.unwrap_or_default();
+                    let found = self.tabs.iter().find(|t| {
+                        t.saved.is_ai() && !key.is_empty() && (t.id == key || t.saved.tmux_session().as_deref() == Some(key.as_str()))
+                    });
+                    match found {
+                        Some(t) => (200, json!({ "tab": t.id })),
+                        None => (404, json!({ "error": "no such tab" })),
+                    }
+                }
                 "hook" => {
                     let Some(id) = target else {
                         return (404, json!({ "error": "no such tab" }));
@@ -4979,6 +5001,46 @@ pub fn touch_hooks_dir() {
 
 /// Strip parent tmux socket vars from child tabs so launching Tabit from
 /// inside tmux never causes nested-tmux refusal on attach or hook lookups.
+/// What an AI tab needs for passwords to come to Tabit Chat: the helper as
+/// `SSH_ASKPASS` and `SUDO_ASKPASS`, and the 127.0.0.1 port it asks on.
+/// Nothing forces it: a command with a terminal still asks there.
+fn askpass_env(port: Option<u16>) -> Vec<(String, String)> {
+    let helper = share_dir().join("sudo_askpass");
+    let Some(port) = port.filter(|_| helper.is_file()) else {
+        return Vec::new();
+    };
+    let h = helper.display().to_string();
+    vec![
+        ("SSH_ASKPASS".into(), h.clone()),
+        ("SUDO_ASKPASS".into(), h),
+        ("TABIT_ASKPASS_PORT".into(), port.to_string()),
+    ]
+}
+
+/// The same in tabit's tmux server, when it runs (else the first session
+/// starts it with this launch's environment).
+/// With none (Remote off): the old ones are taken away, so no tab asks a
+/// port tabit no longer listens on.
+fn set_tmux_env(vars: &[(String, String)]) {
+    let mut cmd = std::process::Command::new("tmux");
+    cmd.args(crate::session::TMUX_AI_SOCKET);
+    if vars.is_empty() {
+        for (i, k) in ["SSH_ASKPASS", "SUDO_ASKPASS", "TABIT_ASKPASS_PORT"].iter().enumerate() {
+            if i > 0 {
+                cmd.arg(";");
+            }
+            cmd.args(["set-environment", "-gu", k]);
+        }
+    }
+    for (i, (k, v)) in vars.iter().enumerate() {
+        if i > 0 {
+            cmd.arg(";");
+        }
+        cmd.args(["set-environment", "-g", k, v]);
+    }
+    let _ = cmd.env_remove("TMUX").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
 fn sanitize_child_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
     vars.into_iter()
         .filter(|(k, _)| k != "TMUX" && k != "TMUX_PANE")
