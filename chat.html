@@ -3862,7 +3862,10 @@ function take(me, d) {
   paintLive(me);
   // a message waits for a screen open in the tab: show that screen, so it
   // can be seen and closed (it may have been opened at the desk, or left)
-  if (me.kind === "chats" && me.queued.some((q) => q.held) && $("scr").hidden) screenOpen("Your lines wait", false);
+  // (it closes again once they have gone in, unless you have used it)
+  const held = me.kind === "chats" && me.queued.some((q) => q.held);
+  if (held && $("scr").hidden) screenOpen("Your lines wait", false, true);
+  else if (!held && scrAuto) screenClose();
   paintAsks(me);
   pwPaint();
   header(me);
@@ -4611,16 +4614,19 @@ function dialogOpen(lines, cli) {
   return !end.some((l, i) => /^\s*─{10,}/.test(l) && /^\s*❯/.test(end[i + 1] || ""));
 }
 let scrTimer = null, scrTab = null, scrCli = "claude", scrUntil = 0, scrSeen = false, scrGone = 0;
-function screenOpen(title, focus = true) {
+let scrAuto = false;                          // opened by itself for waiting lines, not used yet
+function screenOpen(title, focus = true, auto = false) {
   scrTab = cur && cur.meta && cur.meta.tab ? cur.meta.tab.id : null;
   if (!scrTab) return;
   scrCli = cur.meta.tab.cli || "claude";
   $("scr-t").textContent = title; $("scr-p").textContent = "…"; $("scr").hidden = false;
-  scrUntil = Date.now() + SCR_FOR; scrSeen = false; scrGone = 0;
+  scrUntil = Date.now() + SCR_FOR; scrSeen = false; scrGone = 0; scrAuto = auto;
   clearInterval(scrTimer); scrTimer = setInterval(screenLoad, 1500); screenLoad();
   if (focus && !matchMedia("(pointer: coarse)").matches) $("scr-p").focus();     // type straight into it
 }
-function screenClose() { $("scr").hidden = true; clearInterval(scrTimer); scrTimer = scrTab = null; }
+function screenClose() { $("scr").hidden = true; clearInterval(scrTimer); scrTimer = scrTab = null; scrAuto = false; }
+$("scr").addEventListener("pointerdown", () => { scrAuto = false; });      // you use it: it stays
+$("scr").addEventListener("keydown", () => { scrAuto = false; });
 async function screenLoad() {
   if (!scrTab || Date.now() > scrUntil) return screenClose();
   try {
