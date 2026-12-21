@@ -139,6 +139,11 @@ impl AppRouter {
             return;
         }
 
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "desk" {
+            self.desk_get(parts[2], &q, &mut writer);
+            return;
+        }
+
         // 2. Chats / Groups / Planner API & SSE
         if matches!(
             parts.get(..2),
@@ -293,6 +298,11 @@ impl AppRouter {
             writer.send_json(code, &res);
             return;
         }
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "desk" {
+            let (code, res) = self.desk_post(parts[2], &body);
+            writer.send_json(code, &res);
+            return;
+        }
         if parts == ["api", "dirs", "new"] {
             let (code, res) = self.mkdir(&body);
             writer.send_json(code, &res);
@@ -365,6 +375,82 @@ impl AppRouter {
             }
         }
         writer.send_json(404, &json!({ "error": "not found" }));
+    }
+
+    /// GET /api/desk/state and /api/desk/frame?w=&have= (the desktop view).
+    /// Both need typing from the phone on; the frame also needs the desktop
+    /// view's own switch (`desk_why`).
+    fn desk_get(&self, what: &str, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
+        if !matches!(what, "state" | "frame") {
+            writer.send_bytes(404, "text/plain", b"not found");
+            return;
+        }
+        if !self.bridge.send_enabled() {
+            writer.send_json(403, &json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+            return;
+        }
+        let why = self.bridge.desk_why();
+        if what == "state" {
+            let (w, h, ime) = if why.is_none() { self.bridge.desk_info() } else { (0, 0, String::new()) };
+            writer.send_json(
+                200,
+                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime }),
+            );
+            return;
+        }
+        if let Some(why) = why {
+            writer.send_json(403, &json!({ "error": why }));
+            return;
+        }
+        let Some(width) = crate::desk::frame_width(q.get("w").map(String::as_str)) else {
+            writer.send_json(400, &json!({ "error": "w must be a whole number" }));
+            return;
+        };
+        let frame = match self.bridge.desk_frame(width) {
+            Ok(f) => f,
+            Err((code, why)) => {
+                writer.send_json(code, &json!({ "error": why }));
+                return;
+            }
+        };
+        let hash = crate::desk::frame_hash(&frame.jpeg);
+        let same = q.get("have").is_some_and(|h| *h == hash);
+        writer.send_with_meta(ResponseMeta {
+            status: if same { 204 } else { 200 },
+            ctype: "image/jpeg".to_string(),
+            extra_headers: vec![
+                ("Cache-Control".into(), "no-store".into()),
+                ("X-Content-Type-Options".into(), "nosniff".into()),
+                ("X-Desk-Hash".into(), hash),
+                ("X-Desk-Size".into(), format!("{}x{}", frame.screen_w, frame.screen_h)),
+            ],
+            body: if same { Vec::new() } else { frame.jpeg },
+        });
+    }
+
+    /// POST /api/desk/tap|scroll|type|key: input for the whole screen. Typed
+    /// text is a secret: it goes to the bridge and nowhere else.
+    fn desk_post(&self, op: &str, body: &Value) -> (u16, Value) {
+        if !matches!(op, "tap" | "scroll" | "type" | "key") {
+            return (404, json!({ "error": "not found" }));
+        }
+        if !self.bridge.send_enabled() {
+            return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+        }
+        if let Some(why) = self.bridge.desk_why() {
+            return (403, json!({ "error": why }));
+        }
+        let input = match crate::desk::parse_input(op, body) {
+            Ok(i) => i,
+            Err(e) => return (400, json!({ "error": e })),
+        };
+        match self.bridge.desk_input(&input) {
+            Ok(missed) if op == "type" => (200, json!({ "ok": true, "missed": missed, "ime": self.bridge.desk_info().2 })),
+            // a key may be the input-method switch: the page shows which one is on
+            Ok(_) if op == "key" => (200, json!({ "ok": true, "ime": self.bridge.desk_info().2 })),
+            Ok(_) => (200, json!({ "ok": true })),
+            Err((code, why)) => (code, json!({ "error": why })),
+        }
     }
 
     /// GET /api/askpass: the open requests (the chat page). GET

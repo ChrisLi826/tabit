@@ -62,7 +62,7 @@ one). While it is off, Remote does not turn it on again by itself.
 These are on this page only, not on the phone: turning Tailscale off from
 the phone would cut the phone off.
 
-## The three switches
+## The four switches
 
 **Remote** (the first switch) — a page you can only look at: groups, tabs,
 AI status, live updates.
@@ -131,6 +131,35 @@ console, that is a remote shell from your phone.
 **Allow opening files** — tap a path or a note tab to read the file. Only
 files under your home and `/tmp`: text, and png, jpg, gif, webp and svg images,
 up to 8 MB. Key and password files are never shown.
+
+**Allow the desktop view** (off by default; Rust tabit, X11 sessions only) —
+a 🖥 button in Tabit Chat opens **Desktop**: this computer's whole screen as
+a picture that refreshes about once a second, for when you are away and must
+sign in again somewhere. It also needs **Allow typing into tabs**.
+
+- Tap = click, double tap = double click, long press = right click. − / ＋
+  zoom to 2x and 3x; drag to move around when zoomed.
+- Keys: Esc, Tab, Enter, ⌫, Ctrl+A / C / V / Z, Ctrl+Shift+C / V (copy and
+  paste in a terminal), the arrows, wheel up / down, and **IME**, which
+  presses Super+Space to switch the desktop's input method. While a Chinese
+  input method is on, typed letters go into it, and the page says so.
+- The text box types on the desktop. It shows what you type; tap the eye
+  button to hide it (for a password). ↵ presses Enter after the text. A
+  character the desktop's keyboard layout has no key for is not typed: the
+  page says which (or how many, when hidden), and Enter is then not pressed.
+- Inputs do not pile up and land later. When the connection stalls, a tap
+  or a text that waited too long is dropped and the page says so, with
+  everything asked behind it; so is what was still waiting when you left
+  the page. One that had already left the phone may still arrive: the page
+  then tells you to look at the screen first.
+- The picture shows everything on the screen, also other programs' windows
+  and a browser's own sign-in windows. The mouse pointer is not in it; a dot
+  marks your last tap.
+- Whoever can open your Tabit Chat can then use this computer as if sitting
+  at it. The page has no way to turn this switch on. That is no hard wall:
+  **Allow typing into tabs** already gives the page a shell on this
+  computer, and a shell can change tabit's settings file. Typed text is
+  never logged or stored by tabit.
 
 ## On a laptop or desktop browser
 

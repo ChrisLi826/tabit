@@ -30,6 +30,8 @@ pub fn default_settings() -> Map<String, Value> {
         "remote_enabled": false,
         "remote_send": false,
         "remote_files": false,
+        // the desktop view (`/api/desk/*`): set only in the Settings dialog
+        "remote_desk": false,
         "uploads_auto_clean": false,
         "uploads_keep_days": 30,
         "ai_fresh_on_restore": false,

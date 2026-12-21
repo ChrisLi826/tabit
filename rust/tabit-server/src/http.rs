@@ -181,6 +181,7 @@ fn wants_gzip(headers: &HashMap<String, String>) -> bool {
 fn reason_phrase(code: u16) -> &'static str {
     match code {
         200 => "OK",
+        204 => "No Content",
         303 => "See Other",
         400 => "Bad Request",
         403 => "Forbidden",
