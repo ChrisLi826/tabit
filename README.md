@@ -103,6 +103,10 @@ in a terminal.
 - **Planner**: your own to-dos and dates in one Markdown file, with its
   own AI chat that keeps it and tells you what is coming up. A card can
   have sub-items to tick off one by one.
+- **Desktop**: see this computer's whole screen and click, type and press
+  keys on it, for when you are away and must sign in again somewhere. Off
+  until you turn it on at the computer, in **Settings… → Remote** (X11
+  sessions).
 - **Files and photos**: attach with 📎, paste or drag and drop; tap a path
   in a reply to open the file.
 - **Status**: see which chats work, need you, or still have background work
@@ -186,7 +190,7 @@ to install it when you turn Remote on.
 
 - [Using tabit](docs/usage.md): every button, key and shortcut; restore, tmux, two panes (tabit 2)
 - [AI agent status](docs/ai-status.md): the popup and the count row
-- [Remote](docs/remote.md): setup, the three switches, what the page can do
+- [Remote](docs/remote.md): setup, the four switches, what the page can do
 - [Tabit Chat](docs/chat.md): talk to Claude, Codex, Grok or Antigravity on this computer in chat bubbles, from any device
 - [Telegram](docs/telegram.md) (tabit 2 only): pushes to your phone, and tasks sent back to an agent
 - [Releasing](docs/releasing.md): versions and codenames (for maintainers)

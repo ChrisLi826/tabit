@@ -2282,6 +2282,58 @@
   body.light .b.ai.cx blockquote { color: #a0307a; }
   body.light .b.ai.cx a:not(.path) { color: #0969da; }
   body.light .b.ai .quote { border-left-color: #0000004d; background: #0000000a; }
+
+  /* the Desktop (#d): this computer's screen as a picture; a tap clicks, the box types */
+  #tabs #deskbtn { flex: none; padding: 0 12px; font-size: 18px; line-height: 1; color: var(--fg); }
+  #tabs #deskbtn[hidden] { display: none; }
+  #deskbtn svg { display: none; width: 20px; height: 20px; }
+  body.metro #tabs #deskbtn { margin-left: auto; align-self: center; width: 38px; height: 38px; padding: 0; border: 2px solid rgba(255, 255, 255, 0.72);
+                              border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #ffffff; font-weight: 400; }
+  body.metro #tabs #deskbtn[hidden] { display: none; }
+  body.metro.light #tabs #deskbtn { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
+  body.metro #deskbtn svg { display: block; }
+  body.metro #deskbtn .dk-emo { display: none; }
+  body:has(#desk.on) header { display: none; }          /* the view has its own bar */
+  #dk-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  #dk-bar b { font-size: calc(20px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+  #dk-bar button { border-radius: 99px; min-width: 38px; height: 38px; padding: 0 12px; flex: none; line-height: 1; }
+  #dk-back { font-size: 22px; }
+  #dk-live { margin-right: auto; display: inline-flex; align-items: center; }
+  #dk-live .dot { margin-right: 5px; width: 8px; height: 8px; }
+  body.metro #dk-bar button { border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.72); background: transparent; color: #ffffff; width: 38px; padding: 0; font-size: 17px; }
+  body.metro.light #dk-bar button { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
+  body.metro #dk-live { border-radius: 0; }
+  #dk-area { flex: 1; min-height: 0; display: flex; overflow: auto; background: var(--panel); overscroll-behavior: contain;
+             touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #dk-pic { position: relative; flex: none; width: 100%; aspect-ratio: 16 / 9; margin: auto; background: var(--bg); cursor: pointer; }
+  #dk-img { display: block; width: 100%; height: 100%; pointer-events: none; -webkit-user-drag: none; }
+  #dk-img:not([src]) { visibility: hidden; }
+  #dk-mark { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity .25s;
+             border: 2px solid #ffffff; background: #f7768e66; box-shadow: 0 0 0 2px #f7768e, 0 0 8px #000000aa; }
+  #dk-mark.r { background: #e0af6866; box-shadow: 0 0 0 2px #e0af68, 0 0 8px #000000aa; }
+  #dk-mark.on { opacity: 1; transition: none; }
+  #dk-bot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+  @media (pointer: coarse) { #dk-bot:focus-within { padding-bottom: 6px; } }
+  #dk-bar, #dk-bot { touch-action: manipulation; }     /* quick taps on the keys: no double-tap zoom */
+  #dk-msg { font-size: calc(13px * var(--fs, 1)); color: var(--dim); line-height: 1.35; overflow-wrap: anywhere; }
+  #dk-msg:empty { display: none; }
+  #dk-msg.err { color: var(--red); } #dk-msg.warn { color: var(--orange); }
+  #dk-keys { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  #dk-keys::-webkit-scrollbar { display: none; }
+  #dk-keys button { flex: none; min-height: 40px; padding: 4px 12px; white-space: nowrap; font-size: calc(14px * var(--fs, 1)); }
+  #dk-row { display: flex; gap: 6px; align-items: center; }
+  #dk-text { flex: 1; min-width: 0; font-size: max(16px, calc(16px * var(--fs, 1))); }     /* under 16px iOS zooms the page in */
+  #dk-row button { flex: none; height: 44px; padding: 0 12px; }
+  #dk-ent[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #ffffff; }
+  body.metro #dk-ent[aria-pressed="true"] { background: #0078d7; border-color: #0078d7; }
+  /* the eye: struck through while what you type is hidden */
+  #dk-hide svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #dk-hide[aria-pressed="true"] .see, #dk-hide[aria-pressed="false"] .hid { display: none; }
+  @media (min-width: 900px) {
+    #desk { grid-column: 2; grid-row: 3; }
+    #desk.on ~ #pick { display: none; }
+    #dk-bar { padding-top: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -2308,7 +2360,7 @@
     <div id="top">
     <div id="usage"></div>
     <div id="pltoday" role="button" tabindex="0" title="open the Planner" hidden></div>
-    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button></div>
+    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><span class="dk-emo">🖥️</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button></div>
     </div>
     <div id="cards"></div>
     </div>
@@ -2343,6 +2395,17 @@
   <section id="plan" class="view">
     <div id="pl-msg"></div>
     <div id="pl-list"></div>
+  </section>
+  <section id="desk" class="view">
+    <div id="dk-bar"><button id="dk-back" type="button" title="back">‹</button><b>Desktop</b><span id="dk-live" class="pill"><i class="dot"></i><span>…</span></span>
+      <button id="dk-out" type="button" title="zoom out" disabled>−</button><button id="dk-in" type="button" title="zoom in">＋</button></div>
+    <div id="dk-area"><div id="dk-pic"><img id="dk-img" alt="this computer's screen" draggable="false"><i id="dk-mark"></i></div></div>
+    <div id="dk-bot">
+      <div id="dk-msg" role="status" aria-live="polite"></div>
+      <div id="dk-keys"><button type="button" data-k="esc">Esc</button><button type="button" data-k="tab">Tab</button><button type="button" data-k="enter">Enter</button><button type="button" data-k="a" data-m="ctrl" title="select all (Ctrl+A)">Ctrl+A</button><button type="button" data-k="backspace" title="Backspace">⌫</button><button type="button" data-k="c" data-m="ctrl" title="copy on the desktop (Ctrl+C)">Ctrl+C</button><button type="button" data-k="v" data-m="ctrl" title="paste on the desktop (Ctrl+V)">Ctrl+V</button><button type="button" data-k="z" data-m="ctrl" title="undo (Ctrl+Z)">Ctrl+Z</button><button type="button" data-k="c" data-m="ctrl shift" title="copy in a terminal (Ctrl+Shift+C)">Ctrl+Shift+C</button><button type="button" data-k="v" data-m="ctrl shift" title="paste in a terminal (Ctrl+Shift+V)">Ctrl+Shift+V</button><button type="button" data-k="left" title="left">←</button><button type="button" data-k="up" title="up">↑</button><button type="button" data-k="down" title="down">↓</button><button type="button" data-k="right" title="right">→</button><button type="button" data-dy="-3" title="mouse wheel up, at the last tap">Wheel ↑</button><button type="button" data-dy="3" title="mouse wheel down, at the last tap">Wheel ↓</button><button type="button" data-k="ime" title="switch the desktop's input method">IME</button></div>
+      <div id="dk-row"><input id="dk-text" type="text" maxlength="500" placeholder="Type here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+        <button id="dk-hide" type="button" aria-pressed="false" aria-label="hide what you type" title="what you type shows; tap to hide it"><svg class="hid" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.6 8.5 2 12 2 12s3.5 7 10 7a10.7 10.7 0 0 0 5.4-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg><svg class="see" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button><button id="dk-ent" type="button" aria-pressed="false" title="press Enter after the text">↵</button><button id="dk-send" type="button" class="primary" title="type it on the desktop">Send</button></div>
+    </div>
   </section>
   <button id="plfab" type="button" title="talk to the Planner chat" hidden>💬</button>
   <button id="pladd" type="button" title="add a to-do" hidden>＋</button>
@@ -3178,12 +3241,14 @@ $("tabs").addEventListener("click", (e) => {
 function route() {
   const m = location.hash.match(/^#([cg])\/(\w+)$/);
   closeStream(); screenClose();
+  deskClose();
   clearInterval(planTimer); planTimer = null; $("plan").classList.remove("on"); $("pltoday").classList.remove("here");
   document.body.classList.remove("planchat");
   $("plfab").hidden = true; $("plfab").classList.remove("open"); $("plset").hidden = true; $("pladd").hidden = true;
   if (location.hash !== "#p") planNewClose();
   if (location.hash === "#p") { openPlan(); return; }
   if (location.hash === "#p/c") { planChat(); return; }
+  if (location.hash === "#d") { openDesk(); return; }
   if (!m) { showList(); return; }
   openTalk(m[1] === "c" ? "chats" : "groups", m[2]);
 }
@@ -3303,8 +3368,8 @@ function fitKbd() {
   // iOS can still leave the box under the keyboard (numbers that lag, or a
   // page it slid): look where the box is once laid out, lift it by what is hidden
   if (vv) requestAnimationFrame(() => {
-    const c = $("composer");
-    if (!c || !c.offsetParent || !c.contains(document.activeElement)) return;
+    const c = [$("composer"), $("dk-bot")].find((x) => x && x.contains(document.activeElement));     // the Desktop's box too
+    if (!c || !c.offsetParent) return;
     const hidden = c.getBoundingClientRect().bottom - (vv.offsetTop + vv.height);
     if (hidden > 2) {
       s.setProperty("--kbb", `${(up ? kb : 0) + hidden}px`);
@@ -3322,6 +3387,264 @@ $("back").onclick = () => { location.hash = ""; };
 $("q").addEventListener("input", loadList);
 $("sb-add").onclick = () => $("add").click();
 $("setbtn").onclick = $("sb-set").onclick = () => openTabitSettings(sheet, closeSheet);    // settings.js
+
+// --- the Desktop (#d): this computer's whole screen as a picture; a tap clicks, the box types.
+// It wakes no AI and posts nothing into a chat. The state is asked once at load and once per
+// open; the picture is asked about once a second only while the view is open and the page is seen.
+// What is typed is a secret: it goes only into the POST body, never into storage or the console.
+let deskOn = false, deskRun = false, deskGen = 0, deskT = 0, deskT2 = 0, deskBusy = false, deskWant = false, deskAbort = null;
+let deskHash = "", deskW = 0, deskUrl = "", deskZoom = 1, deskLast = null, deskQ = Promise.resolve(), deskFrameErr = false;
+let deskPt = null, deskTap = null, deskPtr = "", deskMarkT = 0;
+const DESK_WIDTHS = [640, 960, 1280, 1920];
+// state: 200 with ok:true shows the entry; a 404 or 403 (an older server, or typing off) hides it
+async function deskCheck() {
+  let st = null;
+  try { st = await api("api/desk/state"); } catch (_e) { st = null; }
+  $("deskbtn").hidden = !(st && st.ok === true);
+  return st;
+}
+deskCheck();
+$("deskbtn").onclick = (e) => { e.stopPropagation(); location.hash = "#d"; };      // not a Chats/Groups tab
+$("dk-back").onclick = () => { location.hash = ""; };
+function deskSay(text, kind) { $("dk-msg").textContent = text || ""; $("dk-msg").className = text ? kind || "" : ""; }
+function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = text; $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
+function deskSize(w, h) { if (w > 0 && h > 0) $("dk-pic").style.aspectRatio = `${w} / ${h}`; }
+const deskImeHint = (ime) => (ime && !String(ime).startsWith("xkb:") ? `Desktop input method: ${ime}. Letters may be changed by it; tap IME to switch.` : "");
+async function openDesk() {
+  if (wide.matches) {                      // the list stays beside it
+    if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
+    loadList();
+  } else { clearInterval(listTimer); listTimer = null; }
+  cur = null;
+  $("list").classList.remove("on"); $("talk").classList.remove("on"); $("desk").classList.add("on");
+  deskOn = true; deskRun = false; const gen = ++deskGen;
+  deskSay(""); deskLive("…"); deskFrameErr = false;
+  const st = await deskCheck();
+  if (gen !== deskGen) return;             // closed meanwhile
+  if (!st) { location.hash = ""; return; }  // no Desktop on this server
+  if (!st.ok) { deskSay(st.why || "The desktop is not available.", "err"); deskLive("off"); return; }
+  deskSize(st.w, st.h);
+  deskSay(deskImeHint(st.ime));
+  deskZoomTo(deskZoom, true);
+  deskRun = true; deskFrame();
+}
+function deskStop() {
+  deskGen++; clearTimeout(deskT); clearTimeout(deskT2); deskT = deskT2 = 0; deskBusy = deskWant = false;
+  if (deskAbort) { deskAbort.abort(); deskAbort = null; }
+  clearTimeout(deskPt && deskPt.timer); deskPt = null;          // a tap that still waits is given up
+  if (deskTap) { clearTimeout(deskTap.timer); deskTap = null; }
+}
+function deskClose() {
+  if (!deskOn) return;
+  deskOn = deskRun = false; deskStop();
+  $("desk").classList.remove("on");
+  $("dk-img").removeAttribute("src");
+  if (deskUrl) URL.revokeObjectURL(deskUrl);
+  deskUrl = ""; deskHash = ""; deskW = 0;
+  $("dk-text").value = ""; $("dk-text").blur();        // the secret does not wait in the box
+}
+function deskHide(on) {
+  $("dk-hide").setAttribute("aria-pressed", on ? "true" : "false");
+  $("dk-text").type = on ? "password" : "text";
+  $("dk-hide").title = on ? "what you type is hidden; tap to see it" : "what you type shows; tap to hide it";
+}
+function deskLater(ms) { clearTimeout(deskT); deskT = setTimeout(deskFrame, ms); }
+// after a click or a key: look again soon, and once more when the screen has settled
+function deskSoon() {
+  if (!deskOn) return;
+  deskLater(200);
+  clearTimeout(deskT2); deskT2 = setTimeout(() => deskLater(0), 800);
+}
+// the picture width to ask for: what is shown, in device pixels, rounded up to a step
+function deskWidth() {
+  const need = Math.ceil($("dk-pic").clientWidth * (window.devicePixelRatio || 1));
+  return DESK_WIDTHS.find((w) => w >= need) || DESK_WIDTHS[DESK_WIDTHS.length - 1];
+}
+// one picture at a time; a 204 keeps the one shown
+async function deskFrame() {
+  deskT = 0;
+  if (!deskRun || document.hidden) return;
+  if (deskBusy) { deskWant = true; return; }
+  const gen = deskGen, t0 = Date.now(), w = deskWidth();
+  if (w !== deskW) { deskW = w; deskHash = ""; }     // a new size: a new picture, not a 204
+  deskBusy = true; deskAbort = new AbortController();
+  let wait = 1000, url = "";
+  try {
+    const res = await fetch(`api/desk/frame?w=${w}&have=${encodeURIComponent(deskHash)}`, { signal: deskAbort.signal, cache: "no-store" });
+    if (gen !== deskGen) return;
+    if (res.status === 200 || res.status === 204) {
+      const size = /^(\d+)x(\d+)$/.exec(res.headers.get("X-Desk-Size") || "");
+      if (size) deskSize(+size[1], +size[2]);
+      if (res.status === 200) {
+        url = URL.createObjectURL(await res.blob());
+        const pic = new Image(); pic.src = url;
+        await pic.decode().catch(() => {});            // swap in a picture that is ready: no blink
+        if (gen !== deskGen) return;
+        $("dk-img").src = url;
+        if (deskUrl) URL.revokeObjectURL(deskUrl);
+        deskUrl = url; url = "";
+        deskHash = res.headers.get("X-Desk-Hash") || "";
+      }
+      if (deskFrameErr) { deskFrameErr = false; deskSay(""); }
+      deskLive("live", "ready");
+    } else {
+      const out = await res.json().catch(() => ({}));
+      if (gen !== deskGen) return;
+      deskFrameErr = true; deskSay(out.error || `HTTP ${res.status}`, "err"); deskLive("stopped", "exited"); wait = 3000;
+    }
+  } catch (_e) {
+    if (gen !== deskGen) return;
+    deskLive("offline", "waiting"); wait = 3000;
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    if (gen === deskGen) { deskBusy = false; deskAbort = null; }
+  }
+  if (!deskRun || document.hidden) return;
+  const next = deskWant ? 0 : Math.max(300, wait - (Date.now() - t0));
+  deskWant = false;
+  if (!deskT) deskLater(next);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!deskRun) return;
+  if (document.hidden) { deskStop(); deskLive("paused", "waiting"); } else deskFrame();
+});
+// input, one POST at a time and in order; an error shows in the view.
+// A tap must never land late, on a screen that has changed since: each POST has a time
+// limit, and one that waited too long behind another (or until the view was left) is dropped.
+const DESK_POST_MS = 8000, DESK_OLD_MS = 4000;
+let deskCut = 0;                          // inputs asked up to this moment are dropped
+// An input failed or came too late. What was asked behind it is dropped with it: those taps
+// were made for a screen that is not there any more (a password must not go to another window).
+function deskFail(text, kind) { deskCut = Date.now(); if (deskOn) deskSay(text, kind); }
+function deskPost(path, body) {
+  const at = Date.now(), gen = deskGen;
+  const run = deskQ.then(async () => {
+    if (at <= deskCut) return null;
+    if (gen !== deskGen) { deskFail("Not sent: you had left this page.", "warn"); return null; }
+    if (Date.now() - at > DESK_OLD_MS) { deskFail("Not sent: the connection was too slow. Look at the screen, then try again.", "warn"); return null; }
+    let out = null;
+    const stop = new AbortController(), limit = setTimeout(() => stop.abort(), DESK_POST_MS);
+    try {
+      const res = await fetch("api/desk/" + path, { method: "POST", signal: stop.signal,
+        headers: { "Content-Type": "application/json", "X-Tabit": "1" }, body: JSON.stringify(body) });
+      out = await res.json().catch((e) => { if (e.name === "AbortError") throw e; return {}; });
+      if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    } catch (e) {
+      out = null;
+      deskFail(e.name === "AbortError" ? "No answer from the computer. It may have got that or not: look at the screen first." : e.message, "err");
+    } finally { clearTimeout(limit); }
+    if (gen === deskGen) deskSoon();
+    return out;
+  });
+  deskQ = run;
+  return run;
+}
+// zoom 1x (the width), 2x, 3x, keeping the middle of what is shown
+function deskZoomTo(z, keep) {
+  z = Math.max(1, Math.min(3, z));
+  const a = $("dk-area"), p = $("dk-pic");
+  const cx = (a.scrollLeft + a.clientWidth / 2) / (p.offsetWidth || 1), cy = (a.scrollTop + a.clientHeight / 2) / (p.offsetHeight || 1);
+  deskZoom = z; p.style.width = z * 100 + "%";
+  if (!keep) { a.scrollLeft = cx * p.offsetWidth - a.clientWidth / 2; a.scrollTop = cy * p.offsetHeight - a.clientHeight / 2; }
+  $("dk-out").disabled = z <= 1; $("dk-in").disabled = z >= 3;
+  if (!keep && deskOn && deskWidth() !== deskW) deskLater(0);     // a sharper picture for the new size
+}
+$("dk-out").onclick = () => deskZoomTo(deskZoom - 1);
+$("dk-in").onclick = () => deskZoomTo(deskZoom + 1);
+// where a point of the page falls on the whole screen, 0..1; null off the picture
+function deskAt(cx, cy) {
+  const r = $("dk-pic").getBoundingClientRect();
+  const x = (cx - r.left) / r.width, y = (cy - r.top) / r.height;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x: +x.toFixed(4), y: +y.toFixed(4) } : null;
+}
+function deskClick(p, button, count) {
+  if (!p) return;
+  deskLast = p;
+  const m = $("dk-mark");
+  m.style.left = p.x * 100 + "%"; m.style.top = p.y * 100 + "%";
+  m.classList.toggle("r", button === 3); m.classList.add("on");
+  clearTimeout(deskMarkT); deskMarkT = setTimeout(() => m.classList.remove("on"), 1000);
+  deskPost("tap", { x: p.x, y: p.y, button, count });
+}
+// a tap clicks, two quick taps double-click, a still press of 500 ms right-clicks;
+// a drag or a scroll clicks nothing
+function deskCancel() { if (deskPt) { clearTimeout(deskPt.timer); deskPt = null; } }
+$("dk-pic").addEventListener("pointerdown", (e) => {
+  deskPtr = e.pointerType;
+  if (!e.isPrimary) { deskCancel(); if (deskTap) { clearTimeout(deskTap.timer); deskTap = null; } return; }    // two fingers click nothing
+  if (e.button !== 0) return;
+  deskCancel();
+  const pt = { x: e.clientX, y: e.clientY, p: deskAt(e.clientX, e.clientY) };
+  pt.timer = setTimeout(() => {
+    if (deskPt !== pt) return;
+    deskPt = null;
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_e) {} }
+    deskClick(pt.p, 3, 1);
+  }, 500);
+  deskPt = pt;
+});
+$("dk-pic").addEventListener("pointermove", (e) => {
+  if (deskPt && Math.hypot(e.clientX - deskPt.x, e.clientY - deskPt.y) > 10) deskCancel();
+});
+$("dk-pic").addEventListener("pointerup", (e) => {
+  if (!deskPt || !e.isPrimary) return;
+  const p = deskPt.p; deskCancel();
+  if (!p) return;
+  if (deskTap) {
+    clearTimeout(deskTap.timer);
+    const first = deskTap; deskTap = null;
+    const r = $("dk-pic").getBoundingClientRect();
+    if (Math.hypot((p.x - first.p.x) * r.width, (p.y - first.p.y) * r.height) < 30) { deskClick(first.p, 1, 2); return; }
+    deskClick(first.p, 1, 1);
+  }
+  const tap = { p };
+  tap.timer = setTimeout(() => { if (deskTap === tap) { deskTap = null; deskClick(p, 1, 1); } }, 260);
+  deskTap = tap;
+});
+for (const ev of ["pointercancel", "pointerleave"]) $("dk-pic").addEventListener(ev, deskCancel);
+$("dk-area").addEventListener("scroll", deskCancel, { passive: true });
+// the page's own long-press menu stays out of the Desktop; a mouse's right button right-clicks
+$("desk").addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+$("desk").addEventListener("contextmenu", (e) => {
+  if (e.target.closest("input")) return;         // the box keeps its own menu (paste)
+  e.preventDefault(); e.stopPropagation();
+  if (deskPtr === "mouse" && e.target.closest("#dk-pic")) deskClick(deskAt(e.clientX, e.clientY), 3, 1);
+});
+$("dk-keys").addEventListener("mousedown", (e) => e.preventDefault());     // the box keeps focus (and the keyboard)
+$("dk-keys").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.dy) { const p = deskLast || { x: 0.5, y: 0.5 }; deskPost("scroll", { x: p.x, y: p.y, dy: +b.dataset.dy }); return; }
+  deskPost("key", { key: b.dataset.k, mods: b.dataset.m ? b.dataset.m.split(" ") : [] }).then((out) => { if (out && typeof out.ime === "string" && out.ime) deskSay(deskImeHint(out.ime)); });
+};
+const deskPressed = (id) => $(id).getAttribute("aria-pressed") === "true";
+for (const id of ["dk-hide", "dk-ent"]) {
+  $(id).addEventListener("mousedown", (e) => e.preventDefault());
+  $(id).onclick = () => {
+    if (id === "dk-hide") deskHide(!deskPressed(id));
+    else $(id).setAttribute("aria-pressed", deskPressed(id) ? "false" : "true");
+  };
+}
+async function deskType() {
+  const box = $("dk-text"), text = box.value, enter = deskPressed("dk-ent"), hidden = deskPressed("dk-hide"), gen = deskGen;
+  if (!text && !enter) return;
+  box.value = "";
+  if (text) {
+    const out = await deskPost("type", { text });
+    if (!out) return;
+    const missed = [...String(out.missed || "")];
+    deskSay([missed.length ? (hidden ? `No key for ${missed.length} character${missed.length > 1 ? "s" : ""}.` : `No key for: ${missed.join(" ")}.`) : "",
+      missed.length && enter ? "Enter was not pressed." : "",
+      deskImeHint(out.ime)].filter(Boolean).join(" "), missed.length ? "warn" : "");
+    if (missed.length) return;            // typed short: Enter would send a wrong password
+    if (gen !== deskGen) return;          // the view was left while it typed: no Enter after the fact
+  }
+  if (enter) deskPost("key", { key: "enter", mods: [] });
+}
+$("dk-send").addEventListener("mousedown", (e) => e.preventDefault());
+$("dk-send").onclick = deskType;
+$("dk-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !ime(e)) { e.preventDefault(); deskType(); }
+});
 
 // --- the planner (#p): your own to-dos and dates in one file; a chat you pick keeps it
 let plan = null, planSeen = "", planTimer = null, planDoneOpen = false;

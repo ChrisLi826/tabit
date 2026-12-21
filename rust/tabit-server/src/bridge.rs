@@ -1,6 +1,7 @@
 //! Decoupled bridge interface between `tabit-server` (HTTP / Chat / SSE)
 //! and the desktop GUI or headless test harness.
 
+use crate::desk::{DeskFrame, DeskInput};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -55,6 +56,31 @@ pub trait TabitBridge: Send + Sync {
     fn render_svg_png(&self, _svg_bytes: &[u8], _size: i32) -> Option<Vec<u8>> {
         None
     }
+
+    /// Desktop view (`/api/desk/*`): None when it can be used now, else the
+    /// reason the page shows (switch off, Wayland, no input library).
+    fn desk_why(&self) -> Option<String> {
+        Some(crate::desk::NOT_HERE.to_string())
+    }
+
+    /// `GET /api/desk/state`: the screen size in device pixels and the input
+    /// method's name; 0 and "" when unknown.
+    fn desk_info(&self) -> (i32, i32, String) {
+        (0, 0, String::new())
+    }
+
+    /// The whole screen as JPEG, scaled to `width` (at least 320; no wider
+    /// than the screen is the bridge's to clamp). Err: (status, reason).
+    fn desk_frame(&self, _width: i32) -> Result<DeskFrame, (u16, String)> {
+        Err((403, crate::desk::NOT_HERE.to_string()))
+    }
+
+    /// Send a tap, scroll, text or key to the screen. Ok: the typed chars
+    /// the keyboard layout has no key for. Err: (status, reason), never the
+    /// typed text.
+    fn desk_input(&self, _input: &DeskInput) -> Result<String, (u16, String)> {
+        Err((403, crate::desk::NOT_HERE.to_string()))
+    }
 }
 
 pub mod mock {
@@ -103,6 +129,15 @@ pub mod mock {
         pub screen_ansi: Mutex<HashMap<String, String>>,
         /// How many times `screen_ansi` was asked.
         pub screen_ansi_asks: Mutex<usize>,
+        /// Why the desktop view cannot be used; None: it can. Off at first,
+        /// as the setting.
+        pub desk_why: Mutex<Option<String>>,
+        /// The picture every frame gives (a 1920x1080 screen).
+        pub desk_jpeg: Mutex<Vec<u8>>,
+        /// Every frame width asked.
+        pub desk_frames: Mutex<Vec<i32>>,
+        /// Every input sent.
+        pub desk_inputs: Mutex<Vec<DeskInput>>,
     }
 
     /// The tab ops the chat list asks for its usage meters, logins and model lists.
@@ -158,6 +193,10 @@ pub mod mock {
                 tab_logins: Mutex::new(HashMap::new()),
                 screen_ansi: Mutex::new(HashMap::new()),
                 screen_ansi_asks: Mutex::new(0),
+                desk_why: Mutex::new(Some("the desktop view is off (Settings > Remote)".to_string())),
+                desk_jpeg: Mutex::new(vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]),
+                desk_frames: Mutex::new(Vec::new()),
+                desk_inputs: Mutex::new(Vec::new()),
             })
         }
     }
@@ -465,6 +504,29 @@ pub mod mock {
 
         fn planner_conf(&self) -> PathBuf {
             self.planner_json.clone()
+        }
+
+        fn desk_why(&self) -> Option<String> {
+            self.desk_why.lock().unwrap().clone()
+        }
+
+        fn desk_info(&self) -> (i32, i32, String) {
+            (1920, 1080, "xkb:us::eng".to_string())
+        }
+
+        fn desk_frame(&self, width: i32) -> Result<DeskFrame, (u16, String)> {
+            self.desk_frames.lock().unwrap().push(crate::desk::clamp_width(width, 1920));
+            Ok(DeskFrame { jpeg: self.desk_jpeg.lock().unwrap().clone(), screen_w: 1920, screen_h: 1080 })
+        }
+
+        /// Typing misses what is past Latin-1, as a US layout would.
+        fn desk_input(&self, input: &DeskInput) -> Result<String, (u16, String)> {
+            let missed = match input {
+                DeskInput::Type { text } => text.chars().filter(|c| crate::desk::char_keysym(*c).is_none_or(|k| k > 0xff)).collect(),
+                _ => String::new(),
+            };
+            self.desk_inputs.lock().unwrap().push(input.clone());
+            Ok(missed)
         }
     }
 }

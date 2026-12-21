@@ -5514,6 +5514,25 @@ mod tests {
     }
 
     #[test]
+    fn remote_settings_cannot_turn_on_the_desktop_view() {
+        // the desktop view's switch is the Settings dialog's alone: alone or
+        // next to a good key, the phone's `set` is refused (400) whole
+        let patch = |pairs: &[(&str, Value)]| {
+            let mut m = Map::new();
+            for (k, v) in pairs {
+                m.insert((*k).into(), v.clone());
+            }
+            validate_remote_settings_patch(&m)
+        };
+        assert!(patch(&[("ai_use_tmux", json!(true))]));
+        for v in [json!(true), json!(false), json!("true"), json!(1)] {
+            assert!(!patch(&[("remote_desk", v.clone())]), "{v}");
+            assert!(!patch(&[("ai_use_tmux", json!(true)), ("remote_desk", v)]));
+        }
+        assert!(!patch(&[("remote_send", json!(true))]));
+    }
+
+    #[test]
     fn a_new_tab_goes_under_the_focused_one() {
         let mut v = vec!["a", "b", "c", "new"];
         move_last_after(&mut v, Some(0));

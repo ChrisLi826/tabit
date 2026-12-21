@@ -7,6 +7,7 @@ mod ai_monitor;
 mod ai_sessions;
 mod app;
 mod bridge_impl;
+mod desk;
 mod groups_ui;
 mod remote_panel;
 mod remote_setup;

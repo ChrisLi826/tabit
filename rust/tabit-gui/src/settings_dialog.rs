@@ -777,7 +777,15 @@ where
          (.ssh, .gnupg, *.key, .env ...).",
         flag("remote_files", false),
     );
-    for w in [chk_send, chk_files] {
+    let chk_desk = check(
+        "Allow the desktop view (see and control this screen from Tabit Chat)",
+        "Tabit Chat can then show this computer's whole screen and send it taps, scrolls, text and keys: for when you \
+         must sign in again somewhere while away. It also needs typing into tabs. The page cannot turn this on; but \
+         typing into tabs already gives the phone a shell on this computer, so this is no hard wall. X11 sessions \
+         only. Off by default.",
+        flag("remote_desk", false),
+    );
+    for w in [chk_send, chk_files, chk_desk] {
         unsafe {
             uf::gtk_widget_set_margin_start(w, 22);
             gtk_widget_set_sensitive(w, i32::from(flag("remote_enabled", false)));
@@ -996,7 +1004,7 @@ where
             vec![ai_fresh, chk_tmux, chk_notify, hrow("Notification urgency:", urgency, true), chk_psi, ai_bypass, acct_box],
         ),
         ("Remote", {
-            let mut v = vec![chk_rem, chk_send, chk_files, remote_box];
+            let mut v = vec![chk_rem, chk_send, chk_files, chk_desk, remote_box];
             v.extend(pending_link);
             v.extend(local_link);
             v.extend([remote_note, uploads.lbl, uploads.row]);
@@ -1082,6 +1090,7 @@ where
         patch.insert("remote_enabled".into(), json!(on(chk_rem)));
         patch.insert("remote_send".into(), json!(on(chk_send)));
         patch.insert("remote_files".into(), json!(on(chk_files)));
+        patch.insert("remote_desk".into(), json!(on(chk_desk)));
         let ch = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
         if !ch.is_empty() {
             patch.insert("update_channel".into(), json!(ch));

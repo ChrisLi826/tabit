@@ -9,6 +9,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::Mutex;
 use std::time::Duration;
 use tabit_core::config::{config_dir, load_settings};
+use tabit_server::desk::{DeskFrame, DeskInput};
 use tabit_server::TabitBridge;
 use tabit_vte::events::idle_add;
 use tabit_vte::gtk::render_svg_to_png;
@@ -622,6 +623,31 @@ impl TabitBridge for GtkTabitBridge {
         let res = Self::dispatch_on_idle(move || render_svg_to_png(&owned, size)).ok()?;
         self.png_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, res.clone());
         res
+    }
+
+    /// The desktop view's own switch, which only the Settings dialog sets.
+    /// The X connection is made the first time it is on, on the GTK thread.
+    fn desk_why(&self) -> Option<String> {
+        let s = load_settings(&config_dir().join("settings.json"));
+        if !s.get("remote_desk").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Some(crate::desk::WHY_OFF.to_string());
+        }
+        crate::desk::ensure(|| Self::dispatch_on_idle(crate::desk::open_display).unwrap_or_else(Err)).err()
+    }
+
+    fn desk_info(&self) -> (i32, i32, String) {
+        crate::desk::info()
+    }
+
+    fn desk_frame(&self, width: i32) -> Result<DeskFrame, (u16, String)> {
+        match Self::dispatch_on_idle(move || crate::desk::grab_jpeg(width)) {
+            Ok(Ok(f)) => Ok(f),
+            Ok(Err(e)) | Err(e) => Err((503, e)),
+        }
+    }
+
+    fn desk_input(&self, input: &DeskInput) -> Result<String, (u16, String)> {
+        crate::desk::send(input)
     }
 }
 
