@@ -37,6 +37,8 @@ pub fn clamp_line_spacing(val: f64) -> f64 {
 }
 
 /// Compute VTE grid `(cols, rows)` from widget allocation and cell metrics.
+/// The 2 px are VTE's own padding (1 px a side); `VteTerminal::grid_in`
+/// takes off what the theme adds.
 pub fn compute_grid_size(
     alloc_w: i32,
     alloc_h: i32,
@@ -490,6 +492,12 @@ impl VteTerminal {
 
     pub fn char_height(&self) -> c_long {
         unsafe { vte_terminal_get_char_height(self.ptr) }
+    }
+
+    /// The grid that fits a widget of this size, the theme's padding off.
+    pub fn grid_in(&self, alloc_w: i32, alloc_h: i32) -> Option<TermSize> {
+        let (px, py) = gtk::padding_of(self.ptr);
+        compute_grid_size(alloc_w - (px - 2).max(0), alloc_h - (py - 2).max(0), self.char_width(), self.char_height())
     }
 
     /// Feed raw terminal output bytes (VT/ANSI/UTF-8) directly into VTE buffer.
@@ -979,9 +987,7 @@ impl TerminalPane {
             let Some(t) = t_weak.upgrade() else {
                 return;
             };
-            let cw = t.char_width();
-            let ch = t.char_height();
-            if let Some(sz) = compute_grid_size(alloc.width, alloc.height, cw, ch) {
+            if let Some(sz) = t.grid_in(alloc.width, alloc.height) {
                 let prev = grid_cell.get();
                 if prev != (sz.cols, sz.rows) {
                     grid_cell.set((sz.cols, sz.rows));

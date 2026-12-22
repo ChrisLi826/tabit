@@ -71,7 +71,7 @@ fn normalize_pattern_for_rust(pat: &str) -> String {
     // Only tabit_chrome.toml uses `(?=\s)` after a spinner glyph; since match
     // offsets are never sliced, matching the following whitespace char directly
     // has identical boolean semantics for single/multi-line bottom screens.
-    pat.replace(r"(?=\s)", r"\s")
+    pat.replace(r"(?=\s)", r"\s").replace(r"\b", r"(?-u:\b)")
 }
 
 fn compile_joined(patterns: &[&str], multiline: bool) -> Result<Regex, regex::Error> {
@@ -618,12 +618,13 @@ fn heuristic_idle_lines(text: &str) -> bool {
         return true;
     }
     let tail = lines[lines.len().saturating_sub(8)..].join("\n");
-    let re = RegexBuilder::new(
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| RegexBuilder::new(
         r"(?:^|\n)\s*[❯›]\s*$|(?:^|\n)\s*[❯›]\s+|(?:^|\n)Human:\s*$|(?:^|\n)>\s*$|(?:^|\n)\s*$",
     )
     .multi_line(true)
     .build()
-    .unwrap();
+    .unwrap());
     re.is_match(&tail)
 }
 
@@ -660,16 +661,18 @@ pub fn heuristic_fallback(
         return "blocked".to_string();
     }
 
-    let action_or_esc = RegexBuilder::new(r"\bactioning\b|esc to interrupt")
+    static A: OnceLock<Regex> = OnceLock::new();
+    static B: OnceLock<Regex> = OnceLock::new();
+    let action_or_esc = A.get_or_init(|| RegexBuilder::new(r"(?-u:\b)actioning(?-u:\b)|esc to interrupt")
         .case_insensitive(true)
         .dot_matches_new_line(true)
         .build()
-        .unwrap();
-    let action_esc_spinner = RegexBuilder::new(r"\bactioning\b|esc to interrupt|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
+        .unwrap());
+    let action_esc_spinner = B.get_or_init(|| RegexBuilder::new(r"(?-u:\b)actioning(?-u:\b)|esc to interrupt|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
         .case_insensitive(true)
         .dot_matches_new_line(true)
         .build()
-        .unwrap();
+        .unwrap());
 
     if turn_done && !action_or_esc.is_match(&bottom) {
         return "idle".to_string();

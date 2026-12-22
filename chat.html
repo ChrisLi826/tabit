@@ -27,6 +27,7 @@
   }
   html, body { height: 100%; margin: 0; background: var(--bg); -webkit-tap-highlight-color: transparent; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }      /* a class that sets display must not bring a hidden thing back */
   body { color: var(--fg); font: calc(16px * var(--fs, 1))/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased;
          display: flex; flex-direction: column; overflow: hidden; padding: var(--kbt, 0px) 0 var(--kbb, 0px); }
   button, select, input, textarea { font: inherit; color: inherit; }
@@ -252,11 +253,12 @@
   }
 
   /* the conversation */
-  #msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 10px;
+  #msgs { flex: 1; min-height: 0; overflow-y: scroll;      /* always: "auto" lays the whole chat out again at each key typed */
+          padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 10px;
           overscroll-behavior: contain; }
   .b { max-width: 88%; padding: 10px 14px; border-radius: 20px; overflow-wrap: anywhere; animation: pop .18s ease-out; }
   @keyframes pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-  .b.me { align-self: flex-end; background: linear-gradient(135deg, #6f97f2, #8f78f0); color: #fff; border-bottom-right-radius: 6px;
+  .b.me { align-self: flex-end; background: linear-gradient(135deg, #466dd0, #6f57d3); color: #fff; border-bottom-right-radius: 6px;
           white-space: pre-wrap; box-shadow: 0 2px 10px #6f97f233; }
   .b.ai { align-self: flex-start; background: var(--panel); border-bottom-left-radius: 6px; max-width: 94%; }
   .who { font-size: calc(12px * var(--fs, 1)); font-weight: 600; margin-bottom: 2px; }
@@ -264,6 +266,7 @@
   .b .ts { margin-top: 4px; font-size: calc(11px * var(--fs, 1)); opacity: .55; text-align: right; }
   .b .rp { display: none; margin-top: 6px; padding: 3px 12px; font-size: calc(12px * var(--fs, 1)); border-radius: 12px; border: 0; background: #ffffff22; color: inherit; }
   .b.queued { opacity: .6; border: 1px dashed #ffffff88; }
+  body:not(.light):not(.metro) .b.me.queued { background: #262b45; opacity: 1; }
   .b.queued .qn { margin-top: 6px; font-size: calc(12px * var(--fs, 1)); opacity: .9; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; white-space: normal; }
   .b.queued .unq { padding: 3px 12px; font-size: calc(12px * var(--fs, 1)); border-radius: 12px; border: 0; background: #ffffff33; color: inherit; }
   .b.sel .rp { display: block; } .b:hover .rp { display: block; }
@@ -344,9 +347,13 @@
   .ask details { margin-bottom: 8px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   .ask details pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: calc(12.5px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; }
   .ask .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .ask .row button { flex: 1; min-width: 90px; }
+  .ask .row button { flex: 1; min-width: 90px; min-height: 44px; }
+  .ask .row [data-act="always"] { order: 3; flex: 1 0 100%; }       /* its long name gets a line of its own */
   .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
-  .ask .opts button.on { background: var(--blue); color: #111; border: 0; }
+  .ask .opts button { text-align: left; min-height: 44px; }
+  .ask .opts button small { display: block; font-size: calc(13px * var(--fs, 1)); line-height: 1.35; color: var(--dim); font-weight: 400; }
+  .ask .opts button.on small { color: inherit; opacity: .8; }
+  .ask .opts button.on { background: var(--blue); color: #111; border-color: transparent; }
   .ask .opts[data-multi] button::before { content: "☐ "; }
   .ask .opts[data-multi] button.on::before { content: "☑ "; }
   .ask .q { font-weight: 600; margin-top: 6px; white-space: pre-line; }
@@ -371,12 +378,13 @@
   #older { align-self: center; }
   /* scrolled up: your message the replies at the top answer, top right */
   #pin { position: fixed; z-index: 5; display: none; max-width: min(360px, 70vw); padding: 6px 12px; border: 0; border-radius: 14px;
-         background: linear-gradient(135deg, #6f97f2, #8f78f0); color: #fff; text-align: left; font-size: calc(13px * var(--fs, 1));
+         background: linear-gradient(135deg, #466dd0, #6f57d3); color: #fff; text-align: left; font-size: calc(13px * var(--fs, 1));
          box-shadow: 0 4px 14px #0008; cursor: pointer; opacity: .96; }
   #pin .pw { display: block; font-size: calc(11px * var(--fs, 1)); font-weight: 600; opacity: .8; }
   #pin .pt { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   /* in the composer: just above it, its right edge on the send button's */
-  #jump { position: absolute; right: 10px; bottom: calc(100% + 10px); width: 40px; height: 40px; padding: 0; border-radius: 50%; display: none; box-shadow: 0 4px 14px #0008; }
+  #jump { position: absolute; right: 10px; bottom: calc(100% + 10px); width: 40px; height: 40px; padding: 0; border-radius: 99px; display: none; box-shadow: 0 4px 14px #0008; }
+  #jump.new { width: auto; padding: 0 14px; background: var(--blue); border-color: transparent; color: #0b0d17; font-weight: 600; }
   #conn { font-size: calc(12px * var(--fs, 1)); text-align: center; color: var(--yellow); padding: 2px; display: none; flex: none; }
 
   /* typing */
@@ -456,9 +464,9 @@
   #sheet .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   #sheet .row button { flex: 1; padding: 10px; }
   #sheet .go { background: var(--blue); color: #111; border: 0; font-weight: 600; }
-  #sheet .pathline { display: flex; gap: 8px; align-items: center; }
+  #sheet .pathline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   #sheet .pathline input { flex: 1; min-width: 0; }
-  #sheet .pathline select { flex: none; width: auto; }
+  #sheet .pathline select { flex: 0 1 auto; width: auto; min-width: 0; }
   #sheet .pathline button { flex: none; padding: 9px 12px; }
   #sheet .acct { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: calc(14px * var(--fs, 1)); }
   #sheet .acct span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -557,6 +565,10 @@
   #usage .u { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 3px 0; }
   #usage .u + .u { border-top: 1px solid var(--line); }
   #usage .who { flex: 1 0 9em; font-weight: 600; }
+  /* classic: the name on its own line, its limits side by side under it, in line with the next account's */
+  body:not(.metro) #usage .who { flex: 1 0 100%; }
+  body:not(.metro) #usage .w { flex: 1; }
+  body:not(.metro) #usage .bar { flex: 1; width: auto; }
   #usage .w { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); white-space: nowrap; }
   #usage .bar { width: 34px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
   #usage .bar i { display: block; height: 100%; background: var(--green); }
@@ -840,6 +852,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-rows: max-content;
+    grid-auto-flow: row dense;               /* a wide tile leaves no hole before it */
     gap: 8px;
     padding: 6px 14px calc(20px + env(safe-area-inset-bottom));
     align-content: start;
@@ -878,37 +891,46 @@
   body.metro .card.mtile.sel { outline: 3px solid var(--ring-c); outline-offset: -3px; background: var(--tc, #0078d7); }
   /* a working tile: dots running round all four edges. The open chat's
      tile turns it over: a frame, its dots in the tile's own colour */
-  @property --wp-a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
-  body.metro .card.mtile.st-working .wp-dots { display: none; }
   body.metro .card.mtile.sel.st-working {
     outline: none;
     box-shadow: inset 0 0 0 3px var(--ring-c);
   }
-  body.metro .card.mtile.sel.st-working::after { --wp-c: var(--tc, #0078d7); }
-  body.metro .card.mtile.st-working::after,
-  body.metro :is(.m-hav, .m-mgr-tile).st-working::after,
-  body.metro #plfab.st-working:not(.open)::after {
+  body.metro .card.mtile.sel.st-working .wp-ring { --wp-c: var(--tc, #0078d7); }
+  /* the frame is a mask that stays still; the square inside it turns, which the
+     browser does without drawing the page again (turning the gradient itself
+     cost a quarter of a phone's processor, all the time) */
+  .wp-ring { display: none; }
+  body.metro .wp-ring {
+    display: block;
     --wp-c: var(--ring-c);
-    content: "";
     position: absolute;
     inset: 0;
     padding: 3px;
-    background: conic-gradient(from var(--wp-a),
-      color-mix(in srgb, var(--wp-c) 52%, transparent) 0deg 18deg, transparent 18deg 28deg,
-      color-mix(in srgb, var(--wp-c) 78%, transparent) 28deg 46deg, transparent 46deg 56deg,
-      var(--wp-c) 56deg 74deg, transparent 74deg);
+    overflow: hidden;
+    container-type: size;
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     -webkit-mask-composite: xor;
     mask-composite: exclude;
-    animation: wpRing 2.4s linear var(--ring-off, 0ms) infinite;
     pointer-events: none;
     z-index: 3;
   }
-  @keyframes wpRing { to { --wp-a: 360deg; } }
+  body.metro .wp-ring::before {
+    content: "";
+    position: absolute;
+    left: 50%; top: 50%;
+    width: calc(145cqmax + 9px); height: calc(145cqmax + 9px);
+    translate: -50% -50%;
+    background: conic-gradient(
+      color-mix(in srgb, var(--wp-c) 52%, transparent) 0deg 18deg, transparent 18deg 28deg,
+      color-mix(in srgb, var(--wp-c) 78%, transparent) 28deg 46deg, transparent 46deg 56deg,
+      var(--wp-c) 56deg 74deg, transparent 74deg);
+    animation: wpTurn 2.4s linear var(--ring-off, 0ms) infinite;
+  }
+  @keyframes wpTurn { to { rotate: 360deg; } }
+  body.metro #plfab.open .wp-ring { display: none; }
   /* thinner on the small squares; a whole pixel, since a half one draws
      1px on some edges and 2px on others */
-  body.metro :is(.m-hav, .m-mgr-tile).st-working::after,
-  body.metro #plfab.st-working:not(.open)::after { padding: 2px; }
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .wp-ring { padding: 2px; }
   body.metro .card.mtile.st-asleep {
     background: #1c1c1c;
     color: #b8b8b8;
@@ -1046,37 +1068,11 @@
     0%, 100% { transform: scale(.75); opacity: .55; }
     50% { transform: scale(1.15); opacity: 1; }
   }
-  body.metro .wp-dots {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 3px;
-    overflow: hidden;
-    z-index: 3;
-    pointer-events: none;
-  }
-  body.metro .wp-dots span {
-    position: absolute;
-    top: 0;
-    width: 26px;
-    height: 3px;
-    background: #ffffff;
-    animation: wpSweep 1.8s var(--wp-off, 0ms) infinite cubic-bezier(.4, 0, .2, 1);
-  }
-  body.metro .wp-dots span:nth-child(2) { animation-delay: calc(var(--wp-off, 0ms) - 1620ms); opacity: .78; }
-  body.metro .wp-dots span:nth-child(3) { animation-delay: calc(var(--wp-off, 0ms) - 1440ms); opacity: .52; }
-  @keyframes wpSweep {
-    0% { left: -20%; }
-    55% { left: 45%; }
-    100% { left: 105%; }
-  }
   @media (prefers-reduced-motion: reduce) {
     body.metro .bg-spinner::before,
     body.metro .bg-spinner::after,
-    body.metro .wp-dots span,
     body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin { animation: none; }
-    body.metro :is(.card.mtile, .m-hav, .m-mgr-tile, #plfab).st-working::after { animation: none; }
+    body.metro .wp-ring::before { animation: none; }
   }
 
   body.metro .t-body {
@@ -1226,6 +1222,9 @@
   }
   body.metro #jump { border-radius: 0; background: #141414; border: 1px solid #333333; color: #ffffff;
                      width: calc(22px * var(--fs, 1) + 22px); height: calc(22px * var(--fs, 1) + 22px); box-shadow: none; }
+  body.metro #jump.new { width: auto; background: var(--tc, #0078d7); border-color: transparent; color: #ffffff; }
+  body.metro :is(.tool summary, .tool[open] summary, .tool pre, .b pre, .b code, .b .code .cp, .ask pre, #atlist, #atlist button, .ctag, #scr, #scr pre, #scr button, #exitedbar, #rcancel, #ghost kbd) { border-radius: 0; }
+  body.metro .ask button.danger { background: #e51400; color: #ffffff; }
   body.metro #chips button { border-radius: 0; }
   body.metro #replybar,
   body.metro #exitedbar button { border-radius: 0; }
@@ -2143,20 +2142,27 @@
   body.metro.light { --bg: #ffffff; --panel: #f2f2f2; --line: #dddddd; --fg: #111111; --dim: rgba(0, 0, 0, 0.6); --glass: #ffffffee; }
   body.light :is(.mtile, .b.me, #pin, #plfab, .m-hav, .m-prof-tile, .m-mgr-tile) { --fg: #ffffff; --dim: rgba(255, 255, 255, 0.68); }
   body.metro.light #pltoday { --fg: #ffffff; --dim: rgba(255, 255, 255, 0.68); }
-  html:has(body.light), html:has(body.light) * { scrollbar-color: #c4c8d4 transparent; }
+  /* no :has() here: with it every new message made the browser style the whole page again */
+  body.light, body.light * { scrollbar-color: #c4c8d4 transparent; }
   /* classic */
   body.light #q { background: #e9ebf2; }
-  body.light #tabs button.on { background: #ffffff; box-shadow: 0 1px 4px #0002; }
+  body.light:not(.metro) #tabs button.on { background: #ffffff; box-shadow: 0 1px 4px #0002; }
   body.light .card:hover { background: #0000000a; }
   body.light .card.sel { background: #e3e8f8; }
   body.light .card .av .dot { border-color: var(--bg); }
   body.light .card.sel .av .dot { border-color: #e3e8f8; }
-  body.light .card .sub.last { color: #4a5068; }
+  body.light .card .sub.last:not(.st-wait) { color: #4a5068; }
   body.light #composer { background: linear-gradient(to top, var(--bg) 70%, #f5f6fa00); }
   body.light .b.ai { box-shadow: 0 1px 2px #0000001a; }
+  /* a message that waits is pale here, so its ink is dark */
+  body.light .b.me.queued { color: #1d2130; opacity: 1; box-shadow: none; }
+  body.light:not(.metro) .b.me.queued { background: #e3e8f8; border-color: #0000004d; }
+  body.light .b.queued .unq { background: #00000014; }
+  body.light .b.ai .rp { background: #0000000d; }
+  body.light button.danger:not(.ctx-item) { color: #ffffff; }
   body.light .b.ai b { color: #000000; }
-  body.light .b.ai code { color: #4b3fc7; }
-  body.light .b code { background: #0000000d; }
+  body.light .b.ai :not(pre) > code { color: #4b3fc7; }
+  body.light .b :not(pre) > code { background: #0000000d; }
   body.light :is(.b pre, #scr pre, .tool pre) { background: #f0f2f7; color: var(--fg); }
   body.light .b :is(th, td) { border-color: #d0d4e0; }
   @media (min-width: 900px) {
@@ -2172,7 +2178,7 @@
   body.metro.light #list { border-right-color: #e2e2e2; }
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.35); }
   body.metro.light #tabs button.on { color: #111111; }
-  body.metro.light :is(#q, #text, #attach, #jump, #pladd) { background: #f2f2f2; border-color: #d0d0d0; color: #111111; }
+  body.metro.light :is(#q, #text, #attach, #jump:not(.new), #pladd) { background: #f2f2f2; border-color: #d0d0d0; color: #111111; }
   body.metro.light #composer { border-top-color: #e2e2e2; }
   body.metro.light .b.ai { background: #f2f2f2; box-shadow: none; }
   body.metro.light #usage .u { background: #f2f2f2; }
@@ -2182,6 +2188,8 @@
   body.metro.light .card.mtile { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
   body.metro.light .card.mtile.st-asleep { background: #e6e6e6; color: #555555; border-color: #d0d0d0; }
   body.metro.light .card.mtile.st-exited { background: #fbe9eb; color: #a4262c; }
+  body.metro.light :is(.st-asleep, .st-exited) :is(.t-state-tag, .t-time, .more, .q-tag) { color: inherit; }
+  body.metro.light :is(.st-asleep, .st-exited) :is(.q-tag, .t-cli.has-ac) { background: #00000014; }
 
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
   body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
@@ -2270,10 +2278,10 @@
   body.light:not(.metro) #ctxtoast { background: #ffffff; }
   body.light:not(.metro) .ctx-item:hover, body.light:not(.metro) .ctx-item.hi { background: #0000000f; }
   body.light:not(.metro) .card.ctx-open { background: #0000000d; }
-  body.light:not(.metro) #replybar .rq b { color: #2f3650; }
+  body.light #replybar .rq b { color: #2f3650; }
   body.light :is(.pk-hues, .gswatches) button.on { border-color: #111111; }
   body.light .b.ai.cx :is(b, i, .h1) { color: #b4233c; }
-  body.light .b.ai.cx code, body.light .b.ai.cx .h4 { color: #2e7d32; }
+  body.light .b.ai.cx :not(pre) > code, body.light .b.ai.cx .h4 { color: #2e7d32; }
   body.light .b.ai.cx .h2 { color: #b35400; }
   body.light .b.ai.cx .h3 { color: #8a6100; }
   body.light .b.ai.cx .h5 { color: #0b6e99; }
@@ -2282,6 +2290,34 @@
   body.light .b.ai.cx blockquote { color: #a0307a; }
   body.light .b.ai.cx a:not(.path) { color: #0969da; }
   body.light .b.ai .quote { border-left-color: #0000004d; background: #0000000a; }
+
+  /* --- how things move and answer a touch --- */
+  .b.sending { opacity: .6; }
+  @keyframes scrim { from { opacity: 0; } }
+  #sheet.on, #sheet2.on { animation: scrim .16s linear; }
+  #ctxmenu.on { animation: plpop .12s ease-out; }
+  @media (max-width: 899px) {
+    #sheet .in, #sheet2 .in { animation: sheetup .24s cubic-bezier(.2, .8, .2, 1); }
+    body:not(.planchat) #talk.on, #plan.on, #desk.on { animation: viewin .18s cubic-bezier(.2, .8, .3, 1); }
+  }
+  @keyframes sheetup { from { transform: translateY(100%); } }
+  @keyframes viewin { from { opacity: 0; transform: translateX(20px); } }
+  :is(#usage .u, #pltoday, #ttl, .tool summary, .ctx-item, .dirs div, .file, .prow, .pick):active { opacity: .6; }
+  .card:focus-visible, #tabs button:focus-visible, header button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  :is(.in, #ctxmenu):focus { outline: none; }
+  /* a finger needs about 44 px: small buttons grow, round ones take the touch just outside them */
+  @media (pointer: coarse) {
+    .b .rp, .b.queued .unq { min-height: 40px; padding: 3px 16px; }
+    .b .code .cp { min-height: 34px; padding: 2px 14px; }
+    #scr button { min-height: 40px; min-width: 40px; }
+    header button { position: relative; }
+    header button::after { content: ""; position: absolute; inset: -4px; }
+  }
+  /* the first look at the list: grey places where the chats will be */
+  .skel { height: 62px; margin: 8px 0; border-radius: 16px; background: var(--panel); animation: skel 1.2s ease-in-out infinite alternate; }
+  body.metro .skel { height: 126px; margin: 0; border-radius: 0; }
+  .more.busy { animation: skel .4s ease-in-out infinite alternate; }
+  @keyframes skel { from { opacity: .35; } to { opacity: .8; } }
 
   /* the Desktop (#d): this computer's screen as a picture; a tap clicks, the box types */
   #tabs #deskbtn { flex: none; padding: 0 12px; font-size: 18px; line-height: 1; color: var(--fg); }
@@ -2334,25 +2370,33 @@
     #desk.on ~ #pick { display: none; }
     #dk-bar { padding-top: 12px; }
   }
+  /* less motion asked for: everything is still there, nothing travels */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  }
 </style>
+<script>
+// ask for the list at once, before the long script below is read
+if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fetch("api/chats", { headers: { "X-Have": "-" } }).catch(() => null);
+</script>
 </head>
 <body>
 <div id="grip" title="drag to resize, double-click to reset"></div>
 <header>
-  <button id="back" type="button" title="back" hidden>‹</button>
+  <button id="back" type="button" title="back" aria-label="back" hidden>‹</button>
   <span id="hav" class="av sm" hidden></span>
   <div id="ttl"><h1 id="title">Chat</h1><div id="pill" class="pill" hidden></div></div>
   <button id="notify" type="button" title="tell me when the AI is done" hidden>🔕</button>
   <button id="plset" type="button" title="Planner settings: its chat's model and effort, your name, Done days" hidden>⚙</button>
-  <button id="more" type="button" hidden>⋯</button>
-  <button id="add" type="button" class="primary">＋</button>
+  <button id="more" type="button" title="chat settings" aria-label="chat settings" hidden>⋯</button>
+  <button id="add" type="button" class="primary" title="new chat" aria-label="new">＋</button>
   <button id="nearby" type="button" title="Nearby: send to a tabit on this LAN">📡</button>
   <a id="remote" href="terminal" title="the terminal view"><button type="button">⌨</button></a>
   <button id="stylebtn" type="button" title="Switch Tile / Classic style">⊞</button>
   <button id="lightbtn" type="button" title="Light / dark">☀</button>
   <button id="setbtn" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button>
 </header>
-<div id="conn">Reconnecting…</div>
+<div id="conn" role="status">Reconnecting…</div>
 <main>
   <section id="list" class="view on">
     <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-light" type="button" title="Light / dark">☀</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
@@ -2372,7 +2416,7 @@
     <div id="msgs"></div>
     <button id="pin" type="button" title="your message these replies answer: tap to go to it"></button>
     <div id="composer">
-      <button id="jump" type="button">↓</button>
+      <button id="jump" type="button" title="to the newest message">↓</button>
       <div id="scr" hidden><div id="scr-grip" title="drag up or down to resize"></div><div class="sh"><b id="scr-t"></b><span class="hint">the tab's screen</span>
         <span class="keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="left">←</button><button type="button" data-k="right">→</button><button type="button" data-k="tab">Tab</button><button type="button" data-k="enter">Enter</button><button type="button" data-k="esc">Esc</button></span>
         <span class="sz"><button type="button" id="scr-less" title="smaller">−</button><button type="button" id="scr-more" title="bigger">＋</button></span>
@@ -2412,8 +2456,8 @@
   <div id="plnew" role="dialog" aria-label="New to-do"></div>
   <div id="pick"><div><div class="big">💬</div>Pick a chat on the left,<br>or start a new one.</div></div>
 </main>
-<div id="sheet"><div class="in" id="sheetin"></div></div>
-<div id="sheet2"><div class="in" id="sheet2in"></div></div>
+<div id="sheet"><div class="in" id="sheetin" role="dialog" aria-modal="true" tabindex="-1"></div></div>
+<div id="sheet2"><div class="in" id="sheet2in" role="dialog" aria-modal="true" tabindex="-1"></div></div>
 <div id="ctxmenu" role="menu" aria-hidden="true" tabindex="-1"></div>
 <div id="ctxtoast" role="status" aria-live="polite"></div>
 <dialog id="viewer"><div class="vbar"><span id="vname"></span><a id="vnew" target="_blank" rel="noopener" title="open in a new window">↗</a><button id="vclose" type="button" title="close (Esc)">✕</button></div><iframe id="vframe" title="file"></iframe><img id="vimg" alt=""></dialog>
@@ -2585,6 +2629,23 @@ async function api(path, body) {
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(out.error || `HTTP ${res.status}`), { status: res.status });
   return out;
+}
+
+// a path asked again and again: tabit is told what is here already (X-Have), and
+// answers 204 with no body when that is still right; the same object comes back
+const polled = new Map();
+async function poll(path, first) {
+  const had = polled.get(path);
+  const res = (first && await first) || await fetch(path, { headers: { "X-Have": had ? had.hash : "-" } });
+  if (res.status === 204 && had) return had.data;
+  if (!res.ok) {
+    const out = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(out.error || `HTTP ${res.status}`), { status: res.status });
+  }
+  const data = await res.json();                            // cut off on the way: a lost look, not kept as an answer
+  const hash = res.headers.get("X-Hash");                   // none from an older tabit
+  if (hash) polled.set(path, { hash, data }); else polled.delete(path);
+  return data;
 }
 
 // --- a little Markdown: what Claude writes, never raw HTML ------------------
@@ -3086,7 +3147,7 @@ function metroTileHtml(r) {
           : st === "asleep"
             ? '<span class="t-time">SLEEP</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
-  const sweep = st === "working" ? '<div class="wp-dots"><span></span><span></span><span></span></div>' : "";
+  const sweep = st === "working" ? '<div class="wp-ring"></div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
   const aRaw = String(r.last_ai || "").trim();
   // a live tile: the question, then the AI's latest reply, 10 s each. The
@@ -3120,10 +3181,10 @@ function metroTileHtml(r) {
   const acFg = ac ? contrastInk(ac) : "#ffffff";
   const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
   const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
-  return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}">${sweep}` +
+  return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}" tabindex="0" role="link" aria-label="${esc(r.title)}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +
-    `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings">⋯</button></div></div>` +
+    `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings" aria-label="Settings">⋯</button></div></div>` +
     `</div>`;
 }
 function usageHtml(list, counts) {
@@ -3147,7 +3208,8 @@ function usageHtml(list, counts) {
     return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") + ". " : ""}Right-click or hold to change color.${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
   }).join("");
 }
-let lastCardsKey = "", lastUsageHtml = "";
+let lastCardsKey = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
+const sinceClock = (html) => html.replace(/(--flip-at:|--ring-off:|animation-delay:)-\d+ms/g, "");
 function renderList(data, keep = listScroll().scrollTop) {
   if (!data) return;
   const shown = new Set((data.usage || []).map((u) => useKey(u.cli, u.account)));
@@ -3158,6 +3220,9 @@ function renderList(data, keep = listScroll().scrollTop) {
     $("usage").innerHTML = uHtml;
   }
   $("usage").classList.toggle("only", only.size > 0);
+  // how many wait for you, in the browser tab's name
+  const need = (data.chats || []).filter((r) => r.asks || r.state === "waiting" || pwFor(r).length).length;
+  document.title = (need ? `(${need}) ` : "") + "tabit chat";
   const q = $("q").value.trim().toLowerCase();
   const uses = new Map((data.chats || []).map((c) => [c.id, chatUse(c)]));
   const all = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
@@ -3175,35 +3240,48 @@ function renderList(data, keep = listScroll().scrollTop) {
     if (metro) return metroTileHtml(r);
     const badges = (kind === "chats" && r.mode === "bypass" ? '<span class="badge m-bypass">bypass</span>' : "") +
       (kind === "chats" ? groupBadge(r.tab) + usingBadge(r) : "");
-    return `<div class="card${cur && cur.id === r.id ? " sel" : ""}" data-id="${esc(r.id)}">
+    return `<div class="card${cur && cur.id === r.id ? " sel" : ""}" data-id="${esc(r.id)}" tabindex="0" role="link" aria-label="${esc(r.title)}">
       <div class="av ${avOf(r).cls}" style="${avOf(r).style}">${avOf(r).html}${bub(r)}</div>
       <div class="body">
-        <div class="top"><span class="t">${esc(r.title)}</span><span class="ago">${timeAgo(r.updated)}</span><button type="button" class="more" data-more title="Settings">⋯</button></div>
+        <div class="top"><span class="t">${esc(r.title)}</span><span class="ago">${timeAgo(r.updated)}</span><button type="button" class="more" data-more title="Settings" aria-label="Settings">⋯</button></div>
         ${stateLine(r) ? `<div class="sub last ${stateLine(r)[0]}">${stateLine(r)[1]}</div>` : `<div class="sub last">${esc(r.last) || "&nbsp;"}</div>`}
         ${badges ? `<div class="meta">${badges}</div>` : ""}
       </div></div>`;
-  }).join("");
-  const cardsKey = (metro ? "m:" : "c:") + kind + ":" + cardsHtml;
+  });
+  // the same chats in the same order: only the cards that changed are drawn again.
+  // What only says how far a movement is (sinceClock) is not a change.
+  const nowMs = Date.now(), at = (el) => { for (const [k, n] of [["--bg-off", 950], ["--ring-off", 2400]]) el.style.setProperty(k, `-${nowMs % n}ms`); };
+  const keys = cardsHtml.map(sinceClock);
+  const cardsKey = (metro ? "m:" : "c:") + kind + ":" + rows.map((r) => r.id).join();
   if (cardsKey !== lastCardsKey) {
     lastCardsKey = cardsKey;
-    const nowMs = Date.now();
-    $("cards").style.setProperty("--wp-off", `-${nowMs % 1800}ms`);
-    $("cards").style.setProperty("--bg-off", `-${nowMs % 950}ms`);
-    $("cards").style.setProperty("--ring-off", `-${nowMs % 2400}ms`);
-    $("cards").innerHTML = cardsHtml;
+    at($("cards"));
+    $("cards").innerHTML = cardsHtml.join("");
     listScroll().scrollTop = keep;
-  }
+  } else keys.forEach((k, i) => {
+    if (k === lastKeys[i]) return;
+    const t = document.createElement("template"), old = $("cards").children[i], had = old.contains(document.activeElement);
+    t.innerHTML = cardsHtml[i];
+    const el = t.content.firstElementChild;
+    at(el); old.replaceWith(el);
+    if (had) el.focus({ preventScroll: true });
+  });
+  lastKeys = keys;
 }
+let lostList = false;
 async function loadList() {
   let data;
   const keep = listScroll().scrollTop;
   const colorSeqBefore = acctColorSeq;
-  try { data = await api("api/chats"); }
+  const first = performance.now() < 5000 ? window.firstList : null; window.firstList = null;      // the one the page's head asked for
+  try { data = await poll("api/chats", first); }
   catch (e) {
     if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs
+    if (cfg) { lostList = true; if (!cur) { $("conn").textContent = "Reconnecting…"; $("conn").style.display = "block"; } return; }     // one lost look keeps the list
     lastCardsKey = "";
     $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
   }
+  if (lostList) { lostList = false; if (!cur) $("conn").style.display = "none"; }
   cfg = data;
   if (data.account_colors && typeof data.account_colors === "object" && acctColorSeq === colorSeqBefore && acctColorPending === 0) {
     syncAccountColors(data.account_colors);
@@ -3222,23 +3300,48 @@ $("scroller").addEventListener("scroll", () => {
 }, { passive: true });
 $("cards").addEventListener("click", (e) => {
   const c = e.target.closest(".card");
-  if (c && e.target.closest("[data-more]")) { settings({ kind, id: c.dataset.id }); return; }
+  const dots = c && e.target.closest("[data-more]");
+  if (dots) { dots.classList.add("busy"); settings({ kind, id: c.dataset.id }).finally(() => dots.classList.remove("busy")); return; }
   if (c) location.hash = (kind === "chats" ? "#c/" : "#g/") + c.dataset.id;
+});
+$("cards").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".card")) { e.preventDefault(); e.target.click(); }
 });
 $("usage").addEventListener("click", (e) => {
   const u = e.target.closest("[data-use]"); if (!u) return;
   if (!only.delete(u.dataset.use)) only.add(u.dataset.use);
-  loadList();
+  if (cfg) renderList(cfg); else loadList();
 });
 $("tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   kind = b.dataset.k;
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  loadList();
+  if (cfg) renderList(cfg, 0); else loadList();
 });
 
 // --- routing: #c/<id>, #g/<id>, or the list ---------------------------------
+// how many views above the list this one is, kept with each step of the browser's
+// history: ‹ goes back to the list that is there already, so the phone's own Back
+// does not open the chat again. -1: opened straight from a link
+let depth = -1;
+function noteDepth() {
+  going = false;
+  if (location.hash.length < 2) depth = 0;
+  else if (history.state && history.state.depth !== undefined) depth = history.state.depth;
+  else if (depth >= 0) depth++;
+  history.replaceState({ depth }, "");
+}
+let going = false;            // on the way to the list: a second tap would step out of the page
+function toList() {
+  if (going) return;
+  const at = location.href;
+  if (depth < 1 || depth >= history.length) { location.replace("#"); return; }
+  going = true;
+  history.go(-depth);
+  setTimeout(() => { going = false; if (location.href === at) location.replace("#"); }, 500);      // a browser keeps 50 steps: the list may be gone from them
+}
 function route() {
+  noteDepth();
   const m = location.hash.match(/^#([cg])\/(\w+)$/);
   closeStream(); screenClose();
   deskClose();
@@ -3383,8 +3486,8 @@ if (vv) { vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", f
 // page measured a half-open keyboard and stayed under it: measure again once it settles
 document.addEventListener("focusin", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
 document.addEventListener("focusout", () => setTimeout(fitKbd, 400));
-$("back").onclick = () => { location.hash = ""; };
-$("q").addEventListener("input", loadList);
+$("back").onclick = toList;
+$("q").addEventListener("input", () => (cfg ? renderList(cfg) : loadList()));       // what is here already: no asking
 $("sb-add").onclick = () => $("add").click();
 $("setbtn").onclick = $("sb-set").onclick = () => openTabitSettings(sheet, closeSheet);    // settings.js
 
@@ -3405,7 +3508,7 @@ async function deskCheck() {
 }
 deskCheck();
 $("deskbtn").onclick = (e) => { e.stopPropagation(); location.hash = "#d"; };      // not a Chats/Groups tab
-$("dk-back").onclick = () => { location.hash = ""; };
+$("dk-back").onclick = toList;
 function deskSay(text, kind) { $("dk-msg").textContent = text || ""; $("dk-msg").className = text ? kind || "" : ""; }
 function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = text; $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
 function deskSize(w, h) { if (w > 0 && h > 0) $("dk-pic").style.aspectRatio = `${w} / ${h}`; }
@@ -3681,33 +3784,36 @@ function renderPlanToday(p) {
   const next = open.filter((x) => x.date >= today).sort((a, b) => (a.date + " " + hhmm(a.time)).localeCompare(b.date + " " + hhmm(b.time)))[0];
   const when = next && (next.date === today ? next.time || "today" : planWhen(next));
   const m = p.manager && !p.manager.gone ? p.manager : null, hv = m && avOf(m);
+  let html;
   if (document.body.classList.contains("metro")) {
     const total = due + late;
     const mgrState = m ? (m.asks ? "waiting" : m.state || "idle") : "";
     const mgrBub = m ? metroMark(m) : "";
     const mgrIcon = m ? (wp8LogoSvg(m.emoji) || METRO_ICONS.chat) : "";
     const mgrTc = m ? wp8TileColor(m) : "";
-    $("pltoday").innerHTML = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
+    html = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
       `<div class="m-pl-main"><b>Today</b>` +
       (due || late
         ? `${due ? `<span class="n">${due} due</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
         : `<span class="n">nothing today</span>`) +
-      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile${mgrState === "working" ? " st-working" : ""}" style="--ring-off:-${Date.now() % 2400}ms" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
+      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile${mgrState === "working" ? " st-working" : ""}" style="--ring-off:-${Date.now() % 2400}ms" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}${mgrState === "working" ? '<span class="wp-ring"></span>' : ""}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
       `</div>` +
       (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
   } else {
-    $("pltoday").innerHTML = `<b>📅 Planner</b>` + (due || late
+    html = `<b>📅 Planner</b>` + (due || late
       ? `${due ? `<span class="n">${due} today</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
       : `<span class="n">nothing today</span>`) +
       (m ? `<span class="av pt-av ${hv.cls}" title="${esc(m.title)}: ${esc(m.asks ? "waiting for you" : m.state)}; tap to talk">${hv.html}${bub(m)}</span>` : "") +
       (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
   }
+  const key = sinceClock(html);
+  if (key !== lastTodayKey) { lastTodayKey = key; $("pltoday").innerHTML = html; }
   $("pltoday").classList.toggle("late", late > 0);
   $("pltoday").hidden = false;
 }
 async function planToday() {
   let p;
-  try { p = await api("api/planner"); } catch (_e) { $("pltoday").hidden = true; return; }
+  try { p = await poll("api/planner"); } catch (e) { if (e.status) $("pltoday").hidden = true; return; }      // one lost look keeps it
   renderPlanToday(p);
 }
 $("pltoday").onclick = (e) => { location.hash = e.target.closest(".pt-av") ? "#p/c" : "#p"; };
@@ -3774,7 +3880,7 @@ function planFab(r) {
     fab.style.setProperty("--tc", r ? wp8TileColor(r) : "#0078d7");
     fab.style.setProperty("--ring-off", `-${Date.now() % 2400}ms`);
     fab.classList.toggle("st-working", !!r && !r.asks && r.state === "working");
-    fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? metroMark(r) : ""}`;
+    fab.innerHTML = `<span class="ic">${(r && wp8LogoSvg(r.emoji)) || METRO_ICONS.chat}</span>${r ? metroMark(r) : ""}${r && !r.asks && r.state === "working" ? '<span class="wp-ring"></span>' : ""}`;
   } else {
     fab.style.removeProperty("--tc");
     fab.innerHTML = r ? `<span class="ic">${avOf(r).html}</span>${bub(r)}` : `<span class="ic">💬</span>`;
@@ -3786,13 +3892,13 @@ function planHead() {
 }
 function planSay(text, bad) { $("pl-msg").textContent = text || ""; $("pl-msg").classList.toggle("err", !!bad); }
 function planTook(out) {
+  const seen = out === plan && planSeen ? planSeen : JSON.stringify(out);
   plan = out;
   renderPlanToday(out);
-  const seen = JSON.stringify(out);
   if (seen !== planSeen) { planSeen = seen; if (planEditing === null) paintPlan(); else planStale = true; }
 }
 async function loadPlan() {
-  try { planTook(await api("api/planner")); if ($("pl-msg").classList.contains("err")) planSay(""); }
+  try { planTook(await poll("api/planner")); if ($("pl-msg").classList.contains("err")) planSay(""); }
   catch (e) { planSay(e.message, true); }
 }
 function planWhen(it) {
@@ -4113,20 +4219,24 @@ function openTalk(k, id) {
     if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
     loadList();
   } else { clearInterval(listTimer); listTimer = null; }
-  cur = { kind: k, id, es: null, lastSeq: 0, pending: new Set(), tools: new Map(), asks: new Map(), members: {}, codex: new Set(), firstSeq: 0, state: "idle", live: {} };
+  cur = { kind: k, id, es: null, lastSeq: 0, pending: new Set(), tools: new Map(), asks: new Map(), out: [], members: {}, codex: new Set(), firstSeq: 0, state: "idle", live: {} };
   $("list").classList.remove("on"); $("talk").classList.add("on");
   $("back").hidden = false; $("more").hidden = false; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("lightbtn").hidden = true; $("setbtn").hidden = true;
   $("notify").hidden = !("Notification" in window); bell();
-  $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("title").textContent = "…"; status("");
+  $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("pin").dataset.go = ""; $("title").textContent = "…"; status("");
   $("chips").style.display = "none"; $("atlist").hidden = true; setReply(null);
   $("exitedbar").hidden = true; $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab";
   $("text").value = localStorage.getItem("draft:" + id) || ""; grow();
+  // its name and picture at once, from the list
+  const row = ((k === "chats" ? cfg?.chats : cfg?.groups) || []).find((x) => x.id === id);
+  if (row) { cur.meta = { ...row }; cur.state = row.state || "idle"; header(cur); }
+  setMissed(cur, 0);
   connect();
 }
 function connect() {
   if (!cur) return;
   const me = cur;
-  const es = new EventSource(`${base(me.kind)}/${me.id}/events?tail=300&since=${me.lastSeq}`);
+  const es = new EventSource(`${base(me.kind)}/${me.id}/events?tail=${me.lastSeq ? 300 : 100}&since=${me.lastSeq}`);
   me.es = es;
   es.addEventListener("chat", (e) => { $("conn").style.display = "none"; me.retry = 0; take(me, JSON.parse(e.data)); });
   es.addEventListener("alive", () => { $("conn").style.display = "none"; });
@@ -4176,6 +4286,7 @@ function take(me, d) {
   if (!me.firstSeq && d.events.length) me.firstSeq = d.events[0].seq;
   let finished = tabDone;
   for (const ev of fresh) {
+    if (ev.t === "user") sentSeen(me, ev.text);
     const el = draw(me, ev);
     if (el) liveSpot().before(el);
     if (ev.t === "done") finished = true;
@@ -4183,7 +4294,26 @@ function take(me, d) {
   me.lastSeq = Math.max(me.lastSeq, d.seq);
   me.live = d.live;
   me.queued = d.queued || [];
+  for (const o of [...me.out]) if (me.queued.filter((q) => sameText(q.text, o.text)).length > o.held) sentSeen(me, o.text);
   me.suggest = d.suggest || "";
+  if (document.hidden) me.stale = true; else paintTalk(me);
+  // not looking: another window or app in front counts, not only a hidden page,
+  // since a desktop shows a page behind other windows as visible
+  if (finished && (document.hidden || !document.hasFocus()) && bellOn()) {
+    try {                                    // a phone's Chrome refuses a page's own notice
+      const n = new Notification(d.meta.title, { body: aiName(d.meta) + " is done." });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch (e) { /* the rest of the page goes on */ }
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+  else {
+    $("jump").style.display = "block";
+    setMissed(me, (me.missed || 0) + fresh.filter((ev) => ev.t === "text" || ev.t === "say").length);
+  }
+}
+// what the last word from tabit says, drawn: the reply being written, cards that ask, the header
+function paintTalk(me) {
+  me.stale = false;
   paintLive(me);
   // a message waits for a screen open in the tab: show that screen, so it
   // can be seen and closed (it may have been opened at the desk, or left)
@@ -4195,16 +4325,38 @@ function take(me, d) {
   pwPaint();
   header(me);
   paintGhost();
-  // not looking: another window or app in front counts, not only a hidden page,
-  // since a desktop shows a page behind other windows as visible
-  if (finished && (document.hidden || !document.hasFocus()) && bellOn()) {
-    try {                                    // a phone's Chrome refuses a page's own notice
-      const n = new Notification(d.meta.title, { body: aiName(d.meta) + " is done." });
-      n.onclick = () => { window.focus(); n.close(); };
-    } catch (e) { /* the rest of the page goes on */ }
-  }
-  if (stick) box.scrollTop = box.scrollHeight;
-  else $("jump").style.display = "block";
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !cur || !cur.stale) return;
+  const box = $("msgs"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+  // the same question may have come back while nobody looked: its buttons are drawn again
+  document.querySelectorAll("#msgs .ask[data-sent]").forEach((c) => { c.dataset.sig = ""; delete c.dataset.sent; });
+  paintTalk(cur);
+  if (low) box.scrollTop = box.scrollHeight;
+  if (cur.meta.tab && (cur.state === "ready" || cur.state === "background")) api(`api/tabs/${encodeURIComponent(cur.meta.tab.id)}/ack`, {}).catch(() => {});      // seen now
+});
+// new replies below what is in view: the ↓ button says how many
+function setMissed(me, n) {
+  me.missed = n;
+  $("jump").textContent = n ? `↓ ${n} new` : "↓";
+  $("jump").classList.toggle("new", n > 0);
+}
+// a message just sent shows at once, pale, until the chat has it (me.out)
+// Claude writes a picture's path as "[Image #1]": the same message
+const squash = (t) => String(t || "").replace(/\[Image: source: [^\]]*\]/g, "")
+  .replace(/\[Image #\d+\]|\S+\.(png|jpe?g|gif|webp)\b/gi, "\u25a3").replace(/\s+/g, " ").trim();
+function sameText(theirs, mine) {
+  const i = String(theirs || "").indexOf(HANDOFF_SEP);        // it may travel behind a handoff
+  return squash(i >= 0 ? theirs.slice(i + HANDOFF_SEP.length) : theirs) === squash(mine);
+}
+function sentDrop(me, o) { o.el.remove(); me.out = me.out.filter((x) => x !== o); }
+function sentSeen(me, text) {
+  const o = me.out.find((x) => sameText(text, x.text));
+  if (o) { o.seen = true; sentDrop(me, o); return; }
+  // written in other words by its CLI: taken for the oldest one that arrived
+  const odd = !fromTab(text) && me.out[0];
+  if (odd && odd.sent) sentDrop(me, odd);
+  else if (odd) odd.other = true;
 }
 
 function renderMetroAvatar(el, m, st, isGroup) {
@@ -4224,7 +4376,7 @@ function renderMetroAvatar(el, m, st, isGroup) {
     el.dataset.key = havKey;
     el.className = "m-hav" + (st === "asleep" ? " st-asleep" : st === "exited" ? " st-exited" : st === "working" ? " st-working" : "");
     el.style.cssText = `${tc ? `--tc:${tc};` : ""}--ring-off:-${nowMs % 2400}ms;--bg-off:-${nowMs % 950}ms`;
-    el.innerHTML = `${bodyHtml}${markHtml}`;
+    el.innerHTML = `${bodyHtml}${markHtml}${st === "working" ? '<div class="wp-ring"></div>' : ""}`;
   }
 }
 
@@ -4541,6 +4693,7 @@ function pwPaint() {
   const want = cur && cur.kind === "chats" ? pwFor(cur.meta) : [];
   const ids = new Set(want.map((a) => a.id));
   document.querySelectorAll("#msgs .ask.pw").forEach((c) => { if (!ids.has(c.dataset.pid)) c.remove(); });
+  const box = $("msgs"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   for (const a of want) {
     if (document.querySelector(`#msgs .ask.pw[data-pid="${CSS.escape(a.id)}"]`)) continue;
     const card = document.createElement("div");
@@ -4554,15 +4707,23 @@ function pwPaint() {
       `<div class="row"><button class="primary" data-pw="send">${confirm ? "Yes" : "Send"}</button><button data-pw="cancel">${confirm ? "No" : "Cancel"}</button></div>` +
       '<div class="pw-note">Goes only to the command that asks. It is not put in the chat.</div>';
     liveSpot().before(card);
+    if (low) box.scrollTop = box.scrollHeight; else $("jump").style.display = "block";      // it is seen, or the ↓ says it is there
   }
 }
 async function pwSend(card, cancel) {
-  const inp = card.querySelector(".pw-in");
+  const inp = card.querySelector(".pw-in"), parts = card.querySelectorAll("button, input");
   const body = cancel ? { cancel: true } : { value: inp ? inp.value : "" };
-  if (inp) inp.value = "";
-  card.querySelectorAll("button, input").forEach((b) => { b.disabled = true; });
+  parts.forEach((b) => { b.disabled = true; });
   try { await api(`api/askpass/${encodeURIComponent(card.dataset.pid)}/answer`, body); status(""); }
-  catch (e) { status(e.message, true); }
+  catch (e) {
+    if (!e.status) {                         // it did not get there: what was typed stays, to send again
+      parts.forEach((b) => { b.disabled = false; });
+      status("Not sent. No connection to tabit.", true);
+      return;
+    }
+    status(e.message, true);
+  }
+  if (inp) inp.value = "";
   pwList = pwList.filter((a) => a.id !== card.dataset.pid);
   pwKey = "";
   card.remove();
@@ -4612,7 +4773,7 @@ function paintAsks(me) {
     if (ev.questions) {
       // a menu read off a tab's screen brings the whole prompt: a long command is what you say yes to
       body = (ev.detail ? `<pre class="prompt">${esc(ev.detail)}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${esc(q.question)}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
-        `<button type="button" data-l="${esc(o.label)}" title="${esc(o.description || "")}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
+        `<button type="button" data-l="${esc(o.label)}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
       body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>Answer</button><button data-act="deny">Skip</button></div>' : "";
     } else {
       body = (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.summary || "")}</div>`) +
@@ -4693,9 +4854,11 @@ $("msgs").addEventListener("click", async (e) => {
     });
     body.answers = answers;
   }
-  b.disabled = true;
-  try { await api(`${base(cur.kind)}/${cur.id}/answer`, body); }
-  catch (er) { status(er.message, true); b.disabled = false; }
+  const row = [...card.querySelectorAll(".row button")];       // one answer: the others wait too
+  const was = row.map((x) => x.disabled);
+  row.forEach((x) => { x.disabled = true; });
+  try { await api(`${base(cur.kind)}/${cur.id}/answer`, body); card.dataset.sent = "1"; }
+  catch (er) { status(er.status ? er.message : "Not sent. No connection to tabit.", true); row.forEach((x, i) => { x.disabled = was[i]; }); }
 });
 
 // replying: the bar over the box says what to, and send() passes its seq
@@ -4741,8 +4904,9 @@ async function loadOlder() {
   } catch (e) { status(e.message, true); }
 }
 $("msgs").addEventListener("scroll", () => {
-  const box = $("msgs");
-  $("jump").style.display = box.scrollHeight - box.scrollTop - box.clientHeight < 90 ? "none" : "block";
+  const box = $("msgs"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+  $("jump").style.display = low ? "none" : "block";
+  if (low && cur && cur.missed) setMissed(cur, 0);
   if (!pinFrame) pinFrame = requestAnimationFrame(paintPin);
 });
 // scrolled up, with your own message above the view: it shows top right, so the
@@ -4763,8 +4927,10 @@ function paintPin() {
     else if (me.pinOld.seq) at = me.pinOld;
   }
   if (!at || box.scrollHeight - box.scrollTop - box.clientHeight < 90) { pin.style.display = "none"; return; }
-  pin.dataset.go = at.seq;
-  pin.innerHTML = `<span class="pw">You</span><span class="pt">${esc(at.snip)}</span>`;
+  if (pin.dataset.go !== String(at.seq)) {     // once a message, not once a scrolled frame
+    pin.dataset.go = at.seq;
+    pin.innerHTML = `<span class="pw">You</span><span class="pt">${esc(at.snip)}</span>`;
+  }
   pin.style.top = r.top + 8 + "px";
   pin.style.right = document.documentElement.clientWidth - r.right + 18 + "px";   // innerWidth shrinks as a phone zooms
   pin.style.display = "block";
@@ -4953,6 +5119,7 @@ function screenClose() { $("scr").hidden = true; clearInterval(scrTimer); scrTim
 $("scr").addEventListener("pointerdown", () => { scrAuto = false; });      // you use it: it stays
 $("scr").addEventListener("keydown", () => { scrAuto = false; });
 async function screenLoad() {
+  if (scrTab && document.hidden) { scrUntil += 1500; return; }     // nobody looks: no asking, and its time waits
   if (!scrTab || Date.now() > scrUntil) return screenClose();
   try {
     const res = await fetch(`api/tabs/${encodeURIComponent(scrTab)}/screen`, { cache: "no-store" });
@@ -4962,7 +5129,9 @@ async function screenLoad() {
     if (dialogOpen(lines, scrCli)) { scrSeen = true; scrGone = 0; scrUntil = Date.now() + SCR_FOR; }   // open: keep showing it
     else if (scrSeen && ++scrGone >= 2) return screenClose();      // closed in the tab
     const pre = $("scr-p"), end = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 20;
-    pre.textContent = lines.slice(-40).join("\n");
+    const now = lines.slice(-40).join("\n");
+    if (pre.textContent === now) return;
+    pre.textContent = now;
     if (end) pre.scrollTop = pre.scrollHeight;
   } catch (e) { $("scr-p").textContent = e.message; }
 }
@@ -5001,6 +5170,7 @@ const SCR_KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRig
 let scrChain = Promise.resolve();
 $("scr-p").addEventListener("keydown", (e) => {
   if (!scrTab || e.ctrlKey || e.metaKey || e.altKey || ime(e)) return;
+  if (e.key === "Tab" && e.shiftKey) return;      // the way out of the box with a keyboard
   const tab = scrTab, key = e.key === "Escape" ? "esc" : SCR_KEYS[e.key];
   const text = !key && e.key.length === 1 ? e.key : null;
   if (!key && !text) return;
@@ -5027,17 +5197,46 @@ async function send() {
   if (phone) t.blur();                       // on a phone the keyboard goes down as it sends
   const word = text.match(/^\/([\w:-]+)/), opens = word && cur.kind === "chats" && cmdsFor === cur.id && cmds &&
     cmds.builtins.some((c) => c.name === word[1] && c.shows === "tab");
+  // the chat it goes to: another one may be open by the time tabit answers
+  const me = cur, re = replyTo, here = () => cur && cur.id === me.id && cur.kind === me.kind;
+  const el = meBubble(re ? { reply: re } : {}, text), box = $("msgs");
+  el.classList.add("sending");
+  const mine = { el, text, seen: false, held: me.queued ? me.queued.filter((q) => sameText(q.text, text)).length : 0 };
+  me.out.push(mine);
+  liveSpot().before(el);
+  t.value = ""; grow(); markChips(); setReply(null);          // the draft stays kept until it is sent
+  box.scrollTop = box.scrollHeight;
   try {
-    await api(`${base(cur.kind)}/${cur.id}/send`, { text, reply: replyTo ? replyTo.seq : undefined });
-    if (opens) setTimeout(() => screenOpen(word[0]), 800);
-    setReply(null);
-    cur.suggest = "";                        // the tab takes it from here
-    t.value = ""; localStorage.removeItem("draft:" + cur.id); grow(); markChips();
-    const b = $("msgs"); b.scrollTop = b.scrollHeight;
-  } catch (e) { status(e.message, true); }
+    await api(`${base(me.kind)}/${me.id}/send`, { text, reply: re ? re.seq : undefined }).catch((e) => {
+      // only the answer was lost: the chat has the message already
+      const there = mine.seen || (here() && cur !== me && [...document.querySelectorAll("#msgs .b.me[data-seq]")]
+        .some((b) => +b.dataset.seq > me.lastSeq && squash(b.textContent).includes(squash(text))));
+      if (e.status || !there) throw e;
+    });
+    if ((localStorage.getItem("draft:" + me.id) || "").trim() === text) localStorage.removeItem("draft:" + me.id);
+    if (here() && cur !== me && t.value.trim() === text) { t.value = ""; grow(); }      // left and came back meanwhile
+    if (opens && cur === me) setTimeout(() => screenOpen(word[0]), 800);
+    me.suggest = "";                         // the tab takes it from here
+    mine.sent = true;
+    if (mine.other) sentDrop(me, mine);
+    setTimeout(() => sentDrop(me, mine), opens ? 1500 : 20000);     // a command may never show as a message
+  } catch (e) {
+    sentDrop(me, mine);
+    const more = here() ? t.value : localStorage.getItem("draft:" + me.id) || "";
+    const back = more.trim() && more.trim() !== text ? text + "\n" + more : text;
+    localStorage.setItem("draft:" + me.id, back);
+    const why = "Not sent. " + (e.status ? e.message : "No connection to tabit.");
+    if (here()) { t.value = back; grow(); markChips(); if (re) setReply(re); status(why, true); }
+    else toast(`${why} The text waits in ${me.meta ? `"${me.meta.title}"` : "its chat"}.`, true);
+  }
   sending = false; $("send").disabled = false; if (!phone) t.focus();
 }
-$("stop").onclick = async () => { try { await api(`${base(cur.kind)}/${cur.id}/stop`, {}); } catch (e) { status(e.message, true); } };
+$("stop").onclick = async () => {
+  const b = $("stop");
+  b.disabled = true;                         // one tap, one stop
+  try { await api(`${base(cur.kind)}/${cur.id}/stop`, {}); } catch (e) { status(e.status ? e.message : "No connection to tabit.", true); }
+  setTimeout(() => { b.disabled = false; }, 1000);
+};
 $("wakebtn").onclick = async () => {
   if (!cur || cur.kind !== "chats") return;
   const b = $("wakebtn");
@@ -5181,13 +5380,20 @@ function sheet(html, cls = "") {
   const box = $("sheetin");
   box.className = cls ? "in " + cls : "in";
   box.innerHTML = html;
-  $("sheet").classList.add("on");
+  if (!$("sheet").classList.contains("on")) sheetFrom = document.activeElement;
+  $("sheet").classList.add("on"); behind(true);
+  if (!box.contains(document.activeElement)) box.focus({ preventScroll: true });     // the next Tab lands in it
 }
+let sheetFrom = null;          // what had the keyboard before
+function behind(off) { document.querySelector("header").inert = document.querySelector("main").inert = off; }     // Tab stays in the sheet
 function closeSheet() {
   $("sheet").classList.remove("on");
   const box = $("sheetin");
   box.className = "in";
   box.innerHTML = "";
+  behind(false);
+  if (sheetFrom && sheetFrom.isConnected && !matchMedia("(pointer: coarse)").matches) sheetFrom.focus({ preventScroll: true });
+  sheetFrom = null;
 }
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
 document.addEventListener("keydown", (e) => {
@@ -5210,8 +5416,7 @@ const opts = (list, pick, label) => list.map((v) => `<option value="${esc(v)}"${
 $("add").onclick = () => (kind === "chats" ? newChat() : newGroup());
 let newChatBusy = false;
 async function newChat() {
-  cfg = await api("api/chats").catch(() => cfg) || cfg;          // fresh: the groups in tabit change
-  if (!cfg) await loadList();
+  if (!cfg) await loadList();              // the list asks every 5 s, so what is here is fresh: the sheet opens at once
   const recent = [...new Set((cfg?.chats || []).map((c) => c.cwd))].slice(0, 6);
   const last = localStorage.getItem("lastcwd") || "~";
   const tg = cfg?.tabgroups || {};
@@ -5394,7 +5599,7 @@ async function profile(t = cur) {
   if (!t) return;
   const tok = ++profileSeq;
   if (!t.meta) {
-    try { t = { kind: t.kind, id: t.id, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { return; }
+    try { t = { kind: t.kind, id: t.id, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; }
   }
   if (tok !== profileSeq) return;
   const m = t.meta;
@@ -5477,10 +5682,10 @@ $("hav").onclick = $("ttl").onclick = () => profile();
 const settings = async (t = cur) => {
   if (!t) return;
   if (!t.meta) {
-    try { t = { kind: t.kind, id: t.id, planner: t.planner, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { return; }
+    try { t = { kind: t.kind, id: t.id, planner: t.planner, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; }
   }
   const m = t.meta;
-  if (!cfg) { try { cfg = await api("api/chats"); } catch (e) { return; } }   // a chat opened straight from a link
+  if (!cfg) { try { cfg = await api("api/chats"); } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; } }   // a chat opened straight from a link
   const done = () => { closeSheet(); loadList(); };
   const gone = () => { closeSheet(); if (cur && cur.id === t.id) location.hash = ""; else loadList(); };
   if (t.kind === "groups") {
@@ -6435,6 +6640,7 @@ $("scroller").addEventListener("scroll", () => { cancelLongPress(); closeCtxMenu
 $("msgs").addEventListener("scroll", () => { cancelLongPress(); closeCtxMenu(); }, { passive: true });
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !cur) loadList(); });
+$("cards").innerHTML = '<div class="skel"></div>'.repeat(6);
 route();
 </script>
 <script>

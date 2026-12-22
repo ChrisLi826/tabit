@@ -35,9 +35,9 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#2c2c38",
         accent: "#7aa2f7",
         selection: "rgba(122,162,247,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#d5d5df",
-        subtext: "#7a7a88",
+        subtext: "#7e7e8b",
         slider_bg: "#565f89",
         slider_hover: "#7aa2f7",
         slider_active: "#89b4ff",
@@ -56,7 +56,7 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#313244",
         accent: "#89b4fa",
         selection: "rgba(137,180,250,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#cdd6f4",
         subtext: "#a6adc8",
         slider_bg: "#45475a",
@@ -77,7 +77,7 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#3c3836",
         accent: "#fe8019",
         selection: "rgba(254,128,25,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#ebdbb2",
         subtext: "#a89984",
         slider_bg: "#504945",
@@ -98,7 +98,7 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#3b4252",
         accent: "#88c0d0",
         selection: "rgba(136,192,208,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#eceff4",
         subtext: "#d8dee9",
         slider_bg: "#4c566a",
@@ -119,9 +119,9 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#181a1f",
         accent: "#61afef",
         selection: "rgba(97,175,239,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#abb2bf",
-        subtext: "#5c6370",
+        subtext: "#828996",
         slider_bg: "#3e4451",
         slider_hover: "#61afef",
         slider_active: "#528bff",
@@ -140,9 +140,9 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#073642",
         accent: "#268bd2",
         selection: "rgba(38,139,210,0.18)",
-        hover: "rgba(255,255,255,0.11)",
+        hover: "rgba(255,255,255,0.05)",
         text: "#839496",
-        subtext: "#586e75",
+        subtext: "#75888b",
         slider_bg: "#073642",
         slider_hover: "#268bd2",
         slider_active: "#2aa198",
@@ -161,9 +161,9 @@ pub const SCHEMES: &[ThemeScheme] = &[
         border: "#d0d7de",
         accent: "#0969da",
         selection: "rgba(9,105,218,0.14)",
-        hover: "rgba(0,0,0,0.06)",
+        hover: "rgba(0,0,0,0.04)",
         text: "#1f2328",
-        subtext: "#6e7781",
+        subtext: "#68717b",
         slider_bg: "#c4cad1",
         slider_hover: "#8c959f",
         slider_active: "#6e7781",
@@ -206,6 +206,8 @@ const LIGHT_SWAPS: &[(&str, &str)] = &[
     ("#73daca", "#1b7c83"),
     ("rgba(255, 255, 255, 0.12)", "rgba(0, 0, 0, 0.08)"),
     ("rgba(255, 255, 255, 0.4)", "rgba(0, 0, 0, 0.35)"),
+    ("rgba(0, 0, 0, 0.72)", "rgba(31, 35, 40, 0.18)"),
+    ("rgba(0, 0, 0, 0.6)", "rgba(31, 35, 40, 0.12)"),
 ];
 
 pub const BASE_GROUP_COLORS: &[(&str, &str)] = &[
@@ -641,6 +643,18 @@ menuitem.grp-menu-item:hover {{ background-color: {selection}; color: {strong}; 
 /// the theme's entry look, as Python's entries (find bar, dialogs) do.
 const RS_CSS: &str = r#"
 .sidebar entry.tab-filter {{ margin: 0 4px 2px 4px; }}
+.sidebar row:selected .session-sub {{ color: alpha({strong}, 0.66); }}
+.sidebar row .close {{ padding: 0; margin: 0; min-width: 18px; min-height: 18px; }}
+vte-terminal {{ padding: 6px 8px; }}
+scrollbar.term-scroll {{ border-left-color: transparent; }}
+scrollbar.term-scroll slider {{ min-width: 5px; margin: 2px; border-radius: 4px; }}
+dialog, dialog .dialog-action-area, dialog notebook > stack, dialog notebook > header {{ background-color: {sidebar_bg}; color: {text}; }}
+entry:focus {{ border-color: {accent}; box-shadow: inset 0 0 0 1px {accent}; }}
+entry selection, textview text selection {{ background-color: {accent}; color: {bg}; }}
+check:checked, radio:checked, check:checked:hover, radio:checked:hover {{ background-image: image({accent}); border-color: {accent}; color: {bg}; }}
+.linked:not(.vertical) > entry:focus + button {{ border-left-color: {accent}; }}
+button:focus {{ outline-color: {accent}; }}
+button.suggested-action {{ background-image: none; background-color: {accent}; border-color: {accent}; color: {bg}; }}
 "#;
 
 /// Fill `{key}` from `vals` and turn `{{` / `}}` into braces.
@@ -757,7 +771,7 @@ mod tests {
         assert!(!css.contains("{s"), "unfilled key");
         assert!(!css.contains("{{") && !css.contains("}}"));
         assert!(css.contains(".sidebar row label { font-size: 10pt; }"));
-        assert!(css.contains(".session-sub { color: #7a7a88; font-size: 8pt; }"));
+        assert!(css.contains(".session-sub { color: #7e7e8b; font-size: 8pt; }"));
         assert!(css.contains(".group-dot.grp-teal { background-color: #1abc9c; }"));
         assert!(css.contains("menuitem.grp-menu-item.grp-red"));
         assert!(css.contains("scrollbar.term-scroll slider"));

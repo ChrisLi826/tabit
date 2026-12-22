@@ -217,7 +217,7 @@ pub const ORDER: [&str; 5] = ["blocked", "ready", "background", "working", "idle
 pub fn slot_glyph(st: &str) -> &'static str {
     match st {
         "blocked" => "?",
-        "ready" => "\u{2713}",
+        "ready" => "\u{2714}",                // the rows' check mark
         "background" => "\u{21bb}",
         "working" => "\u{25b6}",
         _ => "\u{23f8}",
@@ -581,10 +581,17 @@ impl TabitApp {
     /// Python `_toast_room`: pixels the stack may use, the AI status row
     /// and margins taken off.
     fn toasts_room(&self) -> c_int {
+        unsafe { (tabit_vte::gtk::gtk_widget_get_allocated_height(self.win) - self.toasts_floor() - 20).max(0) }
+    }
+
+    /// What the stack stays above: the AI status row and the "+" grid (a
+    /// click on Settings must not land on a card).
+    fn toasts_floor(&self) -> c_int {
+        use tabit_vte::gtk::gtk_widget_get_allocated_height as height;
         unsafe {
             let bar = gtk_widget_get_parent(self.chrome.notes.bar as *mut c_void);
-            let h = if bar.is_null() { 0 } else { tabit_vte::gtk::gtk_widget_get_allocated_height(bar) };
-            (tabit_vte::gtk::gtk_widget_get_allocated_height(self.win) - h - 20).max(0)
+            let adder = self.chrome.adder as *mut c_void;
+            (if bar.is_null() { 0 } else { height(bar) }) + if adder.is_null() { 0 } else { height(adder) + 4 }
         }
     }
 
@@ -738,9 +745,7 @@ impl TabitApp {
         // Python `_place_toast_box`: at the foot of the tab list, just
         // above the AI status row
         unsafe {
-            let bar = gtk_widget_get_parent(self.chrome.notes.bar as *mut c_void);
-            let h = if bar.is_null() { 0 } else { tabit_vte::gtk::gtk_widget_get_allocated_height(bar) };
-            crate::chrome::ffi::gtk_widget_set_margin_bottom(stack, 10 + h);
+            crate::chrome::ffi::gtk_widget_set_margin_bottom(stack, 10 + self.toasts_floor());
             tabit_vte::gtk::gtk_widget_set_halign(stack, if self.chrome.layout == "right" { 2 } else { 1 });
             gtk_widget_set_no_show_all(stack, 0);
         }

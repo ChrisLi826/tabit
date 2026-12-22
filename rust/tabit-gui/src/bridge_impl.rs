@@ -764,12 +764,11 @@ impl crate::app::TabitApp {
             phone_room.forget();
             let mut a = tabit_vte::gtk::GtkAllocation::default();
             unsafe { gtk_widget_get_allocation(term.as_ptr(), &mut a) };
-            let (cw, ch) = (term.char_width() as i64, term.char_height() as i64);
-            if a.width > 40 && a.height > 40 && cw > 0 && ch > 0 {
-                let want_c = ((a.width as i64 - 2) / cw).max(2);
-                let want_r = ((a.height as i64 - 2) / ch).max(1);
-                if want_r > rows + 2 || want_c > cols + 2 {
-                    term.set_size(want_c as libc::c_long, want_r as libc::c_long);
+            if a.width > 40 && a.height > 40 {
+                if let Some(want) = term.grid_in(a.width, a.height) {
+                    if want.rows as i64 > rows + 2 || want.cols as i64 > cols + 2 {
+                        term.set_size(want.cols, want.rows);
+                    }
                 }
             }
             return;

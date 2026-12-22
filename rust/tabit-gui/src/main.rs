@@ -630,6 +630,9 @@ fn show_already_running_dialog() {
 }
 
 fn main() -> ExitCode {
+    // two malloc arenas, not eight a core: what the many short threads
+    // free would stay in theirs and never go back to the system
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
     // before anything is spawned: children started later are this run's
     let _ = RUN_START_S.set(uptime_s());
     // first, before anything can spawn and pass them on

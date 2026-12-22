@@ -1191,3 +1191,64 @@ fn a_taken_local_port_falls_back_to_a_free_one() {
     srv.stop();
     let _ = fs::remove_dir_all(&base);
 }
+
+/// The page is kept by the browser and asked about (304), an unchanged poll
+/// has no body (204), no request waits for a listener that sleeps, and the
+/// server stops at once.
+#[test]
+fn a_page_or_poll_that_did_not_change_is_not_sent_again() {
+    let base = temp_dir("same");
+    let bridge = MockBridge::new(base.clone());
+    let page = bridge.share_dir().join("chat.html");
+    fs::write(&page, format!("<html>{}</html>", "tabit chat ".repeat(50))).unwrap();
+    let sock = base.join("remote.sock");
+    let owner = "chris@example.ts.net".to_string();
+    let chat = ChatService::new(bridge.clone(), sock.clone(), owner.clone());
+    let server = TabitServer::start(
+        Arc::new(AppRouter::new(bridge.clone(), chat)),
+        ServerConfig { unix_sock: Some(sock.clone()), owner: owner.clone(), local_bind: None, local_key: String::new() },
+    )
+    .unwrap();
+    let get = |path: &str, more: &str| {
+        unix_req(&sock, format!("GET {path} HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n{more}\r\n").as_bytes())
+    };
+
+    let first = get("/", "Accept-Encoding: gzip\r\n");
+    assert_eq!(first.status, 200);
+    assert_eq!(first.headers["cache-control"], "no-cache");
+    assert!(String::from_utf8_lossy(&first.body).contains("tabit chat"));
+    let plain = get("/", "");
+    assert_eq!((plain.status, &plain.body), (200, &first.body));
+    let etag = first.headers["etag"].clone();
+    let again = get("/", &format!("If-None-Match: {etag}\r\nAccept-Encoding: gzip\r\n"));
+    assert_eq!((again.status, again.body.len()), (304, 0));
+    assert!(again.headers.contains_key("content-security-policy"));
+    // an update shows on the next load
+    fs::write(&page, "<html>a newer page</html>").unwrap();
+    let new = get("/", &format!("If-None-Match: {etag}\r\nAccept-Encoding: gzip\r\n"));
+    assert_eq!(new.status, 200);
+    assert!(String::from_utf8_lossy(&new.body).contains("a newer page"));
+
+    let one = get("/api/planner", "X-Have: -\r\n");
+    assert_eq!(one.status, 200);
+    let hash = one.headers["x-hash"].clone();
+    let two = get("/api/planner", &format!("X-Have: {hash}\r\n"));
+    assert_eq!((two.status, two.body.len(), two.headers["x-hash"].clone()), (204, 0, hash));
+    // a page that does not ask gets the whole answer, as before
+    let old = get("/api/planner", "");
+    assert_eq!((old.status, &old.body), (200, &one.body));
+    assert!(!old.headers.contains_key("x-hash"));
+    // an error is never "the same"
+    let gone = get("/api/chats/none", "X-Have: -\r\n");
+    assert_eq!(gone.status, 404);
+
+    let t = std::time::Instant::now();
+    for _ in 0..40 {
+        assert_eq!(get("/api/nothing", "").status, 404);
+    }
+    // 40 requests took 1 s and more when each one could wait up to 50 ms
+    assert!(t.elapsed() < Duration::from_millis(700), "{:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    server.stop();
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+}
