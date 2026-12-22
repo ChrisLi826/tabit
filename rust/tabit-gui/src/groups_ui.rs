@@ -1579,7 +1579,7 @@ pub fn build_tab_row(label: &str, sub: &str, icon_name: &str, tooltip: &str) -> 
         gtk_label_set_xalign(title, 0.0);
         gtk_box_pack_start(titles, title, 0, 0, 0);
         let subl = gtk_label_new(cstr(sub).as_ptr());
-        gtk_label_set_ellipsize(subl, 3);
+        gtk_label_set_ellipsize(subl, 2);
         gtk_label_set_xalign(subl, 0.0);
         add_class(subl, "session-sub");
         gtk_widget_set_no_show_all(subl, sub.is_empty() as c_int);
@@ -1712,8 +1712,40 @@ fn set_row_agent_tip(glyph: *mut c_void, tip: &str) {
         let p = gtk_widget_get_tooltip_text(row);
         let cur = ptr_to_string(p);
         g_free(p as *mut c_void);
-        let base = cur.split(" · agent:").next().unwrap_or("");
-        gtk_widget_set_tooltip_text(row, cstr(&format!("{base} · agent: {tip}")).as_ptr());
+        let base = cur.split(TIP_AGENT).next().unwrap_or("");
+        gtk_widget_set_tooltip_text(row, cstr(&format!("{base}{TIP_AGENT} {tip}")).as_ptr());
+    }
+}
+
+const TIP_AGENT: &str = "\nagent:";
+
+/// A tab row's tooltip: its whole name, its folder, and a short command.
+/// An AI's or a tmux tab's command is hundreds of letters and says nothing.
+pub fn row_tip(saved: &crate::session::SavedTab) -> String {
+    let mut lines = vec![saved.label.clone()];
+    if !saved.cwd.is_empty() {
+        lines.push(saved.cwd.clone());
+    }
+    let cmd = saved.argv.join(" ");
+    if !saved.is_ai() && !cmd.is_empty() && cmd.len() <= 120 {
+        lines.push(cmd);
+    }
+    lines.join("\n")
+}
+
+/// Put a new name into the row's tooltip; its status line stays.
+pub fn set_row_tip(row: *mut c_void, tip: &str) {
+    use tabit_vte::gtk::*;
+    extern "C" {
+        fn gtk_widget_get_tooltip_text(w: *mut c_void) -> *mut c_char;
+        fn g_free(p: *mut c_void);
+    }
+    unsafe {
+        let p = gtk_widget_get_tooltip_text(row);
+        let cur = ptr_to_string(p);
+        g_free(p as *mut c_void);
+        let agent = cur.find(TIP_AGENT).map(|i| &cur[i..]).unwrap_or("");
+        gtk_widget_set_tooltip_text(row, cstr(&format!("{tip}{agent}")).as_ptr());
     }
 }
 
@@ -1916,6 +1948,14 @@ pub fn build_group_header(color: &str, name: &str, collapsed: bool, members: usi
 #[cfg(test)]
 mod row_look_tests {
     use super::*;
+
+    #[test]
+    fn a_rows_tooltip_says_name_and_folder_not_a_long_command() {
+        let mut t = crate::ai_dialog::ai_tab("build", vec!["make".into(), "all".into()], "utilities-terminal", "/home/u/work", false);
+        assert_eq!(row_tip(&t), "build\n/home/u/work\nmake all");
+        t.argv = vec!["x".repeat(300)];
+        assert_eq!(row_tip(&t), "build\n/home/u/work");
+    }
 
     #[test]
     fn status_glyphs_and_tips_follow_python() {

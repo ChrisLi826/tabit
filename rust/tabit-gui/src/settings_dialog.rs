@@ -604,7 +604,8 @@ where
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
         gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(dlg, cstr("Save").as_ptr(), GTK_RESPONSE_OK);
+        let ok = gtk_dialog_add_button(dlg, cstr("Save").as_ptr(), GTK_RESPONSE_OK);
+        tabit_vte::gtk::add_class(ok, "suggested-action");
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
     }
     // Python: the content box has spacing 8 and margins 4 / 12 / 12 / 12

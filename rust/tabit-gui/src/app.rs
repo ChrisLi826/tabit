@@ -339,6 +339,14 @@ impl TabitApp {
         }
 
         let listbox = unsafe { gtk_list_box_new() };
+        // what the list shows when the filter finds nothing
+        unsafe {
+            let none = gtk_label_new(cstr("No matching tabs").as_ptr());
+            add_class(none, "session-sub");
+            crate::chrome::ffi::gtk_widget_set_margin_top(none, 16);
+            tabit_vte::gtk::gtk_widget_show(none);
+            crate::chrome::ffi::gtk_list_box_set_placeholder(listbox, none);
+        }
         // click selects without grabbing focus (Python: no focus ring flash)
         unsafe { crate::chrome::ffi::gtk_widget_set_focus_on_click(listbox, 0) };
         let sb_scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
@@ -439,6 +447,7 @@ impl TabitApp {
         app.borrow_mut().chrome.find = find_parts;
         // Python `adders`: "+" grid, Settings…/Shortcuts…, Remote label
         let (adder, remote_label) = crate::chrome::build_adder(&app);
+        app.borrow_mut().chrome.adder = adder as usize;
         unsafe { gtk_box_pack_start(sidebar, adder, 0, 0, 0) };
         app.borrow_mut().remote.label = remote_label as usize;
         GTK_APP.with(|cell| {
@@ -528,6 +537,37 @@ impl TabitApp {
             if let Ok(mut m) = a_flt.try_borrow_mut() {
                 m.apply_filter(&txt);
             }
+        });
+
+        // Enter opens the first tab the filter shows, Esc leaves the box;
+        // both empty it, so the whole list is back
+        let a_fk = Rc::clone(app);
+        connect_event(search_entry, "key-press-event", move |ev| {
+            let (kv, _) = event_key(ev);
+            let open = matches!(kv, 0xff0d | 0xff8d); // Return, keypad Enter
+            if !open && kv != 0xff1b {
+                return false;
+            }
+            // a word an input method still holds (Chinese): the key is its own
+            if unsafe { crate::chrome::ffi::gtk_entry_im_context_filter_keypress(search_entry, ev as *mut c_void) } != 0 {
+                return true;
+            }
+            let first = match a_fk.try_borrow() {
+                Ok(b) if open => match b.first_filtered() {
+                    Some(id) => Some(id),
+                    None => return true, // nothing found: stay in the box
+                },
+                _ => None,
+            };
+            // its "changed" signal borrows the app
+            unsafe { gtk_entry_set_text(search_entry, cstr("").as_ptr()) };
+            if let Ok(mut m) = a_fk.try_borrow_mut() {
+                match first {
+                    Some(id) => m.select_tab(&id),
+                    None => m.focus_active_content(),
+                }
+            }
+            true
         });
 
         // Keyboard shortcuts on main window (drops any RefCell borrow before modal dialogs)
@@ -771,9 +811,8 @@ impl TabitApp {
         if saved.tg_id() != Some(id.as_str()) {
             saved.tg = Some(json!(id));
         }
-        // Python `_make_sidebar_row` (groups_ui.rs); the tooltip is the
-        // command line, as in Python
-        let parts = crate::groups_ui::build_tab_row(&saved.label, &saved.sub, &saved.icon, &saved.argv.join(" "));
+        // Python `_make_sidebar_row` (groups_ui.rs)
+        let parts = crate::groups_ui::build_tab_row(&saved.label, &saved.sub, &saved.icon, &crate::groups_ui::row_tip(&saved));
         let (row, group_bar, title_lbl, sub_lbl, status_lbl, close_btn) =
             (parts.row, parts.group_bar, parts.title, parts.sub, parts.glyph, parts.close);
         unsafe { g_object_ref_sink(row) };
@@ -859,7 +898,7 @@ impl TabitApp {
             exited: false,
             started: spawn_now,
             ai_tracker: AiTracker::default(),
-            last_status: if spawn_now { "idle" } else { "asleep" }.to_string(),
+            last_status: if spawn_now { "unknown" } else { "asleep" }.to_string(),
             needs_ack: false,
             woke_at: None,
             last_busy: 0.0,
@@ -1352,6 +1391,15 @@ impl TabitApp {
     pub fn apply_filter(&mut self, text: &str) {
         self.filter_text = text.trim().to_string();
         self.rebuild_sidebar();
+    }
+
+    /// The first tab the filter shows; none while the box is empty.
+    fn first_filtered(&self) -> Option<String> {
+        let filter = self.filter_text.to_ascii_lowercase();
+        if filter.is_empty() {
+            return None;
+        }
+        self.tabs.iter().find(|t| matches_filter(&t.saved, &filter)).map(|t| t.id.clone())
     }
 
     pub fn apply_settings(&mut self, updated: &Map<String, Value>) {
@@ -2314,6 +2362,7 @@ impl TabitApp {
             (b.win, b.settings.clone(), b.ai_session_ids_held(), b.focused_cwd())
         };
         let held = crate::tmux_ui::held_now(app).unwrap_or_default();
+        crate::ai_launch::warm_new_ids();
         let Some(picked) = crate::ai_dialog::run_new_ai_dialog(win, &settings, focused_cwd, used, held) else {
             return;
         };
@@ -2783,6 +2832,9 @@ impl TabitApp {
         let shown = shown_tab_name(&name, dirty);
         t.saved.label = name;
         unsafe { gtk_label_set_text(t.title_lbl, cstr(&shown).as_ptr()) };
+        if t.saved.note_path().is_none() {
+            crate::groups_ui::set_row_tip(t.row, &crate::groups_ui::row_tip(&t.saved));
+        }
         self.sync_window_title();
     }
 
@@ -3087,6 +3139,7 @@ impl TabitApp {
         if retitle {
             t.saved.label = title_of(name);
             unsafe { gtk_label_set_text(t.title_lbl, cstr(&t.saved.label).as_ptr()) };
+            crate::groups_ui::set_row_tip(t.row, &crate::groups_ui::row_tip(&t.saved));
         }
         // Python `_ai_respawn`: the folder with the new login first
         t.saved.sub = crate::ai_dialog::ai_sub(&path, &new_cli);
@@ -5022,6 +5075,15 @@ fn askpass_env(port: Option<u16>) -> Vec<(String, String)> {
 /// With none (Remote off): the old ones are taken away, so no tab asks a
 /// port tabit no longer listens on.
 fn set_tmux_env(vars: &[(String, String)]) {
+    // said once: a start with 30 AI tabs would run tmux 30 times for the
+    // same words. A tmux server started again later gets them from the
+    // launch that starts it.
+    static LAST: Mutex<Option<Vec<(String, String)>>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(vars) {
+        return;
+    }
+    *last = Some(vars.to_vec());
     let mut cmd = std::process::Command::new("tmux");
     cmd.args(crate::session::TMUX_AI_SOCKET);
     if vars.is_empty() {

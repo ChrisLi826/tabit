@@ -37,6 +37,8 @@ pub struct ChromeState {
     /// The tab list and the content column, for `apply_sidebar_layout`.
     pub sidebar: usize,
     pub right_col: usize,
+    /// The "+" grid at the sidebar's foot: the cards stay above it.
+    pub adder: usize,
     /// The layout now shown: "" (as built: left), left, right.
     pub layout: &'static str,
     /// Sidebar "+" buttons: (action, text, label widget), for the key letter.
@@ -1018,6 +1020,8 @@ pub(crate) mod ffi {
         pub fn gtk_widget_set_margin_start(w: *mut c_void, m: c_int);
         pub fn gtk_widget_set_margin_end(w: *mut c_void, m: c_int);
         pub fn gtk_widget_set_margin_top(w: *mut c_void, m: c_int);
+        pub fn gtk_list_box_set_placeholder(b: *mut c_void, w: *mut c_void);
+        pub fn gtk_entry_im_context_filter_keypress(e: *mut c_void, ev: *mut c_void) -> c_int;
         pub fn gtk_widget_set_margin_bottom(w: *mut c_void, m: c_int);
         pub fn gtk_widget_set_hexpand(w: *mut c_void, on: c_int);
         pub fn gtk_label_set_markup(l: *mut c_void, s: *const c_char);
@@ -1682,6 +1686,7 @@ fn refresh_tab_cwd(id: &str) {
     let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) else { return };
     t.saved.cwd = cwd.clone();
     set_row_sub(t.sub_lbl, &short_cwd(&cwd));
+    crate::groups_ui::set_row_tip(t.row, &crate::groups_ui::row_tip(&t.saved));
     m.save_state_soon();
     m.sync_window_title();
 }

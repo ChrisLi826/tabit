@@ -142,8 +142,29 @@
   #sheet label { display: block; font-size: calc(12px * var(--fs, 1)); color: var(--dim); margin: 10px 0 4px; }
   #sheet .labline { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   #sheet .labline label { margin-bottom: 4px; }
-  #sheet label.check { display: flex; align-items: center; gap: 6px; }
-  #sheet label.check input { width: auto; margin: 0; }
+  /* on or off: a switch at the end of its line */
+  #sheet label.check { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 12px; color: var(--fg); font-size: calc(14px * var(--fs, 1)); }
+  #sheet label.check input {
+    appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 46px; height: 28px; margin: 0; padding: 0;
+    border: 0; border-radius: 99px; background: #ffffff2e; cursor: pointer; transition: background .16s; }
+  #sheet label.check input::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 3px #0006; transition: transform .16s; }
+  #sheet label.check input:checked { background: var(--blue); }
+  #sheet label.check input:checked::after { transform: translateX(18px); }
+  #sheet label.check input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  /* tabit's settings: rows in groups, a small title over each */
+  #sheet .shead { margin: 18px 2px 6px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); font-weight: 600; }
+  #sheet .sgrp { padding: 0 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  #sheet .sgrp > * { box-sizing: border-box; min-height: 50px; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: calc(15px * var(--fs, 1)); }
+  #sheet .sgrp > :first-child { border-top: 0; }
+  #sheet .sgrp > .dim { display: flex; align-items: center; font-size: calc(13px * var(--fs, 1)); }
+  #sheet .sgrp > :empty { display: none; }
+  #sheet .sgrp #supinfo > * { margin: 4px 0; }
+  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; }
+  #sheet .sgrp .pathline label.check { flex: none; }
+  #sheet .sgrp #supchan { flex: 0 1 72%; min-width: 0; }
+  #sheet .sgrp .acct i { display: block; font-style: normal; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   #sheet input, #sheet select { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
                                 border-radius: 8px; padding: 9px; font: inherit; }
   #sheet .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
@@ -1395,16 +1416,23 @@ function setKbd(on, remember = true) {
 // may slide the page up. Pad the open view so its content fills just the
 // part the keyboard leaves. The view itself stays full size, so the list
 // behind it never shows (fitting its height to the keyboard did show it).
+// iOS can also make the page itself shorter, now or a moment later: measure from
+// where the view really ends (innerHeight can lag, and the keyboard was taken off twice).
 const vv = window.visualViewport;
 function fitKbd() {
-  const s = $("detail").style;
+  const s = $("detail").style, r = $("detail").getBoundingClientRect();
   const kb = vv && kbdOn && Math.abs(vv.scale - 1) < 0.01
-    ? window.innerHeight - vv.height - vv.offsetTop : 0;
+    ? r.bottom - vv.height - vv.offsetTop : 0;
   if (kb < 50) { s.paddingTop = s.paddingBottom = ""; return; }   // no keyboard up
-  s.paddingTop = `calc(${vv.offsetTop}px + env(safe-area-inset-top))`;
+  s.paddingTop = `calc(${Math.max(0, vv.offsetTop - r.top)}px + env(safe-area-inset-top))`;
   s.paddingBottom = `${kb + 2}px`;
 }
-if (vv) { vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd); }
+if (vv) {
+  vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd);
+  new ResizeObserver(fitKbd).observe($("detail"), { box: "border-box" });    // the page got shorter or taller; its padding does not count
+  // iOS can send its last resize while the keyboard still slides up: measure again once it settles
+  $("kbd").addEventListener("focus", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
+}
 // a key reached the tab: look 0.1 s later; the 1 s poll catches a slow echo
 function refreshSoon() { clearTimeout(screenSoon); screenSoon = setTimeout(loadScreen, 100); }
 function post(kind, payload) {

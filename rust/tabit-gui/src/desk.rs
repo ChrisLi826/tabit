@@ -6,15 +6,20 @@
 //! the whole process on an X protocol error, so every value is checked
 //! before it is sent: buttons 1..=5, keycodes 8..=255, points on the screen.
 //! Typed text can be a password: it is never logged, and never put in an
-//! error, an argv or a file.
+//! error, an argv or a file. Text with a character that has no key (Chinese,
+//! an emoji), and any shown text while a Chinese input method is on, is
+//! pasted instead: it is on the clipboard for a moment.
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr};
+use crate::bridge_impl::GtkTabitBridge;
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tabit_server::desk::{char_keysym, clamp_width, frac_to_px, DeskFrame, DeskInput, XK_SHIFT_L, XK_SPACE, XK_SUPER_L};
+use tabit_server::desk::{char_keysym, clamp_width, frac_to_px, ime_takes_letters, DeskFrame, DeskInput, XK_INSERT, XK_SHIFT_L, XK_SPACE, XK_SUPER_L};
 
 pub const WHY_OFF: &str = "the desktop view is off (Settings > Remote)";
 pub const WHY_WAYLAND: &str = "the desktop view needs an X11 session";
@@ -387,6 +392,13 @@ fn type_text(x: &XLib, c: &Conn, text: &str) -> String {
     missed
 }
 
+/// Whether the keyboard layout in use has a key for every char of `text`.
+fn all_have_keys(x: &XLib, c: &Conn, text: &str) -> bool {
+    let caps = caps_on(x, c);
+    let k = keys(x, c);
+    text.chars().all(|ch| char_keysym(ch).and_then(|s| plan_key(&k, s, caps)).is_some())
+}
+
 /// Press `sym` with the modifiers held, then let all go. Every keycode is
 /// found first, so nothing is left held down.
 fn press_combo(x: &XLib, c: &Conn, sym: u32, mods: &[u32]) -> Result<(), (u16, String)> {
@@ -413,8 +425,18 @@ fn press_combo(x: &XLib, c: &Conn, sym: u32, mods: &[u32]) -> Result<(), (u16, S
     Ok(())
 }
 
-/// Send one input. Ok: the typed chars that had no key ("" for the rest).
+/// Send one input. Ok: the chars that could not be typed ("" for the rest).
+/// Not for the GTK thread: text that must be pasted waits for that thread.
 pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
+    if let DeskInput::Type { text, hidden } = input {
+        if !with_conn(|x, c| all_have_keys(x, c, text))? {
+            return paste_text(text);
+        }
+        if ime_takes_letters(&ime_name()) {
+            // a password stays off the clipboard, and must not go in as Chinese
+            return if *hidden { Err((409, IME_ON.into())) } else { paste_text(text) };
+        }
+    }
     with_conn(|x, c| {
         let out = match input {
             DeskInput::Tap { x: fx, y: fy, button: b, count } => {
@@ -436,7 +458,7 @@ pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
                 unsafe { (x.sync)(c.dpy, 0) };
                 String::new()
             }
-            DeskInput::Type { text } => type_text(x, c, text),
+            DeskInput::Type { text, .. } => type_text(x, c, text),
             DeskInput::Key { keysym, mods } => {
                 press_combo(x, c, *keysym, mods)?;
                 if *keysym == XK_SPACE && mods.contains(&XK_SUPER_L) {
@@ -449,6 +471,130 @@ pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
         };
         Ok(out)
     })?
+}
+
+// ---- Text with no keys: pasted ----
+
+/// The desktop's own clipboard keeper reads each new text at once; wait for
+/// that, so its read is not taken for the app's.
+const CLIP_SETTLE: Duration = Duration::from_millis(120);
+/// How long the app may take to ask for the text.
+const CLIP_WAIT: Duration = Duration::from_millis(1500);
+/// An app can read the text more than once for one paste.
+const CLIP_AFTER: Duration = Duration::from_millis(300);
+const IME_ON: &str = "Not typed: the desktop's Chinese input method is on and would change it. Tap IME to switch, then send it again.";
+const NOT_TAKEN: &str = "Nothing took the text. Tap a text box on the screen first, then send it again.";
+/// Shift+Insert pastes CLIPBOARD in most apps and PRIMARY in terminals, so
+/// the text goes on both and the app need not be known.
+const SELECTIONS: [&CStr; 2] = [c"CLIPBOARD", c"PRIMARY"];
+
+/// How many times an app has read our text.
+static CLIP_READS: AtomicU32 = AtomicU32::new(0);
+/// One paste at a time: a second one would save the first one's text as "old".
+static PASTING: Mutex<()> = Mutex::new(());
+
+#[repr(C)]
+struct TargetEntry {
+    target: *const c_char,
+    flags: c_uint,
+    info: c_uint,
+}
+
+type ClipGet = extern "C" fn(*mut c_void, *mut c_void, c_uint, *mut c_void);
+type ClipClear = extern "C" fn(*mut c_void, *mut c_void);
+type ClipText = extern "C" fn(*mut c_void, *const c_char, *mut c_void);
+
+extern "C" {
+    fn gtk_clipboard_set_with_data(cb: *mut c_void, targets: *const TargetEntry, n: c_uint, get: ClipGet, clear: ClipClear, data: *mut c_void) -> c_int;
+    fn gtk_clipboard_request_text(cb: *mut c_void, got: ClipText, data: *mut c_void);
+    fn gtk_clipboard_clear(cb: *mut c_void);
+    fn gtk_selection_data_set_text(sel: *mut c_void, text: *const c_char, len: c_int) -> c_int;
+}
+
+/// An app asks for the text.
+extern "C" fn clip_get(_cb: *mut c_void, sel: *mut c_void, _info: c_uint, data: *mut c_void) {
+    // SAFETY: `data` is the CString of `clip_put`, alive until `clip_clear`.
+    unsafe { gtk_selection_data_set_text(sel, (*data.cast::<CString>()).as_ptr(), -1) };
+    CLIP_READS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Something else is on the clipboard now: the text is let go.
+extern "C" fn clip_clear(_cb: *mut c_void, data: *mut c_void) {
+    drop(unsafe { Box::from_raw(data.cast::<CString>()) });
+}
+
+type OldText = (usize, Option<CString>);
+
+/// The answer to `gtk_clipboard_request_text`; GTK calls it exactly once.
+extern "C" fn clip_old(_cb: *mut c_void, text: *const c_char, data: *mut c_void) {
+    let ask = unsafe { Box::from_raw(data.cast::<(usize, Sender<OldText>)>()) };
+    let old = (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_owned());
+    let _ = ask.1.send((ask.0, old));
+}
+
+fn clipboard(i: usize) -> *mut c_void {
+    use tabit_vte::gtk::{gdk_atom_intern, gtk_clipboard_get};
+    unsafe { gtk_clipboard_get(gdk_atom_intern(SELECTIONS[i].as_ptr(), 0)) }
+}
+
+fn clip_put(text: &CStr) {
+    let t = |target: &'static CStr| TargetEntry { target: target.as_ptr(), flags: 0, info: 0 };
+    let targets = [t(c"UTF8_STRING"), t(c"text/plain;charset=utf-8"), t(c"text/plain")];
+    for i in 0..SELECTIONS.len() {
+        let data = Box::into_raw(Box::new(text.to_owned())).cast();
+        if unsafe { gtk_clipboard_set_with_data(clipboard(i), targets.as_ptr(), targets.len() as c_uint, clip_get, clip_clear, data) } == 0 {
+            clip_clear(ptr::null_mut(), data);
+        }
+    }
+}
+
+/// Paste `text` into the app in front, then put back the text that was on
+/// the clipboard (a copied picture is lost). Gives back the control
+/// characters, which are left out.
+fn paste_text(text: &str) -> Result<String, (u16, String)> {
+    let on_gtk = |f: Box<dyn FnOnce() + Send>| GtkTabitBridge::dispatch_on_idle(f).map_err(|e| (503, e));
+    let _one = PASTING.lock().unwrap_or_else(|e| e.into_inner());
+    let (good, missed): (String, String) = text.chars().partition(|ch| char_keysym(*ch).is_some());
+    let Ok(good) = CString::new(good) else { return Ok(missed) };
+    if good.is_empty() {
+        return Ok(missed);
+    }
+    let (tx, rx) = channel::<OldText>();
+    on_gtk(Box::new(move || {
+        for i in 0..SELECTIONS.len() {
+            let ask = Box::into_raw(Box::new((i, tx.clone())));
+            unsafe { gtk_clipboard_request_text(clipboard(i), clip_old, ask.cast()) };
+        }
+    }))?;
+    let mut old = [None, None];
+    let until = Instant::now() + Duration::from_secs(1);
+    // ends early when both have answered: the last sender is gone then
+    while let Ok((i, t)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        old[i] = t;
+    }
+    on_gtk(Box::new(move || clip_put(&good)))?;
+    std::thread::sleep(CLIP_SETTLE);
+    CLIP_READS.store(0, Ordering::Release);
+    let pressed = with_conn(|x, c| press_combo(x, c, XK_INSERT, &[XK_SHIFT_L])).and_then(|r| r);
+    let since = Instant::now();
+    let taken = || CLIP_READS.load(Ordering::Acquire) > 0;
+    while pressed.is_ok() && !taken() && since.elapsed() < CLIP_WAIT {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let taken = taken();
+    if taken {
+        std::thread::sleep(CLIP_AFTER);
+    }
+    on_gtk(Box::new(move || {
+        for (i, t) in old.iter().enumerate() {
+            match t {
+                Some(t) => unsafe { tabit_vte::gtk::gtk_clipboard_set_text(clipboard(i), t.as_ptr(), -1) },
+                None => unsafe { gtk_clipboard_clear(clipboard(i)) },
+            }
+        }
+    }))?;
+    pressed?;
+    if taken { Ok(missed) } else { Err((409, NOT_TAKEN.into())) }
 }
 
 // ---- The picture (GTK thread only) ----
@@ -592,13 +738,26 @@ mod tests {
         assert_eq!((w, h), (f.screen_w, f.screen_h));
         // the steps: [{"tap": [x, y]} | {"type": "text"} | {"key": [name, mods]} | {"wait": ms}]
         let steps: serde_json::Value = serde_json::from_str(&std::env::var("DESK_LIVE_STEPS").unwrap()).unwrap();
+        // the steps run beside the GTK loop, as in the app: a paste needs it
+        let hands = std::thread::spawn(move || {
+            let missed = live_steps(&steps);
+            tabit_vte::events::idle_add(|| unsafe { tabit_vte::gtk::gtk_main_quit() });
+            missed
+        });
+        unsafe { tabit_vte::gtk::gtk_main() };
+        let missed = hands.join().unwrap();
+        std::fs::write(format!("{out}/missed.json"), serde_json::json!(missed).to_string()).unwrap();
+    }
+
+    fn live_steps(steps: &serde_json::Value) -> Vec<String> {
         let mut missed = Vec::new();
         for s in steps.as_array().unwrap() {
             if let Some(t) = s.get("tap") {
                 let i = DeskInput::Tap { x: t[0].as_f64().unwrap(), y: t[1].as_f64().unwrap(), button: 1, count: 1 };
                 send(&i).unwrap();
             } else if let Some(t) = s.get("type") {
-                missed.push(send(&DeskInput::Type { text: t.as_str().unwrap().to_string() }).unwrap());
+                let hidden = s.get("hidden").is_some();
+                missed.push(send(&DeskInput::Type { text: t.as_str().unwrap().to_string(), hidden }).unwrap_or_else(|(code, why)| format!("{code} {why}")));
             } else if let Some(k) = s.get("key") {
                 let i = tabit_server::desk::parse_input("key", &serde_json::json!({ "key": k[0], "mods": k[1] })).unwrap();
                 send(&i).unwrap();
@@ -606,7 +765,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(ms));
             }
         }
-        std::fs::write(format!("{out}/missed.json"), serde_json::json!(missed).to_string()).unwrap();
+        missed
     }
 
     /// Two threads at once, as in the running app: the GTK thread grabs the
@@ -628,7 +787,7 @@ mod tests {
                 let f = f64::from(sent % 97) / 97.0;
                 send(&DeskInput::Tap { x: f, y: 1.0 - f, button: 1, count: 1 }).unwrap();
                 send(&DeskInput::Scroll { x: f, y: f, dy: 1 }).unwrap();
-                assert_eq!(send(&DeskInput::Type { text: "Ab1!".into() }).unwrap(), "");
+                assert_eq!(send(&DeskInput::Type { text: "Ab1!".into(), hidden: false }).unwrap(), "");
                 let _ = info();
                 sent += 3;
             }

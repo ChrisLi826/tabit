@@ -220,7 +220,10 @@ fn new_dialog(parent: *mut c_void, title: &str, buttons: &[(&str, c_int)]) -> *m
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
         for (t, r) in buttons {
-            gtk_dialog_add_button(dlg, cstr(t).as_ptr(), *r);
+            let b = gtk_dialog_add_button(dlg, cstr(t).as_ptr(), *r);
+            if *t == "Open" {
+                add_class(b, "suggested-action");
+            }
         }
     }
     dlg

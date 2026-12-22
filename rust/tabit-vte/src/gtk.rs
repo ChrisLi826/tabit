@@ -398,6 +398,24 @@ pub fn add_class(widget: *mut c_void, class_name: &str) {
     }
 }
 
+/// A live widget's CSS padding: (left + right, top + bottom).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn padding_of(widget: *mut c_void) -> (i32, i32) {
+    extern "C" {
+        fn gtk_style_context_get_state(ctx: *mut c_void) -> c_uint;
+        fn gtk_style_context_get_padding(ctx: *mut c_void, state: c_uint, out: *mut [i16; 4]);
+    }
+    if widget.is_null() {
+        return (0, 0);
+    }
+    let mut b = [0i16; 4]; // GtkBorder: left, right, top, bottom
+    unsafe {
+        let ctx = gtk_widget_get_style_context(widget);
+        gtk_style_context_get_padding(ctx, gtk_style_context_get_state(ctx), &mut b);
+    }
+    (i32::from(b[0]) + i32::from(b[1]), i32::from(b[2]) + i32::from(b[3]))
+}
+
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or a live widget (see add_class)
 pub fn remove_class(widget: *mut c_void, class_name: &str) {
     if widget.is_null() {
@@ -435,7 +453,7 @@ pub fn install_app_css_provider() -> *mut c_void {
             gtk_style_context_add_provider_for_screen(
                 screen,
                 provider,
-                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION,
+                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
             );
         }
         provider

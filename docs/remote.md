@@ -2,7 +2,7 @@
 
 Remote shows your tabit on your phone or another computer. Its address opens
 [Tabit Chat](chat.md), where you talk to Claude, Codex, Grok or Antigravity in chat bubbles. This page is
-about the **terminal view** (⌨ in the chat, or `/terminal`): every group and
+about the **terminal view** (`>_` in the chat, or `/terminal`): every group and
 tab, with live AI status. With the extra switches on, you can also type into
 tabs, manage them and read files. Back to the [README](../README.md).
 
@@ -141,12 +141,18 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   zoom to 2x and 3x; drag to move around when zoomed.
 - Keys: Esc, Tab, Enter, ⌫, Ctrl+A / C / V / Z, Ctrl+Shift+C / V (copy and
   paste in a terminal), the arrows, wheel up / down, and **IME**, which
-  presses Super+Space to switch the desktop's input method. While a Chinese
-  input method is on, typed letters go into it, and the page says so.
+  presses Super+Space to switch the desktop's input method.
 - The text box types on the desktop. It shows what you type; tap the eye
-  button to hide it (for a password). ↵ presses Enter after the text. A
-  character the desktop's keyboard layout has no key for is not typed: the
-  page says which (or how many, when hidden), and Enter is then not pressed.
+  button to hide it (for a password). ↵ presses Enter after the text.
+- Chinese, emoji and other characters the keyboard has no key for work too:
+  the whole text is then pasted (Shift+Insert) in place of typed. English
+  is pasted too while a Chinese input method is on, or it would come out as
+  Chinese. With the eye closed it is not: the page asks you to tap IME
+  first, so a password stays off the clipboard. A pasted text is on
+  this computer's clipboard for about a second, then the text you had copied
+  is put back (a copied picture is lost). If nothing on the screen takes the
+  text, the page says so, Enter is not pressed and the text is back in the
+  box.
 - Inputs do not pile up and land later. When the connection stalls, a tap
   or a text that waited too long is dropped and the page says so, with
   everything asked behind it; so is what was still waiting when you left

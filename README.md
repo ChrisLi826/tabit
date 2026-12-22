@@ -107,15 +107,15 @@ in a terminal.
   keys on it, for when you are away and must sign in again somewhere. Off
   until you turn it on at the computer, in **Settings… → Remote** (X11
   sessions).
-- **Files and photos**: attach with 📎, paste or drag and drop; tap a path
+- **Files and photos**: attach with the paper clip, paste or drag and drop; tap a path
   in a reply to open the file.
 - **Status**: see which chats work, need you, or still have background work
-  running; 🔔 tells you when one is done. Each AI login's usage shows on
+  running; the bell tells you when one is done. Each AI login's usage shows on
   top: how much of its limits is used, and when they start again.
 
 More: [docs/chat.md](docs/chat.md).
 
-**The terminal view** (⌨ in the chat, or `/terminal`) is your tab list
+**The terminal view** (`>_` in the chat, or `/terminal`) is your tab list
 itself, live:
 
 <p align="center">

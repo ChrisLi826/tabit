@@ -5,19 +5,19 @@ use crate::askpass::{Askpass, Waited};
 use crate::bridge::TabitBridge;
 use crate::chat_service::ChatService;
 use crate::http::{
-    parse_query, pct_decode, split_target, HttpRequest, ResponseMeta, StreamRegistry,
+    body_hash, gzip_bytes, parse_query, pct_decode, split_target, HttpRequest, ResponseMeta, StreamRegistry,
     StreamWriter, REMOTE_ICONS,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const REMOTE_FILE_MAX: usize = 8 * 1024 * 1024;
 pub const REMOTE_UPLOAD_MAX: usize = 25 * 1024 * 1024;
@@ -71,6 +71,15 @@ pub struct AppRouter {
     pub status_streams: Arc<StreamRegistry>,
     pub chat_streams: Arc<StreamRegistry>,
     pub askpass: Arc<Askpass>,
+    /// The page files, gzipped once: name -> the file it came from.
+    pages: Mutex<HashMap<String, Page>>,
+}
+
+struct Page {
+    file: PathBuf,
+    stamp: (Option<SystemTime>, u64),
+    etag: String,
+    gz: Arc<Vec<u8>>,
 }
 
 /// The askpass helper's `?token=`.
@@ -87,6 +96,7 @@ impl AppRouter {
             status_streams: Arc::new(StreamRegistry::new()),
             chat_streams: Arc::new(StreamRegistry::new()),
             askpass: Arc::new(Askpass::new()),
+            pages: Mutex::new(HashMap::new()),
         }
     }
 
@@ -156,19 +166,10 @@ impl AppRouter {
         // 3. Static HTML / JS / Manifests / Icons
         match path.as_str() {
             "/" | "/index.html" | "/chat" => {
-                match self.read_asset("chat.html") {
-                    Some(b) => writer.send_bytes(200, "text/html; charset=utf-8", &b),
-                    None => writer.send_bytes(404, "text/plain", b"chat.html not installed"),
-                }
+                self.send_page(req, "chat.html", "text/html; charset=utf-8", &mut writer);
             }
-            "/settings.js" => match self.read_asset("settings.js") {
-                Some(b) => writer.send_bytes(200, "text/javascript; charset=utf-8", &b),
-                None => writer.send_bytes(404, "text/plain", b"settings.js not installed"),
-            },
-            "/terminal" => match self.read_asset("remote.html") {
-                Some(b) => writer.send_bytes(200, "text/html; charset=utf-8", &b),
-                None => writer.send_bytes(404, "text/plain", b"remote.html not installed"),
-            },
+            "/settings.js" => self.send_page(req, "settings.js", "text/javascript; charset=utf-8", &mut writer),
+            "/terminal" => self.send_page(req, "remote.html", "text/html; charset=utf-8", &mut writer),
             "/manifest.webmanifest" => {
                 let m = json!({
                     "name": "tabit",
@@ -629,12 +630,71 @@ impl AppRouter {
     }
 
     fn read_asset(&self, name: &str) -> Option<Vec<u8>> {
+        self.asset_files(name).iter().find_map(|p| fs::read(p).ok())
+    }
+
+    /// Where an installed file may be, the first choice first.
+    fn asset_files(&self, name: &str) -> Vec<PathBuf> {
         let assets = self.bridge.asset_dir();
-        let share = self.bridge.share_dir();
-        fs::read(assets.join(name))
-            .ok()
-            .or_else(|| fs::read(share.join(name)).ok())
-            .or_else(|| assets.parent().and_then(|p| fs::read(p.join(name)).ok()))
+        let up = assets.parent().map(|p| p.join(name));
+        [Some(assets.join(name)), Some(self.bridge.share_dir().join(name)), up].into_iter().flatten().collect()
+    }
+
+    /// A page file. The browser keeps it and asks each time whether it
+    /// changed (`no-cache` + ETag): a page that did not change is a 304 with
+    /// no body, and an update still shows on the next load. It is gzipped
+    /// once per version of the file, not once per request.
+    fn send_page(&self, req: &HttpRequest, name: &str, ctype: &str, writer: &mut StreamWriter) {
+        let found = self.asset_files(name).into_iter().find_map(|p| {
+            let md = fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((p, (md.modified().ok(), md.len())))
+        });
+        let missing = format!("{name} not installed");
+        let Some((file, stamp)) = found else {
+            writer.send_bytes(404, "text/plain", missing.as_bytes());
+            return;
+        };
+        let mut raw = None;
+        let kept = {
+            let pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+            pages.get(name).filter(|p| p.file == file && p.stamp == stamp).map(|p| (p.etag.clone(), Arc::clone(&p.gz)))
+        };
+        let (etag, gz) = match kept {
+            Some(k) => k,
+            None => {
+                let packed = fs::read(&file).ok().and_then(|b| {
+                    let gz = gzip_bytes(&b, flate2::Compression::best())?;
+                    Some((format!("W/\"{}\"", body_hash(&b)), Arc::new(gz), b))
+                });
+                let Some((etag, gz, b)) = packed else {
+                    writer.send_bytes(404, "text/plain", missing.as_bytes());
+                    return;
+                };
+                raw = Some(b);
+                let page = Page { file: file.clone(), stamp, etag: etag.clone(), gz: Arc::clone(&gz) };
+                self.pages.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), page);
+                (etag, gz)
+            }
+        };
+        let same = req.header("If-None-Match").is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
+        let meta = ResponseMeta {
+            status: if same { 304 } else { 200 },
+            ctype: ctype.to_string(),
+            extra_headers: vec![
+                ("Cache-Control".into(), "no-cache".into()),
+                ("ETag".into(), etag),
+                ("Vary".into(), "Accept-Encoding".into()),
+            ],
+            body: Vec::new(),
+        };
+        if same {
+            writer.send_payload(&meta, &[], false);
+        } else if writer.takes_gzip() {
+            writer.send_payload(&meta, &gz, true);
+        } else {
+            let raw = raw.or_else(|| fs::read(&file).ok()).unwrap_or_default();
+            writer.send_payload(&meta, &raw, false);
+        }
     }
 
     fn serve_icon(&self, path: &str, writer: &mut StreamWriter) {
@@ -656,11 +716,18 @@ impl AppRouter {
         };
         if let Some(sz) = size {
             if let Some(png) = self.bridge.render_svg_png(&svg, sz) {
-                writer.send_bytes(200, "image/png", &png);
+                Self::send_icon(writer, "image/png", png);
                 return;
             }
         }
-        writer.send_bytes(200, "image/svg+xml", &svg);
+        Self::send_icon(writer, "image/svg+xml", svg);
+    }
+
+    /// Icons are kept a day: drawing one takes the GTK thread, and the pages
+    /// ask for a new `?v=` when an icon changes.
+    fn send_icon(writer: &mut StreamWriter, ctype: &str, body: Vec<u8>) {
+        let extra_headers = vec![("Cache-Control".into(), "private, max-age=86400".into())];
+        writer.send_with_meta(ResponseMeta { status: 200, ctype: ctype.to_string(), extra_headers, body });
     }
 
     fn upload_name(raw: &str) -> String {

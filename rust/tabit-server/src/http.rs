@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -172,6 +173,20 @@ fn parse_cookie(raw: &str, name: &str) -> Option<String> {
     None
 }
 
+/// A short hex name of some bytes: equal bytes have the same one.
+pub fn body_hash(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+pub fn gzip_bytes(raw: &[u8], level: Compression) -> Option<Vec<u8>> {
+    let mut gz = GzEncoder::new(Vec::new(), level);
+    gz.write_all(raw).ok()?;
+    gz.finish().ok()
+}
+
 fn wants_gzip(headers: &HashMap<String, String>) -> bool {
     headers
         .get("accept-encoding")
@@ -183,6 +198,7 @@ fn reason_phrase(code: u16) -> &'static str {
         200 => "OK",
         204 => "No Content",
         303 => "See Other",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -199,6 +215,10 @@ fn reason_phrase(code: u16) -> &'static str {
 pub struct StreamWriter {
     stream: Box<dyn Write + Send>,
     gzip: bool,
+    /// `X-Have` of a GET: the hash of the JSON the page already holds. The
+    /// same answer again is a 204 with no body, so a poll that finds nothing
+    /// new costs a few bytes and no parsing.
+    have: Option<String>,
 }
 
 impl StreamWriter {
@@ -213,22 +233,35 @@ impl StreamWriter {
 
     pub fn send_json(&mut self, status: u16, val: &Value) {
         let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-        self.send_bytes(status, "application/json", &bytes);
+        let Some(have) = self.have.take().filter(|_| status == 200) else {
+            self.send_bytes(status, "application/json", &bytes);
+            return;
+        };
+        let hash = body_hash(&bytes);
+        let same = have == hash;
+        self.send_with_meta(ResponseMeta {
+            status: if same { 204 } else { 200 },
+            ctype: "application/json".to_string(),
+            extra_headers: vec![("X-Hash".into(), hash)],
+            body: if same { Vec::new() } else { bytes },
+        });
+    }
+
+    /// Whether the browser takes gzip.
+    pub fn takes_gzip(&self) -> bool {
+        self.gzip
     }
 
     pub fn send_with_meta(&mut self, meta: ResponseMeta) {
-        let use_gz = self.gzip && meta.body.len() >= 128;
-        let payload = if use_gz {
-            let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
-            if gz.write_all(&meta.body).is_ok() {
-                gz.finish().unwrap_or_else(|_| meta.body.clone())
-            } else {
-                meta.body.clone()
-            }
-        } else {
-            meta.body
-        };
+        let packed = if self.gzip && meta.body.len() >= 128 { gzip_bytes(&meta.body, Compression::fast()) } else { None };
+        match packed {
+            Some(gz) => self.send_payload(&meta, &gz, true),
+            None => self.send_payload(&meta, &meta.body, false),
+        }
+    }
 
+    /// The head of `meta` with `payload` as the body; `gz`: it is gzipped.
+    pub fn send_payload(&mut self, meta: &ResponseMeta, payload: &[u8], gz: bool) {
         let has_csp = meta
             .extra_headers
             .iter()
@@ -237,20 +270,18 @@ impl StreamWriter {
             .extra_headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("X-Frame-Options"));
-        let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-            meta.status,
-            reason_phrase(meta.status),
-            meta.ctype,
-            payload.len()
-        );
+        let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", meta.status, reason_phrase(meta.status));
+        // a 304 has no body, and must not say that the page is 0 bytes long
+        if meta.status != 304 {
+            head.push_str(&format!("Content-Type: {}\r\nContent-Length: {}\r\n", meta.ctype, payload.len()));
+        }
         if !has_xfo && !has_csp {
             head.push_str("X-Frame-Options: DENY\r\n");
         }
         if !has_csp {
             head.push_str("Content-Security-Policy: frame-ancestors 'none'\r\n");
         }
-        if use_gz && payload.len() != 0 {
+        if gz {
             head.push_str("Content-Encoding: gzip\r\n");
         }
         let has_cache = meta
@@ -265,7 +296,7 @@ impl StreamWriter {
         }
         head.push_str("\r\n");
         let _ = self.stream.write_all(head.as_bytes());
-        let _ = self.stream.write_all(&payload);
+        let _ = self.stream.write_all(payload);
         let _ = self.stream.flush();
     }
 
@@ -484,7 +515,8 @@ fn handle_connection(
     let (path, _) = split_target(&req.target);
     // gzip when the client takes it: whole for a reply, flushed chunk by
     // chunk for a stream (`start_sse`)
-    let mut writer = StreamWriter { stream: stream_out, gzip };
+    let have = req.header("X-Have").filter(|_| req.method == "GET").map(str::to_string);
+    let mut writer = StreamWriter { stream: stream_out, gzip, have };
 
     let local_port = match auth {
         AuthMode::Unix { owner } => {
@@ -585,7 +617,35 @@ pub struct TabitServer {
     /// The one Tailscale login the unix socket lets in ("" = nobody).
     owner: Arc<RwLock<String>>,
     stop: Arc<AtomicBool>,
+    /// Closing it wakes the listener threads, which wait with no timeout.
+    wake: Mutex<Option<UnixStream>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Wait for a connection. False once the server stops (`wake` closed).
+fn wait_conn(listener: RawFd, wake: &UnixStream) -> bool {
+    let mut fds = [
+        libc::pollfd { fd: listener, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+    ];
+    loop {
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        return fds[1].revents == 0;
+    }
+}
+
+/// accept() failed: no connection after all, or too many open files. Go on;
+/// a listener that ends here would leave Remote dead until a restart.
+fn accept_failed(e: &std::io::Error) {
+    if e.kind() != std::io::ErrorKind::WouldBlock {
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 impl TabitServer {
@@ -594,6 +654,7 @@ impl TabitServer {
         let mut threads = Vec::new();
         let mut local_port = None;
         let owner = Arc::new(RwLock::new(cfg.owner.clone()));
+        let (wake, woken) = UnixStream::pair()?;
 
         if let Some(ref sock) = cfg.unix_sock {
             if let Some(parent) = sock.parent() {
@@ -607,8 +668,9 @@ impl TabitServer {
             let r = Arc::clone(&router);
             let s = Arc::clone(&stop);
             let owner = Arc::clone(&owner);
+            let woken = woken.try_clone()?;
             threads.push(thread::spawn(move || {
-                while !s.load(Ordering::Relaxed) {
+                while wait_conn(listener.as_raw_fd(), &woken) && !s.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
@@ -625,10 +687,7 @@ impl TabitServer {
                                 handle_connection(stream, Box::new(out), &auth, &r2, &s2);
                             });
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
+                        Err(e) => accept_failed(&e),
                     }
                 }
             }));
@@ -650,7 +709,7 @@ impl TabitServer {
             let s = Arc::clone(&stop);
             let key = cfg.local_key.clone();
             threads.push(thread::spawn(move || {
-                while !s.load(Ordering::Relaxed) {
+                while wait_conn(listener.as_raw_fd(), &woken) && !s.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
@@ -667,10 +726,7 @@ impl TabitServer {
                                 let _ = stream_shutdown_noop();
                             });
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
+                        Err(e) => accept_failed(&e),
                     }
                 }
             }));
@@ -681,6 +737,7 @@ impl TabitServer {
             unix_sock: cfg.unix_sock,
             owner,
             stop,
+            wake: Mutex::new(Some(wake)),
             threads: Mutex::new(threads),
         })
     }
@@ -694,6 +751,7 @@ impl TabitServer {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        drop(self.wake.lock().unwrap_or_else(|e| e.into_inner()).take());
         let mut threads = self.threads.lock().unwrap();
         for h in threads.drain(..) {
             let _ = h.join();

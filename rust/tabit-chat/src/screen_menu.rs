@@ -1233,6 +1233,22 @@ mod tests {
     }
 
     #[test]
+    fn test_a_question_while_sub_agents_run() {
+        let rows = s(&[
+            " │ rm -rf $P/*",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            " ↑ 1 more line",
+            " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel",
+        ]);
+        let menu = screen_prompt(&rows, "claude").unwrap();
+        assert_eq!(menu.question, "Do you want to proceed?");
+        assert_eq!(menu.options, ["Yes", "No"]);
+    }
+
+    #[test]
     fn test_the_whole_prompt_shows_however_long() {
         let cmd: Vec<String> = (0..12)
             .map(|i| format!("   line {i} of a long command"))

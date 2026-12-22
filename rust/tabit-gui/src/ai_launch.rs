@@ -819,10 +819,14 @@ pub fn run_timeout(cmd: &mut Command, limit: Duration) -> Option<(bool, String)>
         s
     });
     let end = Instant::now() + limit;
+    let mut nap = 1;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(nap));
+                nap = (nap * 2).min(20);
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -855,6 +859,16 @@ pub fn ai_takes_new_id(cli: &str) -> bool {
     let yes = out.contains("--session-id");
     NEW_ID_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(exe, yes);
     yes
+}
+
+/// Ask every AI program in a thread as the +AI dialog opens: `--help` can
+/// take seconds the first time, and Open would hold the window for it.
+pub fn warm_new_ids() {
+    std::thread::spawn(|| {
+        for e in load_ai_clis() {
+            ai_takes_new_id(&e.cli);
+        }
+    });
 }
 
 /// Python `_ai_follow_session` decision: the command a tab should keep
