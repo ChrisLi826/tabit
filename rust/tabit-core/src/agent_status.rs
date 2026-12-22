@@ -321,7 +321,9 @@ pub fn dialog_open(text: &str) -> bool {
     static CONFIRM: OnceLock<Regex> = OnceLock::new();
     let cursor = CURSOR.get_or_init(|| Regex::new(r"(?m)^\s*[❯›>]\s*\d+\.\s").unwrap());
     let plain = PLAIN_CURSOR.get_or_init(|| Regex::new(r"(?m)^\s*[❯›>]\s+\S").unwrap());
-    let foot = FOOT.get_or_init(|| Regex::new(r"(?mi)^\s*(?:Esc to cancel|Enter to confirm)\b").unwrap());
+    // with sub-agents running the hint line starts with other keys: "tab to
+    // amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel"
+    let foot = FOOT.get_or_init(|| Regex::new(r"(?mi)^\s*(?:Esc to cancel|Enter to confirm)\b|·\s+esc to cancel\s*$").unwrap());
     let confirm = CONFIRM.get_or_init(|| Regex::new(r"(?mi)^\s*Enter to confirm\b").unwrap());
     let bottom = bottom_text(text, BUSY_BOTTOM_LINES);
     if cursor.is_match(&bottom) && foot.is_match(&bottom) {
@@ -1029,7 +1031,8 @@ mod tests {
             "",
         ]
         .join("\n");
-        for s in [dialog, resume, trust, auto_mode.as_str()] {
+        let with_agents = " │ rm -rf $P/*\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n ↑ 1 more line\n tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel\n";
+        for s in [dialog, resume, trust, auto_mode.as_str(), with_agents] {
             assert!(dialog_open(s), "{s}");
         }
         let quiet = format!("\n{}", hook_foot("Write an essay.", "bypass permissions on"));

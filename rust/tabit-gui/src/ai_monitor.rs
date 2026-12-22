@@ -1405,6 +1405,8 @@ mod tests {
     }
     const ASKING: &str = "● Bash(mkdir newdir)\n  ⎿  Waiting…\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
     const DIALOG: &str = "● Bash(touch /tmp/t)\n  ⎿  Waiting…\n\n Bash command\n  touch /tmp/t\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp from this project\n   3. No\n\n Esc to cancel · Tab to amend\n";
+    /// Claude's hint line while sub-agents run: "esc to cancel" comes last.
+    const AGENTS_DIALOG: &str = " │ rm -rf $P/*\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n ↑ 1 more line\n tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel\n";
     const RESUME: &str = " This conversation has been inactive for 1h 8m and is 269.2k tokens long.\n Resuming it will use about 5% of your 5-hour usage limit.\n\n ❯ 1. Resume\n   2. Start a new conversation  Claude can look this one up\n\n Enter to confirm · Esc to resume\n";
 
     /// Python TestHookBeatsScreen.run_update: (status, screen read).
@@ -1466,6 +1468,8 @@ mod tests {
         assert_eq!(st("idle", RESUME, Run { pty_age: Some(10.2), ..Default::default() }), "blocked");
         // background: a sub-agent's dialog is blocked, nobody asking stays
         assert_eq!(st("background", DIALOG, Run::default()), "blocked");
+        assert_eq!(st("background", AGENTS_DIALOG, Run::default()), "blocked");
+        assert_eq!(st("blocked", AGENTS_DIALOG, Run { back: "background", ..Default::default() }), "blocked");
         for s in std::iter::once(quiet()).chain(not_asking()) {
             assert_eq!(st("background", &s, Run::default()), "background", "{s}");
             // a sub-agent's answered question goes back

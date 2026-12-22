@@ -3409,7 +3409,7 @@ $("dk-back").onclick = () => { location.hash = ""; };
 function deskSay(text, kind) { $("dk-msg").textContent = text || ""; $("dk-msg").className = text ? kind || "" : ""; }
 function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = text; $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
 function deskSize(w, h) { if (w > 0 && h > 0) $("dk-pic").style.aspectRatio = `${w} / ${h}`; }
-const deskImeHint = (ime) => (ime && !String(ime).startsWith("xkb:") ? `Desktop input method: ${ime}. Letters may be changed by it; tap IME to switch.` : "");
+const deskImeHint = (ime) => (ime && !String(ime).startsWith("xkb:") ? `Desktop input method: ${ime}. Text you send is pasted, so it comes out right. For a password with the eye closed, tap IME first.` : "");
 async function openDesk() {
   if (wide.matches) {                      // the list stays beside it
     if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
@@ -3528,6 +3528,8 @@ function deskPost(path, body) {
       const res = await fetch("api/desk/" + path, { method: "POST", signal: stop.signal,
         headers: { "Content-Type": "application/json", "X-Tabit": "1" }, body: JSON.stringify(body) });
       out = await res.json().catch((e) => { if (e.name === "AbortError") throw e; return {}; });
+      // 409: nothing was typed, so the text goes back into the box
+      if (res.status === 409 && path === "type" && gen === deskGen && !$("dk-text").value) $("dk-text").value = body.text;
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
     } catch (e) {
       out = null;
@@ -3629,12 +3631,12 @@ async function deskType() {
   if (!text && !enter) return;
   box.value = "";
   if (text) {
-    const out = await deskPost("type", { text });
+    const out = await deskPost("type", { text, hidden });
     if (!out) return;
     const missed = [...String(out.missed || "")];
     deskSay([missed.length ? (hidden ? `No key for ${missed.length} character${missed.length > 1 ? "s" : ""}.` : `No key for: ${missed.join(" ")}.`) : "",
       missed.length && enter ? "Enter was not pressed." : "",
-      deskImeHint(out.ime)].filter(Boolean).join(" "), missed.length ? "warn" : "");
+      ].filter(Boolean).join(" "), missed.length ? "warn" : "");
     if (missed.length) return;            // typed short: Enter would send a wrong password
     if (gen !== deskGen) return;          // the view was left while it typed: no Enter after the fact
   }

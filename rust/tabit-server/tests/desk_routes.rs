@@ -203,7 +203,7 @@ fn desk_inputs_reach_the_bridge() {
     assert!(matches!(got[0], DeskInput::Tap { x, y, button: 3, count: 2 } if x == 0.25 && y == 0.75));
     assert!(matches!(got[1], DeskInput::Scroll { dy: -3, .. }));
     assert!(matches!(&got[2], DeskInput::Key { keysym: 0x61, mods } if *mods == vec![XK_CONTROL_L]));
-    assert!(matches!(&got[3], DeskInput::Type { text } if text == "pw中x"));
+    assert!(matches!(&got[3], DeskInput::Type { text, .. } if text == "pw中x"));
 }
 
 #[test]

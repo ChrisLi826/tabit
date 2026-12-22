@@ -15,6 +15,7 @@ pub const TYPE_MAX_CHARS: usize = 500;
 pub const XK_SPACE: u32 = 0x20;
 pub const XK_RETURN: u32 = 0xff0d;
 pub const XK_TAB: u32 = 0xff09;
+pub const XK_INSERT: u32 = 0xff63;
 pub const XK_SHIFT_L: u32 = 0xffe1;
 pub const XK_CONTROL_L: u32 = 0xffe3;
 pub const XK_ALT_L: u32 = 0xffe9;
@@ -25,8 +26,9 @@ pub const XK_SUPER_L: u32 = 0xffeb;
 pub enum DeskInput {
     Tap { x: f64, y: f64, button: u32, count: u32 },
     Scroll { x: f64, y: f64, dy: i32 },
-    /// Typed text can be a password: never log it.
-    Type { text: String },
+    /// Typed text can be a password: never log it. `hidden`: the page's eye
+    /// is closed, so it most likely is one.
+    Type { text: String, hidden: bool },
     /// The key's keysym and the modifier keysyms held around it.
     Key { keysym: u32, mods: Vec<u32> },
 }
@@ -37,7 +39,7 @@ impl std::fmt::Debug for DeskInput {
             Self::Tap { x, y, button, count } => write!(f, "Tap({x}, {y}, button {button}, count {count})"),
             Self::Scroll { x, y, dy } => write!(f, "Scroll({x}, {y}, dy {dy})"),
             // the text itself stays out
-            Self::Type { text } => write!(f, "Type({} chars)", text.chars().count()),
+            Self::Type { text, .. } => write!(f, "Type({} chars)", text.chars().count()),
             Self::Key { keysym, mods } => write!(f, "Key({keysym:#x}, mods {mods:x?})"),
         }
     }
@@ -96,6 +98,13 @@ pub fn char_keysym(c: char) -> Option<u32> {
         0x00..=0x1f | 0x7f..=0x9f => None,
         _ => Some(0x0100_0000 | cp),
     }
+}
+
+/// Whether the input method `name` (`ibus engine`) can turn typed letters
+/// into something else: any but a plain keyboard layout ("xkb:us::eng").
+/// Its own Chinese / English switch (Shift) cannot be asked.
+pub fn ime_takes_letters(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with("xkb:")
 }
 
 /// A key name of `/api/desk/key` to its keysym and the modifiers it needs
@@ -182,7 +191,8 @@ pub fn parse_input(op: &str, body: &Value) -> Result<DeskInput, String> {
             if text.chars().count() > TYPE_MAX_CHARS {
                 return Err(format!("at most {TYPE_MAX_CHARS} characters at a time"));
             }
-            Ok(DeskInput::Type { text: text.to_string() })
+            let hidden = body.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            Ok(DeskInput::Type { text: text.to_string(), hidden })
         }
         "key" => {
             let name = body.get("key").and_then(Value::as_str).unwrap_or("");
@@ -313,6 +323,9 @@ mod tests {
     fn typed_text_stays_out_of_errors_and_debug() {
         let secret = "hunter2-secret";
         let long = secret.repeat(40);
+        assert!(matches!(parse_input("type", &json!({ "text": "a" })), Ok(DeskInput::Type { hidden: false, .. })));
+        assert!(matches!(parse_input("type", &json!({ "text": "a", "hidden": true })), Ok(DeskInput::Type { hidden: true, .. })));
+        assert!(ime_takes_letters("chewing") && !ime_takes_letters("xkb:us::eng") && !ime_takes_letters(""));
         let err = parse_input("type", &json!({ "text": long })).unwrap_err();
         assert!(!err.contains("hunter2"));
         let shown = format!("{:?}", parse_input("type", &json!({ "text": secret })).unwrap());

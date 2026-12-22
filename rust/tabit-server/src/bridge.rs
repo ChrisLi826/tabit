@@ -522,7 +522,7 @@ pub mod mock {
         /// Typing misses what is past Latin-1, as a US layout would.
         fn desk_input(&self, input: &DeskInput) -> Result<String, (u16, String)> {
             let missed = match input {
-                DeskInput::Type { text } => text.chars().filter(|c| crate::desk::char_keysym(*c).is_none_or(|k| k > 0xff)).collect(),
+                DeskInput::Type { text, .. } => text.chars().filter(|c| crate::desk::char_keysym(*c).is_none_or(|k| k > 0xff)).collect(),
                 _ => String::new(),
             };
             self.desk_inputs.lock().unwrap().push(input.clone());
