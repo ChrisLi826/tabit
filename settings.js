@@ -41,7 +41,7 @@ function settingsMsg(text, err) {
   if (m) { m.textContent = text || ""; m.className = err ? "err" : "smsg"; }
 }
 window.openTabitSettings = (sheet, close) => {
-  sheet(`<h3>Settings</h3><label>Text size (this browser)</label><div class="tsize" id="sfs">${sizeChips()}</div>
+  sheet(`<h3>Settings</h3><div class="shead">Text size (this browser)</div><div class="sgrp"><div class="tsize" id="sfs">${sizeChips()}</div></div>
     <div id="sbody" class="dim">Loading…</div><div id="smsg" class="smsg"></div>
     <div class="row"><button id="sclose" type="button">Close</button></div>`);
   for (const b of $("sfs").querySelectorAll("button")) b.onclick = () => {
@@ -77,8 +77,9 @@ async function drawSettings() {
     again();
     return;
   }
-  const acctRow = (a) => `<div class="acct"><span>${esc(a.name || "Default")} — ${a.loggedIn
-    ? esc(a.email || "logged in") + (a.plan ? ` · ${esc(a.plan)}` : "") : "not logged in"}</span>${a.loggedIn
+  const group = (title, rows) => `<div class="shead">${title}</div><div class="sgrp">${rows}</div>`;
+  const acctRow = (a) => `<div class="acct"><span>${esc(a.name || "Default")}<i>${a.loggedIn
+    ? esc(a.email || "logged in") + (a.plan ? ` · ${esc(a.plan)}` : "") : "not logged in"}</i></span>${a.loggedIn
     ? "" : `<button class="slogin" data-c="${esc(a.cli || "claude")}" data-n="${esc(a.name)}">Log in</button>`}</div>`;
   const PROG = { claude: "Claude", codex: "Codex" };
   const progs = [...new Set(st.accounts.map((a) => a.cli || "claude"))];
@@ -104,11 +105,11 @@ async function drawSettings() {
     login = `<div class="err">Login stopped: ${esc(lg.msg || "")}</div>`;
   }
   const ch = ["develop", "python"].includes(st.update_channel) ? st.update_channel : "stable";
-  let upd = `<div class="pathline"><label for="supchan" style="margin:0;flex:none">Channel</label><select id="supchan">
+  let upd = `<div class="pathline"><label for="supchan">Channel</label><select id="supchan">
       <option value="stable"${ch === "stable" ? " selected" : ""}>Stable (official releases)</option>
       <option value="develop"${ch === "develop" ? " selected" : ""}>Develop (includes pre-releases)</option>
       <option value="python"${ch === "python" ? " selected" : ""}>Python (tabit 2, the previous version)</option>
-    </select><button id="supcheck" style="flex:none">Check for updates</button></div><div id="supinfo"></div>`;
+    </select></div><div class="row"><button id="supcheck">Check for updates</button></div><div id="supinfo"></div>`;
   if (up && up.state === "running") {
     upd = `<div class="dim">Updating to ${esc(up.latest)}… tabit restarts by itself when done.</div>
       <pre class="slog">${esc((up.log || []).slice(-8).join("\n"))}</pre>`;
@@ -118,23 +119,19 @@ async function drawSettings() {
     upd = `<div class="err">Update failed: ${esc(up.error)}</div>${upd}`;
   }
   $("sbody").className = "";
-  $("sbody").innerHTML = `
-    <label>AI defaults (new tabs)</label>
-    ${Object.keys(SET_LABELS).map((k) => `<label class="check"><input type="checkbox" data-k="${k}"${
-      st.settings[k] ? " checked" : ""}> ${esc(SET_LABELS[k])}</label>`).join("")}
-    ${progs.map((p) => `<label>${PROG[p] || p} accounts</label>
-    ${st.accounts.filter((a) => (a.cli || "claude") === p).map(acctRow).join("")}`).join("")}
-    ${login}
-    <div class="pathline">${progs.length > 1 ? `<select id="snewcli">${progs.map((p) => `<option value="${p}">${PROG[p] || p}</option>`).join("")}</select>` : ""}<input id="snewacct" placeholder="new account name, e.g. work" autocapitalize="off"
-      autocorrect="off" spellcheck="false"><button id="saddacct">Add</button></div>
-    ${st.uploads ? `<label>Uploads (photos and files sent from the pages, and Nearby)</label>
-    <div class="dim">${fmtSize(st.uploads.bytes)} in ${st.uploads.files} files, ${st.uploads.days} days · ~/.local/share/tabit/uploads</div>
-    <div class="pathline"><label class="check"><input type="checkbox" id="supauto" style="flex:none"${st.uploads.auto ? " checked" : ""}> Every hour, delete files older than</label>
-      <input id="supdays" type="number" min="1" max="3650" inputmode="numeric" value="${st.uploads.keep_days}" style="flex:none;width:5em"><span>days</span></div>
-    <div class="row"><button id="supclean">Delete them now</button></div>` : ""}
-    <label>tabit ${esc(st.version)}</label>
-    ${upd}
-    <div class="row"><button id="srestart">Restart tabit</button></div>`;
+  const adding = `<div class="pathline">${progs.length > 1 ? `<select id="snewcli">${progs.map((p) => `<option value="${p}">${PROG[p] || p}</option>`).join("")}</select>` : ""}<input id="snewacct" placeholder="new account name, e.g. work" autocapitalize="off"
+      autocorrect="off" spellcheck="false"><button id="saddacct">Add</button></div>`;
+  $("sbody").innerHTML = group("AI defaults (new tabs)", Object.keys(SET_LABELS).map((k) => `<label class="check"><input type="checkbox" data-k="${k}"${
+      st.settings[k] ? " checked" : ""}> ${esc(SET_LABELS[k])}</label>`).join("")) +
+    progs.map((p) => group(`${PROG[p] || p} accounts`, st.accounts.filter((a) => (a.cli || "claude") === p).map(acctRow).join(""))).join("") +
+    login + group("Add an account", adding) +
+    (st.uploads ? group("Uploads (photos and files sent from the pages, and Nearby)",
+      `<div class="dim">${fmtSize(st.uploads.bytes)} in ${st.uploads.files} files, ${st.uploads.days} days · ~/.local/share/tabit/uploads</div>
+      <div class="pathline"><label for="supauto">Every hour, delete files older than</label>
+        <input id="supdays" type="number" min="1" max="3650" inputmode="numeric" aria-label="days" value="${st.uploads.keep_days}" style="flex:none;width:4.4em"><span>days</span>
+        <label class="check"><input type="checkbox" id="supauto"${st.uploads.auto ? " checked" : ""}></label></div>
+      <div class="row"><button id="supclean">Delete them now</button></div>`) : "") +
+    group(`tabit ${esc(st.version)}`, upd) + `<div class="row"><button id="srestart">Restart tabit</button></div>`;
   const run = async (fn) => {
     try { await fn(); settingsMsg(""); } catch (e) { settingsMsg(e.message || String(e), true); }
     drawSettings();

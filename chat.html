@@ -46,12 +46,13 @@
            position: sticky; top: 0; isolation: isolate; transform: translateZ(0);   /* iOS home-screen apps draw a plain header's title blurry */
            border-bottom: 1px solid var(--line); flex: none; z-index: 2; }
   header h1 { text-rendering: geometricPrecision; -webkit-font-smoothing: subpixel-antialiased; }
-  header button { border-radius: 99px; min-width: 38px; height: 38px; padding: 0 12px; }
+  header button, #sbhead button { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; }
+  :is(header, #sbhead, #row) button svg { display: block; width: 20px; height: 20px; }
   header #add { background: #7aa2f7; }                 /* one plain colour: no gradient up here */
   #hav[hidden] { display: none; }                      /* .av sets display, which would show it on the list */
   #ttl { flex: 1; min-width: 0; }
   #ttl h1 { flex: none; }
-  #ttl .pill { background: none; padding: 0; font-size: calc(12.5px * var(--fs, 1)); margin-top: -1px; overflow: hidden; text-overflow: ellipsis; }
+  #ttl .pill { background: none; padding: 0; font-size: calc(13px * var(--fs, 1)); margin-top: -1px; overflow: hidden; text-overflow: ellipsis; }
   .av.sm { width: 40px; height: 40px; font-size: 32px; }
   header h1 { font-size: calc(20px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pill { font-size: calc(12px * var(--fs, 1)); padding: 2px 9px; border-radius: 99px; background: var(--panel); color: var(--dim); white-space: nowrap; }
@@ -85,12 +86,12 @@
   .av .dot.exited { background: var(--bg); box-shadow: inset 0 0 0 2px var(--dim); }
   .card .body { flex: 1; min-width: 0; }
   .card .top { display: flex; align-items: baseline; gap: 6px; }
-  .card .t { font-weight: 650; font-size: calc(17px * var(--fs, 1)); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .t { font-weight: 650; font-size: calc(18px * var(--fs, 1)); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card .ago { color: var(--dim); font-size: calc(12px * var(--fs, 1)); flex: none; }
   .card .more { flex: none; width: 30px; height: 30px; margin: -4px -4px -4px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--dim); font-size: 20px; line-height: 1; }
   .card .more:active { background: #ffffff1a; color: #fff; }
   .card .meta { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
-  .card .sub { color: var(--dim); font-size: calc(14.5px * var(--fs, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .sub { color: var(--dim); font-size: calc(15px * var(--fs, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card .sub.last { color: #aab1d6; margin-top: 1px; }
   .card .sub.last.st-work { color: var(--purple); }
   .card .sub.last.st-wait { color: var(--orange); font-weight: 600; }
@@ -114,14 +115,15 @@
   #pltoday .n.late { color: var(--red); background: #f7768e1f; font-weight: 600; }
   #pltoday { flex-wrap: wrap; row-gap: 4px; }
   #pltoday .next { flex: 1 0 100%; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #plset { font-size: 20px; line-height: 1; padding: 0 10px; }
   #pl-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 14px; overscroll-behavior: contain; }
   #pl-list h3, #pl-list summary { margin: 16px 0 4px; font-size: calc(13px * var(--fs, 1)); color: var(--dim); font-weight: 600; letter-spacing: .04em; }
   #pl-list summary { cursor: pointer; }
   .pl-item { display: flex; align-items: flex-start; gap: 4px; margin: 0 0 8px; padding: 6px 12px 8px 2px; border-radius: 14px;
              background: var(--panel); border: 1px solid #ffffff0a; cursor: pointer; }
   .pl-item:active { background: #262b45; }
-  .pl-tick { flex: none; width: 40px; height: 40px; margin: -4px 0; padding: 0; border: 0; background: none; font-size: 22px; color: var(--blue); }
+  .pl-tick { flex: none; width: 40px; height: 40px; margin: -4px 0; padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--blue); }
+  .pl-tick svg { width: 24px; height: 24px; } .pl-subtick svg { width: 21px; height: 21px; }
+  .pl-when:is(.pl-prog, .pl-ic) { display: inline-flex; align-items: center; gap: 4px; } .pl-when svg { flex: none; width: 13px; height: 13px; }
   .pl-body { flex: 1; min-width: 0; padding-top: 4px; }
   .pl-t { overflow-wrap: anywhere; font-size: calc(16px * var(--fs, 1)); line-height: 1.35; }
   .pl-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -151,7 +153,7 @@
   /* sub-items: a checklist in an open card; the card shows done/total */
   .pl-edit .pl-subs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
   .pl-sub { display: flex; align-items: flex-start; gap: 2px; padding: 0 8px 0 0; border-radius: 10px; background: var(--panel); }
-  .pl-subtick { flex: none; width: 40px; height: 40px; padding: 0; border: 0; background: none; font-size: 20px; color: var(--blue); }
+  .pl-subtick { flex: none; width: 40px; height: 40px; padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--blue); }
   .pl-subbody { flex: 1; min-width: 0; padding: 9px 0; cursor: pointer; }
   .pl-subt { overflow-wrap: anywhere; line-height: 1.35; }
   .pl-sub.done .pl-subt { color: var(--dim); text-decoration: line-through; }
@@ -222,7 +224,7 @@
   #plfab { position: fixed; z-index: 4; right: 24px; bottom: 24px; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%;
            background: linear-gradient(135deg, #6f97f2, #8f78f0); color: #fff; font-size: 26px; line-height: 1; box-shadow: 0 6px 20px #0009; }
   #pladd { position: fixed; z-index: 4; right: 92px; bottom: 28px; width: 48px; height: 48px; padding: 0; border-radius: 50%;
-           background: var(--panel); border: 1px solid var(--line); color: var(--fg); font-size: 26px; line-height: 1; box-shadow: 0 6px 20px #0009; }
+           background: var(--panel); border: 1px solid var(--line); color: var(--fg); font-size: 24px; line-height: 1; box-shadow: 0 6px 20px #0009; }
   #plnew { display: none; position: fixed; z-index: 4; right: 24px; bottom: 96px; width: min(420px, calc(100vw - 48px));
            max-height: calc(100vh - 150px); overflow-y: auto; background: var(--bg); border: 1.5px solid var(--plbox);
            border-radius: 18px; box-shadow: var(--plshadow); padding: 0 16px 14px; transform-origin: 100% 100%; animation: plpop .16s ease-out; }
@@ -256,26 +258,34 @@
   #msgs { flex: 1; min-height: 0; overflow-y: scroll;      /* always: "auto" lays the whole chat out again at each key typed */
           padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 10px;
           overscroll-behavior: contain; }
-  .b { max-width: 88%; padding: 10px 14px; border-radius: 20px; overflow-wrap: anywhere; animation: pop .18s ease-out; }
+  .b { max-width: 88%; padding: 10px 14px; border-radius: 20px; line-height: 1.5; overflow-wrap: anywhere; animation: pop .18s ease-out; }
   @keyframes pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   .b.me { align-self: flex-end; background: linear-gradient(135deg, #466dd0, #6f57d3); color: #fff; border-bottom-right-radius: 6px;
           white-space: pre-wrap; box-shadow: 0 2px 10px #6f97f233; }
   .b.ai { align-self: flex-start; background: var(--panel); border-bottom-left-radius: 6px; max-width: 94%; }
   .who { font-size: calc(12px * var(--fs, 1)); font-weight: 600; margin-bottom: 2px; }
   #grip { display: none; }
-  .b .ts { margin-top: 4px; font-size: calc(11px * var(--fs, 1)); opacity: .55; text-align: right; }
-  .b .rp { display: none; margin-top: 6px; padding: 3px 12px; font-size: calc(12px * var(--fs, 1)); border-radius: 12px; border: 0; background: #ffffff22; color: inherit; }
+  /* the time ends the last line, or takes the next one when there is no room */
+  .b .ts { float: right; margin: 7px 0 -2px 14px; font-size: calc(11px * var(--fs, 1)); line-height: 1.3; opacity: .6; }
+  .b::after { content: ""; display: block; clear: both; }
+  .b p.end { display: inline; }
+  /* Reply: a quiet line with an icon, like the tool lines */
+  .b .rp { display: none; clear: both; align-items: center; gap: 7px; margin: 4px 0 -3px; padding: 4px 10px 4px 0; font-size: calc(13px * var(--fs, 1)); border: 0; border-radius: 8px; background: none; color: inherit; opacity: .72; }
+  .b .rp svg { flex: none; width: 16px; height: 16px; }
   .b.queued { opacity: .6; border: 1px dashed #ffffff88; }
   body:not(.light):not(.metro) .b.me.queued { background: #262b45; opacity: 1; }
   .b.queued .qn { margin-top: 6px; font-size: calc(12px * var(--fs, 1)); opacity: .9; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; white-space: normal; }
   .b.queued .unq { padding: 3px 12px; font-size: calc(12px * var(--fs, 1)); border-radius: 12px; border: 0; background: #ffffff33; color: inherit; }
-  .b.sel .rp { display: block; } .b:hover .rp { display: block; }
-  /* shown by hover, the button floats over the bubble's bottom row: if it
+  .b.sel .rp { display: flex; }
+  /* only with a mouse: an iPhone keeps :hover after a tap, and the button would lie on the text.
+     Shown by hover, the button floats on the bubble's top edge: if it
      made the bubble taller, the list would move under the pointer, the
      hover would end, and the list would jump up and down. A tapped (.sel)
      bubble keeps it below the text, where a finger finds it */
   .b { position: relative; }
-  .b:hover:not(.sel) .rp { position: absolute; left: 12px; bottom: 6px; margin: 0; }
+  @media not all and (pointer: coarse) {
+    .b:hover:not(.sel) .rp { display: flex; position: absolute; right: 10px; top: -14px; margin: 0; padding: 4px 10px; background: var(--panel); color: var(--fg); opacity: 1; box-shadow: 0 0 0 1px var(--line), 0 2px 8px #0006; }
+  }
   .quote { border-left: 3px solid #ffffffb0; background: #00000026; border-radius: 8px; padding: 4px 8px; margin-bottom: 6px; font-size: calc(13px * var(--fs, 1));
            overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; opacity: .92; }
   .quote[data-go] { cursor: pointer; }
@@ -305,15 +315,19 @@
   .to { font-size: calc(11px * var(--fs, 1)); opacity: .65; margin-top: 3px; }
   .b p { margin: 0 0 .55em; } .b p:last-child { margin-bottom: 0; }
   .b ul, .b ol { margin: 0 0 .55em; padding-left: 1.3em; }
-  .b h1, .b h2, .b h3 { font-size: 1.05em; margin: .5em 0 .3em; }
+  .b h1, .b h2, .b h3 { font-size: 1.05em; margin: 1em 0 .35em; } .b > :is(h1, h2, h3):first-child { margin-top: 0; }
+  .b li { margin: .15em 0; }
   .b blockquote { margin: 0 0 .55em; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); }
-  .b code { font: calc(13.5px * var(--fs, 1))/1.4 ui-monospace, "SF Mono", Menlo, monospace; background: #ffffff12; padding: 1px 6px; border-radius: 6px; }
+  .b code { font: calc(14px * var(--fs, 1))/1.4 ui-monospace, "SF Mono", Menlo, monospace; background: #ffffff12; padding: 1px 6px; border-radius: 6px; }
   .b pre { margin: 0 0 .55em; background: #0a0c14; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
            overflow-x: auto; font: calc(13px * var(--fs, 1))/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
   .b pre code { background: none; padding: 0; }
   .b .code { position: relative; }
-  .b .code .cp { position: absolute; top: 6px; right: 6px; padding: 2px 10px; font-size: calc(12px * var(--fs, 1)); border-radius: 8px;
-                 border: 1px solid var(--line); background: var(--panel); color: var(--dim); opacity: .9; }
+  .b .code pre { padding-right: 46px; }                /* the button's own place */
+  .b .code .cp { position: absolute; top: 1px; right: 1px; width: 40px; height: 38px; padding: 0; border: 0; border-radius: 12px;
+                 background: #0a0c14; color: var(--dim); display: grid; place-items: center; }
+  .b .code .cp svg { width: 17px; height: 17px; } .b .code .cp:hover { color: var(--fg); }
+  .b .code .cp.ok { color: var(--green); } .b .code .cp.no { color: var(--red); }
   .b a.path code { color: var(--cyan); }
   /* the colors Claude's terminal gives `code` and **bold** */
   .b.ai code { color: #b1b9f9; } .b.ai pre code { color: inherit; }
@@ -329,34 +343,39 @@
   .da { color: var(--green); } .dd { color: var(--red); } .dh { color: var(--cyan); }
   .b .tbl { overflow-x: auto; margin: 0 0 .55em; }
   .b table { border-collapse: collapse; font-size: .95em; }
-  .b th, .b td { border: 1px solid #3a3f5a; padding: 6px 14px; text-align: left; vertical-align: top; }
-  .b th { text-align: center; background: #ffffff08; }
+  .b th, .b td { border-bottom: 1px solid #3a3f5a; padding: 8px 18px 8px 2px; text-align: left; vertical-align: top; }
+  .b th { color: var(--dim); font-size: .88em; font-weight: 600; } .b tr:last-child td { border-bottom: 0; }
   .hk { color: var(--cyan); } .hs { color: var(--red); } .hn { color: var(--purple); }
   .hw { color: var(--pink); } .hc { color: var(--dim); font-style: italic; }
-  .tool { align-self: flex-start; max-width: 94%; font-size: calc(13.5px * var(--fs, 1)); color: var(--dim); }
-  .tool summary { cursor: pointer; list-style: none; padding: 5px 12px; background: #ffffff0a; border: 1px solid var(--line); border-radius: 99px;
-                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool { align-self: flex-start; max-width: 94%; font-size: calc(14px * var(--fs, 1)); color: var(--dim); }
+  .tool summary { cursor: pointer; list-style: none; padding: 4px 2px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .tool summary svg { flex: none; width: 16px; height: 16px; opacity: .85; }
+  .tool summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tool summary::after { content: ""; flex: none; width: 5px; height: 5px; margin: 0 4px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); opacity: .55; }
+  .tool[open] > summary::after { transform: rotate(135deg); }
   .tool summary::-webkit-details-marker { display: none; }
-  .tool[open] summary { white-space: normal; border-radius: 12px; }
+  .tool[open] > summary { white-space: normal; }
   .tool pre { margin: 6px 0 0; padding: 8px 10px; background: #101420; border: 1px solid var(--line); border-radius: 10px;
-              font: calc(12.5px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; overflow-x: auto; max-height: 40vh; white-space: pre-wrap; color: var(--fg); }
+              font: calc(13px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; overflow-x: auto; max-height: 40vh; white-space: pre-wrap; color: var(--fg); }
   .tool pre.err { border-color: var(--red); }
   .ask { align-self: stretch; border: 1px solid #ff9e6466; border-radius: 18px; padding: 13px 14px; background: linear-gradient(160deg, #ff9e6419, #ff9e6406); }
-  .ask h3 { margin: 0 0 4px; font-size: calc(15px * var(--fs, 1)); color: var(--orange); }
+  .ask h3 { margin: 0 0 4px; font-size: calc(13px * var(--fs, 1)); color: var(--orange); }
   .ask .what { font: calc(13px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; margin-bottom: 8px; }
   .ask details { margin-bottom: 8px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
-  .ask details pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: calc(12.5px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; }
+  .ask details pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: calc(13px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; }
   .ask .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .ask .row button { flex: 1; min-width: 90px; min-height: 44px; }
+  .ask .row button { flex: 1; min-width: 90px; min-height: 48px; }
   .ask .row [data-act="always"] { order: 3; flex: 1 0 100%; }       /* its long name gets a line of its own */
-  .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
-  .ask .opts button { text-align: left; min-height: 44px; }
-  .ask .opts button small { display: block; font-size: calc(13px * var(--fs, 1)); line-height: 1.35; color: var(--dim); font-weight: 400; }
-  .ask .opts button.on small { color: inherit; opacity: .8; }
-  .ask .opts button.on { background: var(--blue); color: #111; border-color: transparent; }
-  .ask .opts[data-multi] button::before { content: "☐ "; }
-  .ask .opts[data-multi] button.on::before { content: "☑ "; }
-  .ask .q { font-weight: 600; margin-top: 6px; white-space: pre-line; }
+  /* one option a line; its mark says pick one (round) or more (square) */
+  .ask .opts { display: grid; gap: 8px; margin: 8px 0 14px; --acc: var(--blue); }
+  .ask .opts button { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; align-items: center; text-align: left; min-height: 48px; padding: 11px 14px; }
+  .ask .opts button::before { content: ""; box-sizing: border-box; grid-row: 1 / span 2; width: 20px; height: 20px; border: 2px solid #8a93b0; border-radius: 50%; }
+  .ask .opts[data-multi] button::before { border-radius: 5px; }
+  .ask .opts button small { grid-column: 2; font-size: calc(13px * var(--fs, 1)); line-height: 1.35; color: var(--dim); font-weight: 400; }
+  .ask .opts button.on { background: #7aa2f729; background: color-mix(in srgb, var(--acc) 22%, transparent); border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); }
+  .ask .opts button.on::before { border: 6px solid var(--acc); background: #fff; }
+  .ask .opts[data-multi] button.on::before { border: 0; background: var(--acc) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4 4L19 7'/%3E%3C/svg%3E") center / 14px no-repeat; }
+  .ask .q { font-size: calc(16px * var(--fs, 1)); font-weight: 600; margin-top: 10px; white-space: pre-line; }
   /* an option's preview is drawn with box lines: it must not wrap, so it scrolls sideways */
   .ask .pv { margin: 0 0 8px; } .ask .pv .hint { margin: 0 0 4px; }
   .ask .pv pre { margin: 0; overflow-x: auto; white-space: pre; font: calc(12px * var(--fs, 1))/1.35 ui-monospace, Menlo, monospace;
@@ -368,10 +387,10 @@
   .ask.pw .pw-in { display: block; width: 100%; box-sizing: border-box; margin: 0 0 8px; font-size: 16px; }
   .ask.pw .pw-note { margin-top: 6px; color: var(--dim); font-size: calc(12px * var(--fs, 1)); }
   .ask.pw .pw-cmd { margin: -2px 0 8px; color: var(--dim); font-size: calc(12px * var(--fs, 1)); overflow-wrap: anywhere; }
-  .note { align-self: center; font-size: calc(12.5px * var(--fs, 1)); color: var(--dim); text-align: center; max-width: 90%; }
+  .note { align-self: center; font-size: calc(13px * var(--fs, 1)); color: var(--dim); text-align: center; max-width: 90%; }
   .note.err { color: var(--red); }
   .note .bgt { font-family: ui-monospace, monospace; font-size: .92em; overflow-wrap: anywhere; }
-  .bgstop { margin-left: 6px; padding: 1px 8px; font-size: calc(11.5px * var(--fs, 1)); border-radius: 99px; border: 1px solid var(--red); background: #f7768e1a; color: var(--red); }
+  .bgstop { margin-left: 6px; padding: 1px 8px; font-size: calc(12px * var(--fs, 1)); border-radius: 99px; border: 1px solid var(--red); background: #f7768e1a; color: var(--red); }
   .dots span { display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--dim); animation: bl 1.2s infinite; }
   .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
   @keyframes bl { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
@@ -401,7 +420,7 @@
   #atlist[hidden] { display: none; }
   #atlist button { display: flex; align-items: center; gap: 8px; border: 0; background: none; border-radius: 10px; padding: 6px 10px; text-align: left; min-width: 0; }
   #atlist button.on { background: #7aa2f733; }
-  #atlist .cmd b { font: 600 13.5px ui-monospace, Menlo, monospace; color: var(--cyan); flex: none; }
+  #atlist .cmd b { font: 600 14px ui-monospace, Menlo, monospace; color: var(--cyan); flex: none; }
   #atlist .ctag { flex: none; font-size: calc(11px * var(--fs, 1)); padding: 1px 7px; border-radius: 99px; background: #ffffff14; color: var(--dim); }
   #atlist .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #row { display: flex; gap: 6px; align-items: flex-end; position: relative; }
@@ -414,8 +433,9 @@
   #text { scrollbar-width: none; flex: 1; min-height: 44px; max-height: 40vh; resize: none; font-size: calc(16px * var(--fs, 1)); border-radius: 22px; padding: 11px 16px; }
   #text::-webkit-scrollbar { display: none; }
   #row button { height: 44px; flex: none; border-radius: 22px; }
-  #attach { width: 44px; padding: 0; font-size: 18px; }
-  #send { width: 44px; padding: 0; font-size: 20px; }
+  #attach, #send { display: inline-grid; place-items: center; }
+  #attach { width: 44px; padding: 0; }
+  #send { width: 44px; padding: 0; }
   #status { font-size: calc(12px * var(--fs, 1)); color: var(--dim); min-height: 16px; padding: 0 4px 3px; }
   #status.err { color: var(--red); }
 
@@ -459,8 +479,36 @@
   #sheet .acts button, #sheet2 .acts button { flex: 1; }
   /* the Settings sheet (settings.js, shared with the terminal view) */
   #sheet h3 { margin: 0 0 10px; font-size: calc(18px * var(--fs, 1)); }
-  #sheet label.check, #plnew label.check, .pl-edit label.check { display: flex; align-items: center; gap: 8px; color: var(--fg); font-size: calc(14px * var(--fs, 1)); }
-  #sheet label.check input, #plnew label.check input, .pl-edit label.check input { width: auto; margin: 0; }
+  /* on or off: a switch at the end of its line */
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 12px; color: var(--fg); font-size: calc(15px * var(--fs, 1)); }
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input {
+    appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 46px; height: 28px; margin: 0; padding: 0;
+    border: 0; border-radius: 99px; background: #ffffff2e; cursor: pointer; transition: background .16s; }
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 3px #0006; transition: transform .16s; }
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:checked { background: var(--blue); }
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:checked::after { transform: translateX(18px); }
+  :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  body.light :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:not(:checked) { background: #00000033; }
+  body.metro :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input { width: 48px; height: 24px; border-radius: 0; background: transparent; box-shadow: inset 0 0 0 2px #9a9a9a; }
+  body.metro :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input::after { top: 0; left: 0; width: 12px; height: 24px; border-radius: 0; box-shadow: none; }
+  body.metro :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:checked { background: #0078d7; box-shadow: none; }
+  body.metro :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:checked::after { transform: translateX(36px); }
+  body.metro.light :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:not(:checked) { background: transparent; }
+  body.metro.light :is(#sheet, #sheet2, #plnew, .pl-edit) label.check input:not(:checked)::after { background: #666; }
+  /* tabit's settings: rows in groups, a small title over each */
+  #sheet .shead { margin: 18px 2px 6px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); font-weight: 600; }
+  #sheet .sgrp { padding: 0 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  #sheet .sgrp > * { box-sizing: border-box; min-height: 50px; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: calc(15px * var(--fs, 1)); }
+  #sheet .sgrp > :first-child { border-top: 0; }
+  #sheet .sgrp > .dim { display: flex; align-items: center; font-size: calc(13px * var(--fs, 1)); }
+  #sheet .sgrp > :empty { display: none; }
+  #sheet .sgrp #supinfo > * { margin: 4px 0; }
+  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; }
+  #sheet .sgrp .pathline label.check { flex: none; }
+  #sheet .sgrp #supchan { flex: 0 1 72%; min-width: 0; }
+  #sheet .sgrp .acct i { display: block; font-style: normal; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   #sheet .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   #sheet .row button { flex: 1; padding: 10px; }
   #sheet .go { background: var(--blue); color: #111; border: 0; font-weight: 600; }
@@ -514,7 +562,7 @@
   .gswatches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .gswatches button { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 2px solid transparent; flex: none; }
   .gswatches button.on { border-color: #fff; }
-  .gmore { margin-top: 8px; } .gmore summary { cursor: pointer; color: var(--dim); font-size: calc(12.5px * var(--fs, 1)); }
+  .gmore { margin-top: 8px; } .gmore summary { cursor: pointer; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   .av.big { width: 80px; height: 80px; font-size: 56px; margin: 4px auto 8px; }
   .prof { text-align: center; } .prof h2 { margin: 0 0 2px; }
   .prof .meta { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 8px; }
@@ -524,12 +572,13 @@
   .lib h3 { margin: 12px 0 0; font-size: calc(15px * var(--fs, 1)); } .lh { margin: 12px 0 4px; font-size: calc(12px * var(--fs, 1)); color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
   .file { display: flex; gap: 10px; align-items: center; background: var(--panel); border-radius: 14px; padding: 9px 12px; margin-bottom: 6px; color: var(--fg); text-decoration: none; }
   .file > div { min-width: 0; } .file b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file .f-ic { flex: none; color: var(--dim); } .f-ic svg { display: block; width: 18px; height: 18px; }
   .file .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bgrow { display: flex; gap: 10px; align-items: center; background: var(--panel); border-radius: 14px; padding: 9px 12px; margin-bottom: 6px; }
   .bgrow > div { flex: 1; min-width: 0; } .bgrow b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bgrow .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
   .badge.srv { background: #7dcfff1f; color: var(--cyan); }
-  .bgrow button { flex: none; padding: 4px 12px; font-size: calc(12.5px * var(--fs, 1)); border-color: var(--red); color: var(--red); background: #f7768e1a; }
+  .bgrow button { flex: none; padding: 4px 12px; font-size: calc(13px * var(--fs, 1)); border-color: var(--red); color: var(--red); background: #f7768e1a; }
   .prow { display: flex; align-items: center; gap: 8px; background: var(--panel); border-radius: 14px; padding: 11px 13px; margin-bottom: 6px; cursor: pointer; }
   #sheet .in.sheet-flex { display: flex; flex-direction: column; overflow: hidden; }
   .prof-top { flex: none; }
@@ -553,7 +602,7 @@
       padding-bottom: 14px;
     }
   }
-  .hint { color: var(--dim); font-size: calc(12.5px * var(--fs, 1)); margin-top: 4px; }
+  .hint { color: var(--dim); font-size: calc(13px * var(--fs, 1)); margin-top: 4px; }
   .hint.warn { color: var(--red); }
   .ask pre.prompt { margin: 0 0 8px; max-height: 16em; overflow: auto; white-space: pre-wrap; word-break: break-word;
                     font: calc(12px * var(--fs, 1))/1.45 ui-monospace, Menlo, monospace; background: #0003; border-radius: 8px; padding: 8px 10px; }
@@ -580,7 +629,7 @@
   /* the state as a speech bubble on the picture's top right; none when idle.
      One shape, body and tail together, so its white edge runs round both,
      as on the favicon's bubble; the sign inside is white too */
-  .av .bub { position: absolute; right: -11px; top: -10px; width: 28px; height: 24px; z-index: 1; }
+  .av .bub { position: absolute; right: -8px; top: -9px; width: 24px; height: 21px; z-index: 1; }
   .bub svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .bub path { fill: var(--c); stroke: #fff; stroke-width: 4; paint-order: stroke; stroke-linejoin: round; }
   .bub b { position: absolute; left: 0; right: 0; top: 0; height: 76%; display: flex; align-items: center;
@@ -599,8 +648,6 @@
   #searchbar { flex: none; padding: 6px 14px calc(10px + env(safe-area-inset-bottom)); }
   #q { border-radius: 99px; padding: 12px 18px; background: #1d2030; }
   body:has(#list.on) header h1 { visibility: hidden; }
-  #sbhead a button, #remote button { font-size: 24px; line-height: 1; padding: 0 12px; }
-  #setbtn, #sb-set, #stylebtn, #sb-style, #lightbtn, #sb-light { font-size: 20px; line-height: 1; padding: 0 10px; }
   #sbhead, #pick { display: none; }
   /* a wide screen: the list stays on the left, the conversation on the right */
   @media (min-width: 900px) {
@@ -621,7 +668,6 @@
     body:has(#list.on) header h1 { visibility: visible; }
     #sbhead { display: flex; align-items: center; gap: 8px; padding: 14px 14px 4px; }
     #sbhead h1 { flex: 1; margin: 0; font-size: calc(22px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; }
-    #sbhead button { border-radius: 99px; min-width: 38px; height: 38px; padding: 0 12px; }
     #sbhead a { text-decoration: none; }
     #cards { padding: 8px 10px 20px; }
     #scroller, #top { display: contents; }
@@ -656,14 +702,6 @@
   body.metro textarea { border-radius: 0; }
   body.metro button.primary { background: #0078d7; color: #ffffff; }
   body.metro header { background: #000000; border-bottom-color: #202020; }
-  body.metro header button svg,
-  body.metro #sbhead button svg,
-  body.metro #attach svg {
-    width: 20px;
-    height: 20px;
-    display: block;
-    flex: none;
-  }
   body.metro header button,
   body.metro #sbhead button {
     border-radius: 50%;
@@ -674,7 +712,7 @@
     min-width: 38px;
     height: 38px;
     padding: 0;
-    font-size: 17px;
+    font-size: 18px;
     line-height: 1;
     display: inline-flex;
     align-items: center;
@@ -1207,13 +1245,18 @@
     opacity: .88;
   }
   body.metro .b.queued { background: transparent; border: 1.5px dashed rgba(255, 255, 255, 0.72); }
-  body.metro .b .rp,
+  body.metro .b .rp { border-radius: 0; }
   body.metro .b.queued .unq { border-radius: 0; background: rgba(255, 255, 255, 0.16); }
   body.metro .quote { border-radius: 0; border-left-width: 3px; }
   body.metro .tool,
   body.metro .code { border-radius: 0; }
-  body.metro .ask { border-radius: 0; background: #1b2234; border-left: 4px solid #d94f1e; }
+  body.metro .ask { border-radius: 0; background: #141414; border-color: #2f2f2f; border-left: 4px solid #ff8c00; }
   body.metro .ask button { border-radius: 0; }
+  body.metro .ask .opts { --acc: #0078d7; }
+  body.metro .ask .opts button { border: 1px solid #3a3a3a; }
+  body.metro .ask .opts button:not(.on) { background: #1f1f1f; }
+  body.metro .ask .opts button.on { border-color: #0078d7; }
+  body.metro .ask .opts[data-multi] button::before { border-radius: 0; }
   body.metro #pin {
     border-radius: 0;
     background: var(--tc, #0078d7);
@@ -1223,7 +1266,7 @@
   body.metro #jump { border-radius: 0; background: #141414; border: 1px solid #333333; color: #ffffff;
                      width: calc(22px * var(--fs, 1) + 22px); height: calc(22px * var(--fs, 1) + 22px); box-shadow: none; }
   body.metro #jump.new { width: auto; background: var(--tc, #0078d7); border-color: transparent; color: #ffffff; }
-  body.metro :is(.tool summary, .tool[open] summary, .tool pre, .b pre, .b code, .b .code .cp, .ask pre, #atlist, #atlist button, .ctag, #scr, #scr pre, #scr button, #exitedbar, #rcancel, #ghost kbd) { border-radius: 0; }
+  body.metro :is(.tool pre, .b pre, .b code, .b .code .cp, .ask pre, #atlist, #atlist button, .ctag, #scr, #scr pre, #scr button, #exitedbar, #rcancel, #ghost kbd) { border-radius: 0; }
   body.metro .ask button.danger { background: #e51400; color: #ffffff; }
   body.metro #chips button { border-radius: 0; }
   body.metro #replybar,
@@ -1377,8 +1420,9 @@
   }
   body.metro .pl-item.editing .pl-t { font-weight: 600; }
   body.metro .pl-item.done .pl-t { color: rgba(255, 255, 255, 0.6); }
-  /* a check box drawn as a flat square; the glyph stays in the button for screen readers */
-  body.metro #plan :is(.pl-tick, .pl-subtick) { display: grid; place-items: center; font-size: 0; color: #ffffff; }
+  /* a check box drawn as a flat square; the button's title names it for screen readers */
+  body.metro #plan :is(.pl-tick, .pl-subtick) { color: #ffffff; }
+  body.metro #plan :is(.pl-tick, .pl-subtick) svg { display: none; }     /* the tile look draws its own box */
   body.metro #plan :is(.pl-tick, .pl-subtick)::before {
     content: "";
     width: 20px;
@@ -1392,17 +1436,6 @@
   body.metro #plan :is(.pl-item.hold > .pl-tick, .pl-sub.paused > .pl-subtick)::before { border-style: dashed; border-color: rgba(255, 255, 255, 0.6); }
   body.metro #plan button:focus-visible,
   body.metro #plnew button:focus-visible { outline: 2px solid #ffffff; outline-offset: -2px; }
-  body.metro :is(.pl-edit, #plnew) label.check input {
-    appearance: none;
-    flex: none;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 2px solid rgba(255, 255, 255, 0.85);
-    border-radius: 0;
-    background: none;
-  }
-  body.metro :is(.pl-edit, #plnew) label.check input:checked { border-color: #0078d7; background: #0078d7 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='square'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 16px no-repeat; }
   body.metro :is(.pl-edit, #plnew) label.check input:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
   /* chips: flat squares; colour only where it means something */
   body.metro .pl-when {
@@ -1410,14 +1443,14 @@
     padding: 2px 7px;
     background: #262626;
     color: #e6e6e6;
-    font-size: calc(11.5px * var(--fs, 1));
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
     line-height: 1.45;
   }
   body.metro .pl-when.late { background: var(--pl-late); color: #ffffff; }
   body.metro .pl-when:is(.pri-urgent, .pri-important, .pri-low),
   body.metro .pl-sub.paused .pl-meta > .pl-when:first-child {
-    font-size: calc(10.5px * var(--fs, 1));
+    font-size: calc(11px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .06em;
     text-transform: uppercase;
@@ -1588,7 +1621,7 @@
     color: #ffffff;
     display: grid;
     place-items: center;
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 800;
     letter-spacing: .04em;
   }
@@ -1741,7 +1774,7 @@
   }
   body.metro .lh {
     margin: 10px 0 5px;
-    font-size: calc(10.5px * var(--fs, 1));
+    font-size: calc(11px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: .08em;
     color: #8c8c8c;
@@ -1791,7 +1824,7 @@
     color: #ffffff;
     display: grid;
     place-items: center;
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 800;
     letter-spacing: .04em;
   }
@@ -1928,7 +1961,7 @@
   }
   .ctx-info {
     padding: 0 12px 6px;
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--dim);
     white-space: nowrap;
     overflow: hidden;
@@ -1936,7 +1969,7 @@
   }
   .ctx-hd-st {
     text-transform: uppercase;
-    font-size: 9.5px;
+    font-size: 10px;
     letter-spacing: .06em;
     flex: none;
   }
@@ -2158,12 +2191,12 @@
   body.light .b.me.queued { color: #1d2130; opacity: 1; box-shadow: none; }
   body.light:not(.metro) .b.me.queued { background: #e3e8f8; border-color: #0000004d; }
   body.light .b.queued .unq { background: #00000014; }
-  body.light .b.ai .rp { background: #0000000d; }
   body.light button.danger:not(.ctx-item) { color: #ffffff; }
   body.light .b.ai b { color: #000000; }
   body.light .b.ai :not(pre) > code { color: #4b3fc7; }
   body.light .b :not(pre) > code { background: #0000000d; }
-  body.light :is(.b pre, #scr pre, .tool pre) { background: #f0f2f7; color: var(--fg); }
+  body.light :is(.b pre, #scr pre, .tool pre, .b .code .cp) { background: #f0f2f7; color: var(--fg); }
+  body.light .b :is(th, td) { border-bottom-color: #d5d9e6; }
   body.light .b :is(th, td) { border-color: #d0d4e0; }
   @media (min-width: 900px) {
     body.light #list { background: #eceef4; }
@@ -2193,7 +2226,8 @@
 
   body.metro.light #tabs button { color: rgba(0, 0, 0, 0.45); }
   body.metro.light .b.queued, body.metro.light .b.me.queued { border-color: rgba(0, 0, 0, 0.45); }
-  body.metro.light .ask { background: #fff1e8; }
+  body.metro.light .ask { background: #ffffff; border-color: #d8d8d8; border-left-color: #d86a00; }
+  body.metro.light .ask .opts button:not(.on) { background: #f6f6f6; border-color: #d0d0d0; }
   body.metro.light #pin { border-left-color: #111111; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
   body.metro.light .m-hav.st-asleep { background: #e6e6e6; border-color: #cccccc; color: #555555; }
   body.metro.light .m-hav.st-exited { background: #fbe9eb; color: #a4262c; }
@@ -2222,6 +2256,8 @@
   body.metro.light :is(.file, .prow):hover { background: #e8e8e8; border-color: #cccccc; }
   body.metro.light .file .f-ic { background: #e2e2e2; color: #333333; }
   body.metro.light :is(#sheet .box, .dirs) { background: #f2f2f2; border-color: #dddddd; }
+  body.metro #sheet .sgrp { background: #161616; border-color: #2a2a2a; border-radius: 0; } body.metro #sheet .sgrp > * { border-top-color: #2a2a2a; }
+  body.metro.light #sheet .sgrp { background: #ffffff; border-color: #dddddd; } body.metro.light #sheet .sgrp > * { border-top-color: #e4e4e4; }
   body.metro.light :is(.pk-mode, .pk-tabs) button:not(.on), body.metro.light .pk-animals button:not(.on) { background: #f2f2f2; border-color: #d0d0d0; color: #333333; }
   body.metro.light .pk-animals button:not(.on):hover { background: #e6e6e6; }
   body.metro.light .pk-animals button.on { border-color: #111111; }
@@ -2245,7 +2281,7 @@
   body.metro.light .pl-item.editing { background: #ffffff; border-color: #cccccc; }
   body.metro.light :is(.pl-item.done .pl-t, .pl-sub.done .pl-subt) { color: rgba(0, 0, 0, 0.5); }
   body.metro.light #plan :is(.pl-tick, .pl-subtick) { color: #111111; }
-  body.metro.light #plan :is(.pl-tick, .pl-subtick)::before, body.metro.light :is(.pl-edit, #plnew) label.check input { border-color: rgba(0, 0, 0, 0.65); }
+  body.metro.light #plan :is(.pl-tick, .pl-subtick)::before { border-color: rgba(0, 0, 0, 0.65); }
   body.metro.light #plan :is(.pl-item.hold > .pl-tick, .pl-sub.paused > .pl-subtick)::before { border-color: rgba(0, 0, 0, 0.4); }
   body.metro.light :is(#plan, #plnew) button:focus-visible, body.metro.light :is(.pl-edit, #plnew) label.check input:focus-visible { outline-color: #111111; }
   body.metro.light .pl-when:not(.late):not(.pri-urgent):not(.pri-important):not(.pl-prog):not(.pri-low) { background: #e2e2e2; color: #222222; }
@@ -2268,7 +2304,7 @@
   body.light:not(.metro) #sheet2 { background: #0005; }
   body.light:not(.metro) .pl-item.editing { background: #ffffff; box-shadow: 0 8px 30px #0002; }
   body.light:not(.metro) .pl-item:active { background: #e3e8f8; }
-  body.light:not(.metro) :is(.badge, #pltoday .n, .pl-when:not(.late):not(.pri-urgent):not(.pri-important):not(.pl-prog), .b th, .tool summary) { background: #0000000a; }
+  body.light:not(.metro) :is(.badge, #pltoday .n, .pl-when:not(.late):not(.pri-urgent):not(.pri-important):not(.pl-prog)) { background: #0000000a; }
   body.light:not(.metro) :is(#pltoday, .pl-item) { border-color: #0000000f; }
   body.light:not(.metro) .pl-item.editing .pl-sub { background: #00000008; }
   body.light:not(.metro) :is(#vframe, #vimg) { background: #f0f2f7; }
@@ -2307,8 +2343,9 @@
   :is(.in, #ctxmenu):focus { outline: none; }
   /* a finger needs about 44 px: small buttons grow, round ones take the touch just outside them */
   @media (pointer: coarse) {
-    .b .rp, .b.queued .unq { min-height: 40px; padding: 3px 16px; }
-    .b .code .cp { min-height: 34px; padding: 2px 14px; }
+    .b .rp { min-height: 40px; margin-bottom: -10px; padding-right: 24px; }
+    .b.queued .unq { min-height: 40px; padding: 3px 16px; }
+    .b .code .cp { width: 44px; height: 42px; }
     #scr button { min-height: 40px; min-width: 40px; }
     header button { position: relative; }
     header button::after { content: ""; position: absolute; inset: -4px; }
@@ -2322,13 +2359,11 @@
   /* the Desktop (#d): this computer's screen as a picture; a tap clicks, the box types */
   #tabs #deskbtn { flex: none; padding: 0 12px; font-size: 18px; line-height: 1; color: var(--fg); }
   #tabs #deskbtn[hidden] { display: none; }
-  #deskbtn svg { display: none; width: 20px; height: 20px; }
+  #deskbtn svg { display: block; width: 20px; height: 20px; }
   body.metro #tabs #deskbtn { margin-left: auto; align-self: center; width: 38px; height: 38px; padding: 0; border: 2px solid rgba(255, 255, 255, 0.72);
                               border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #ffffff; font-weight: 400; }
   body.metro #tabs #deskbtn[hidden] { display: none; }
   body.metro.light #tabs #deskbtn { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
-  body.metro #deskbtn svg { display: block; }
-  body.metro #deskbtn .dk-emo { display: none; }
   body:has(#desk.on) header { display: none; }          /* the view has its own bar */
   #dk-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
   #dk-bar b { font-size: calc(20px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
@@ -2336,7 +2371,7 @@
   #dk-back { font-size: 22px; }
   #dk-live { margin-right: auto; display: inline-flex; align-items: center; }
   #dk-live .dot { margin-right: 5px; width: 8px; height: 8px; }
-  body.metro #dk-bar button { border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.72); background: transparent; color: #ffffff; width: 38px; padding: 0; font-size: 17px; }
+  body.metro #dk-bar button { border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.72); background: transparent; color: #ffffff; width: 38px; padding: 0; font-size: 18px; }
   body.metro.light #dk-bar button { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
   body.metro #dk-live { border-radius: 0; }
   #dk-area { flex: 1; min-height: 0; display: flex; overflow: auto; background: var(--panel); overscroll-behavior: contain;
@@ -2391,7 +2426,7 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
   <button id="more" type="button" title="chat settings" aria-label="chat settings" hidden>⋯</button>
   <button id="add" type="button" class="primary" title="new chat" aria-label="new">＋</button>
   <button id="nearby" type="button" title="Nearby: send to a tabit on this LAN">📡</button>
-  <a id="remote" href="terminal" title="the terminal view"><button type="button">⌨</button></a>
+  <a id="remote" href="terminal" title="the terminal view"><button type="button" aria-label="the terminal view">⌨</button></a>
   <button id="stylebtn" type="button" title="Switch Tile / Classic style">⊞</button>
   <button id="lightbtn" type="button" title="Light / dark">☀</button>
   <button id="setbtn" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button>
@@ -2399,12 +2434,12 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
 <div id="conn" role="status">Reconnecting…</div>
 <main>
   <section id="list" class="view on">
-    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-light" type="button" title="Light / dark">☀</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
+    <div id="sbhead"><h1>Chat</h1><button id="sb-add" type="button" class="primary" title="new chat">＋</button><button id="sb-nearby" type="button" title="Nearby: send to a tabit on this LAN" hidden>📡</button><a href="terminal" title="the terminal view"><button type="button" aria-label="the terminal view">⌨</button></a><button id="sb-style" type="button" title="Switch Tile / Classic style">⊞</button><button id="sb-light" type="button" title="Light / dark">☀</button><button id="sb-set" type="button" title="tabit settings: AI defaults, Claude accounts, update, restart">⚙</button></div>
     <div id="scroller">
     <div id="top">
     <div id="usage"></div>
     <div id="pltoday" role="button" tabindex="0" title="open the Planner" hidden></div>
-    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><span class="dk-emo">🖥️</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button></div>
+    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button></div>
     </div>
     <div id="cards"></div>
     </div>
@@ -2704,7 +2739,7 @@ function md(text) {
     if (i % 4 === 1 || i % 4 === 2) return;
     if (i % 4 === 3) {
       const pad = parts[i - 2], body = part.replace(/\n$/, "").split("\n").map((l) => l.startsWith(pad) ? l.slice(pad.length) : l.trimStart()).join("\n");
-      out.push(`<div class="code"><pre><code>${hl(body, parts[i - 1])}</code></pre><button type="button" class="cp" title="copy the block">Copy</button></div>`); return;
+      out.push(`<div class="code"><pre><code>${hl(body, parts[i - 1])}</code></pre><button type="button" class="cp" title="copy the block" aria-label="copy the block">${METRO_ICONS.copy}</button></div>`); return;
     }
     let list = null, para = [];
     const endPara = () => { if (para.length) out.push(`<p>${para.join("<br>")}</p>`); para = []; };
@@ -3367,6 +3402,23 @@ const METRO_ICONS = {
   attach: METRO_SVG('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'),
   chat: METRO_SVG('<path d="M4 5h16v11H8l-4 4V5z"/>'),
   back: METRO_SVG('<path d="M15 5l-7 7 7 7"/>'),
+  send: METRO_SVG('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  copy: METRO_SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>'),
+  ok: METRO_SVG('<path d="M5 13l4 4L19 7"/>'),
+  no: METRO_SVG('<path d="M6 6l12 12M18 6L6 18"/>'),
+  reply: METRO_SVG('<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'),
+  note: METRO_SVG('<path d="M5 7h14M5 12h14M5 17h9"/>'),
+  box: METRO_SVG('<rect x="4" y="4" width="16" height="16" rx="3.5"/>'),
+  boxOk: METRO_SVG('<rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M8 12.3l2.8 2.8L16 9.6"/>'),
+  // what a tool line did
+  pen: METRO_SVG('<path d="M4 20l1-4L16 5l3 3L8 19l-4 1z"/>'),
+  file: METRO_SVG('<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>'),
+  book: METRO_SVG('<path d="M4 5h6a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H4zM20 5h-6a2 2 0 0 0-2 2v12a2 2 0 0 1 2-2h6z"/>'),
+  run: METRO_SVG('<path d="M5 7l5 5-5 5M12 17h7"/>'),
+  find: METRO_SVG('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'),
+  web: METRO_SVG('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'),
+  list: METRO_SVG('<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>'),
+  tool: METRO_SVG('<path d="M14.5 6.5a4 4 0 0 0 5 5L11 20l-3-3 8.5-8.5"/>'),
   sun: METRO_SVG('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: METRO_SVG('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
 };
@@ -3374,49 +3426,26 @@ const bellOn = () => localStorage.getItem("notify") === "1" && Notification.perm
 function bell() {
   if (!("Notification" in window)) return;
   const on = bellOn();
-  if (document.body.classList.contains("metro")) {
-    $("notify").innerHTML = on ? METRO_ICONS.bellOn : METRO_ICONS.bellOff;
-    $("notify").classList.toggle("on", on);
-  } else {
-    $("notify").textContent = on ? "🔔" : "🔕";
-    $("notify").classList.remove("on");
-  }
+  $("notify").innerHTML = on ? METRO_ICONS.bellOn : METRO_ICONS.bellOff;
+  $("notify").classList.toggle("on", on);
   $("notify").title = on ? "notifications on: tap to turn off" : "tell me when the AI is done";
 }
-function metroApplyIcons(metro) {
-  const rb = $("remote").querySelector("button"), srb = document.querySelector("#sbhead a button");
-  if (metro) {
-    $("add").innerHTML = $("sb-add").innerHTML = METRO_ICONS.add;
-    if (rb) rb.innerHTML = METRO_ICONS.term;
-    if (srb) srb.innerHTML = METRO_ICONS.term;
-    $("stylebtn").innerHTML = $("sb-style").innerHTML = METRO_ICONS.grid;
-    $("setbtn").innerHTML = $("sb-set").innerHTML = METRO_ICONS.gear;
-    $("more").innerHTML = METRO_ICONS.more;
-    $("attach").innerHTML = METRO_ICONS.attach;
-    $("plset").innerHTML = METRO_ICONS.gear;
-    $("back").innerHTML = METRO_ICONS.back;
-  } else {
-    $("add").textContent = $("sb-add").textContent = "＋";
-    if (rb) rb.textContent = "⌨";
-    if (srb) srb.textContent = "⌨";
-    $("stylebtn").textContent = $("sb-style").textContent = "⊞";
-    $("setbtn").textContent = $("sb-set").textContent = "⚙";
-    $("more").textContent = "⋯";
-    $("attach").textContent = "📎";
-    $("plset").textContent = "⚙";
-    $("back").textContent = "‹";
-  }
+function drawIcons() {
+  const put = (icon, ...els) => els.forEach((el) => { if (el) el.innerHTML = METRO_ICONS[icon]; });
+  put("add", $("add"), $("sb-add"));
+  put("term", $("remote").querySelector("button"), document.querySelector("#sbhead a button"));
+  put("grid", $("stylebtn"), $("sb-style"));
+  put("gear", $("setbtn"), $("sb-set"), $("plset"));
+  put("more", $("more")); put("attach", $("attach")); put("back", $("back")); put("send", $("send"));
   bell();
-  lightIcon();
 }
 // light or dark, set by the sun / moon button; this browser keeps it.
 // The icon shows the mode a tap turns on
 const lightOn = () => localStorage.getItem("tabit-chat-light") === "1";
 function lightIcon() {
-  const on = lightOn(), metro = document.body.classList.contains("metro");
+  const on = lightOn();
   for (const id of ["lightbtn", "sb-light"]) {
-    if (metro) $(id).innerHTML = on ? METRO_ICONS.moon : METRO_ICONS.sun;
-    else $(id).textContent = on ? "🌙" : "☀";
+    $(id).innerHTML = on ? METRO_ICONS.moon : METRO_ICONS.sun;
     $(id).title = on ? "dark mode" : "light mode";
   }
 }
@@ -3432,9 +3461,9 @@ function applyChatStyle(mode) {
   document.body.classList.toggle("metro", metro);
   $("stylebtn").classList.toggle("on", metro);
   $("sb-style").classList.toggle("on", metro);
-  metroApplyIcons(metro);
   applyChatLight();
 }
+drawIcons();
 applyChatStyle(localStorage.getItem("tabit-chat-style") || "metro");
 $("lightbtn").onclick = $("sb-light").onclick = () => {
   localStorage.setItem("tabit-chat-light", lightOn() ? "0" : "1");
@@ -3458,34 +3487,29 @@ function showList() {
   listTimer = setInterval(() => { if (!document.hidden && (!cur || wide.matches)) loadList(); }, 5000);
 }
 window.addEventListener("hashchange", route);
-// With the iPhone keyboard up, iOS keeps the page its full height under the
-// keyboard and slides it up as it likes. Pad the page (and the floating
-// boxes) so they fill just the part the keyboard leaves, as remote.html does.
+// With the iPhone keyboard up, iOS either keeps the page its full height under
+// the keyboard and slides it, or makes the page itself shorter, now or a moment
+// later. Pad the page (and the floating boxes) so they fill just the part that
+// is seen. Measure from where the page really ends: innerHeight can still be the
+// old height when the page is short already, and the keyboard was taken off twice.
 const vv = window.visualViewport;
 function fitKbd() {
-  const kb = vv && Math.abs(vv.scale - 1) < 0.01 ? innerHeight - vv.height - vv.offsetTop : 0, up = kb >= 50;
-  const s = document.documentElement.style;
-  s.setProperty("--kbt", up ? `${vv.offsetTop}px` : "0px");
+  const page = document.documentElement.getBoundingClientRect(), s = document.documentElement.style;
+  const kb = page.bottom - (vv.offsetTop + vv.height);        // how much of the page is out of sight
+  const typing = [$("composer"), $("dk-bot")].some((x) => x && x.contains(document.activeElement));     // the Desktop's box too
+  const up = typing ? kb > 2 : kb >= 50 && Math.abs(vv.scale - 1) < 0.01;
+  s.setProperty("--kbt", up ? `${Math.max(0, vv.offsetTop - page.top)}px` : "0px");
   s.setProperty("--kbb", up ? `${kb}px` : "0px");
   document.body.classList.toggle("kbup", up);
-  // iOS can still leave the box under the keyboard (numbers that lag, or a
-  // page it slid): look where the box is once laid out, lift it by what is hidden
-  if (vv) requestAnimationFrame(() => {
-    const c = [$("composer"), $("dk-bot")].find((x) => x && x.contains(document.activeElement));     // the Desktop's box too
-    if (!c || !c.offsetParent) return;
-    const hidden = c.getBoundingClientRect().bottom - (vv.offsetTop + vv.height);
-    if (hidden > 2) {
-      s.setProperty("--kbb", `${(up ? kb : 0) + hidden}px`);
-      if (!up) s.setProperty("--kbt", `${vv.offsetTop}px`);
-      document.body.classList.add("kbup");
-    }
-  });
 }
-if (vv) { vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd); }
-// iOS can send its last resize while the keyboard is still sliding up, so the
-// page measured a half-open keyboard and stayed under it: measure again once it settles
-document.addEventListener("focusin", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
-document.addEventListener("focusout", () => setTimeout(fitKbd, 400));
+if (vv) {
+  vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd);
+  new ResizeObserver(fitKbd).observe(document.documentElement);       // the page got shorter or taller; its padding does not count
+  // iOS can send its last resize while the keyboard is still sliding up, so the
+  // page measured a half-open keyboard and stayed under it: measure again once it settles
+  document.addEventListener("focusin", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
+  document.addEventListener("focusout", () => setTimeout(fitKbd, 400));
+}
 $("back").onclick = toList;
 $("q").addEventListener("input", () => (cfg ? renderList(cfg) : loadList()));       // what is here already: no asking
 $("sb-add").onclick = () => $("add").click();
@@ -3907,21 +3931,25 @@ function planWhen(it) {
     : d.toLocaleDateString(undefined, { weekday: "short", month: "numeric", day: "numeric" });
   return it.time ? `${day} ${it.time}` : day;
 }
+// what a card or a sub-item holds: a description, comments (how many)
+const planHas = (x) => (x.desc ? `<span class="pl-when pl-ic" title="has a description">${METRO_ICONS.note}</span>` : "") +
+  (x.notes.length ? `<span class="pl-when pl-ic" title="comments">${METRO_ICONS.chat}${x.notes.length}</span>` : "");
+const tickIcon = (done) => done ? METRO_ICONS.boxOk : METRO_ICONS.box;
 // one item, a card: its words, then its chips; pri: false where the section says the priority
 function planRow(it, pri = true) {
   const late = it.state === "open" && it.date && it.date < ymd(new Date());
   const chip = (cls, t) => `<span class="pl-when${cls}">${esc(t)}</span>`;
   const md = (d) => { const t = new Date(d + "T00:00"); return isNaN(t) ? d : t.toLocaleDateString(undefined, { month: "numeric", day: "numeric" }); };
-  return `<div class="pl-item ${it.state}${it.state === "paused" ? " hold" : ""}" data-i="${it.i}"><button type="button" class="pl-tick" title="${it.done ? "not done yet" : "done"}">${it.done ? "☑" : "☐"}</button>` +
+  return `<div class="pl-item ${it.state}${it.state === "paused" ? " hold" : ""}" data-i="${it.i}"><button type="button" class="pl-tick" title="${it.done ? "not done yet" : "done"}">${tickIcon(it.done)}</button>` +
     `<div class="pl-body"><div class="pl-t">${esc(it.text)}</div><div class="pl-meta">${it.date && !it.done ? chip(late ? " late" : "", planWhen(it)) : ""}` +
     `${pri && it.priority !== "medium" ? chip(" pri-" + it.priority, PRI[it.priority]) : ""}${it.donedate ? chip("", "✓ " + md(it.donedate)) : ""}` +
     it.assigned.map((n) => `<button type="button" class="pl-when pl-who${planAt && !planAt.has(n) ? " gone" : ""}" data-who="${esc(n)}" title="${planAt && !planAt.has(n) ? "tab not open" : "open its chat"}">@${esc(n)}</button>`).join("") +
-    `${planProg(it)}${it.desc ? chip("", "📝") : ""}${it.notes.length ? chip("", "💬 " + it.notes.length) : ""}</div></div></div>`;
+    `${planProg(it)}${planHas(it)}</div></div></div>`;
 }
-// sub-items done / all, as a chip ("☑ 3/11"); nothing for a card with none. On hold is not done.
+// sub-items done / all, as a chip (a ticked box, "3/11"); nothing for a card with none. On hold is not done.
 function planProg(it) {
   const subs = it.subs || [], n = subs.length, d = subs.filter((s) => s.done).length;
-  return n ? `<span class="pl-when pl-prog${d === n ? " all" : ""}" title="sub-items done">☑ ${d}/${n}</span>` : "";
+  return n ? `<span class="pl-when pl-prog${d === n ? " all" : ""}" title="sub-items done">${METRO_ICONS.boxOk}${d}/${n}</span>` : "";
 }
 function paintPlan() {
   const m = plan.manager;
@@ -4057,9 +4085,9 @@ function planEdit(it) {
     $("pe-subn").textContent = subs.length ? `(${d}/${subs.length})` : "";
     $("pe-subs").innerHTML = subs.map((s) => {
       const chip = (t) => `<span class="pl-when">${esc(t)}</span>`;
-      const meta = (s.state === "paused" ? chip("on hold") : "") + (s.desc ? chip("📝") : "") + (s.notes.length ? chip("💬 " + s.notes.length) : "");
+      const meta = (s.state === "paused" ? chip("on hold") : "") + planHas(s);
       const open = s.i === subOpen;
-      return `<div class="pl-sub ${s.state}${open ? " open-sub" : ""}" data-s="${s.i}"><button type="button" class="pl-subtick" title="${s.done ? "not done yet" : "done"}">${s.done ? "☑" : "☐"}</button>` +
+      return `<div class="pl-sub ${s.state}${open ? " open-sub" : ""}" data-s="${s.i}"><button type="button" class="pl-subtick" title="${s.done ? "not done yet" : "done"}">${tickIcon(s.done)}</button>` +
         `<div class="pl-subbody"><div class="pl-subt">${esc(s.text)}</div>${open ? "" : `<div class="pl-meta">${meta}</div>`}` +
         (open ? `<div class="pl-subedit"><input id="ps-text" maxlength="500" value="${esc(s.text)}">
           ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> On hold</label>`}
@@ -4454,24 +4482,26 @@ $("chips").addEventListener("click", (e) => {
   t.focus(); t.setSelectionRange(pos, pos); lastSel = null; grow(); markChips();
 });
 
-// one human sentence for a tool call; the raw input stays inside the chip
+// a tool line's title: its icon, then the words
+const toolHead = (icon, text) => `<summary>${METRO_ICONS[icon]}<span>${esc(text)}</span></summary>`;
+// one human sentence for a tool call, with its icon; the raw input stays inside
 function plain(ev) {
   let i = {};
   try { i = JSON.parse(ev.detail || "{}") || {}; } catch (_e) { /* cut off: use the summary */ }
   const file = (i.file_path || i.path || "").split("/").pop() || ev.summary || "";
   const one = (t) => String(t || "").split("\n")[0].slice(0, 80);
   switch (ev.name) {
-    case "Write": return "📝 Wrote " + file;
-    case "Edit": case "MultiEdit": return "✏️ Edited " + file;
-    case "NotebookEdit": return "✏️ Edited notebook " + file;
-    case "Read": return "📖 Read " + file;
-    case "Bash": return "⌨️ Ran: " + one(i.command || ev.summary);
-    case "Grep": case "Glob": return "🔎 Looked for " + one(i.pattern || ev.summary);
-    case "WebSearch": return "🌐 Searched the web: " + one(i.query || ev.summary);
-    case "WebFetch": return "🌐 Opened " + one(i.url || ev.summary);
-    case "TodoWrite": return "📋 Updated the to-do list";
-    case "Task": case "Agent": return "🤝 Asked a helper: " + one(i.description || ev.summary);
-    default: return "🔧 " + ev.name + (ev.summary ? " · " + one(ev.summary) : "");
+    case "Write": return ["file", "Wrote " + file];
+    case "Edit": case "MultiEdit": return ["pen", "Edited " + file];
+    case "NotebookEdit": return ["pen", "Edited notebook " + file];
+    case "Read": return ["book", "Read " + file];
+    case "Bash": return ["run", "Ran: " + one(i.command || ev.summary)];
+    case "Grep": case "Glob": return ["find", "Looked for " + one(i.pattern || ev.summary)];
+    case "WebSearch": return ["web", "Searched the web: " + one(i.query || ev.summary)];
+    case "WebFetch": return ["web", "Opened " + one(i.url || ev.summary)];
+    case "TodoWrite": return ["list", "Updated the to-do list"];
+    case "Task": case "Agent": return ["chat", "Asked a helper: " + one(i.description || ev.summary)];
+    default: return ["tool", ev.name + (ev.summary ? " · " + one(ev.summary) : "")];
   }
 }
 
@@ -4538,6 +4568,8 @@ function draw(me, ev) {
   // the message a relay that follows belongs to; null when something else came between
   if (el) me.lastB = ev.t === "say" || ev.t === "text" ? { el, from: ev.t === "say" ? ev.name : "", to: [] } : null;
   const target = el && el.style.display === "contents" ? el.querySelector(".b") : el;
+  const last = target && target.lastElementChild;
+  if (last && last.tagName === "P") last.classList.add("end");       // the time may share its last line
   if (target && ev.ts && target.classList.contains("b")) target.insertAdjacentHTML("beforeend", `<div class="ts">${clock(ev.ts)}</div>`);
   if (target && target.classList.contains("b") && REPLYABLE.has(ev.t) && ev.text) {
     const hoAt = ev.text.startsWith(HANDOFF_HEAD) ? ev.text.indexOf(HANDOFF_SEP) : -1;
@@ -4545,7 +4577,7 @@ function draw(me, ev) {
     target.dataset.seq = ev.seq;
     target.dataset.who = ev.t === "user" ? (fromTab(ev.text) || ["You"])[0] : ev.name || aiName(me.meta);
     target.dataset.snip = body.replace(/\s+/g, " ").trim().slice(0, 140);
-    target.insertAdjacentHTML("beforeend", '<button type="button" class="rp">↩ Reply</button>');
+    target.insertAdjacentHTML("beforeend", `<button type="button" class="rp">${METRO_ICONS.reply}Reply</button>`);
   }
   return el;
 }
@@ -4587,7 +4619,7 @@ function drawOne(me, ev) {
         const ho = at >= 0 ? ev.text.slice(0, at) : ev.text;
         const d = document.createElement("details");
         d.className = "tool";
-        d.innerHTML = `<summary>${esc(ho.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim())}: the recent messages, handed over</summary><pre>${esc(ho)}</pre>`;
+        d.innerHTML = `${toolHead("chat", ho.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim() + ": the recent messages, handed over")}<pre>${esc(ho)}</pre>`;
         if (at < 0) return d;
         const msg = ev.text.slice(at + HANDOFF_SEP.length);
         const wrap = document.createElement("div");
@@ -4603,15 +4635,15 @@ function drawOne(me, ev) {
     case "tool": {
       const d = document.createElement("details");
       d.className = "tool";
-      d.innerHTML = `<summary>${esc(plain(ev))}</summary><pre>${diffHtml(ev.detail)}</pre>`;
+      d.innerHTML = `${toolHead(...plain(ev))}<pre>${diffHtml(ev.detail)}</pre>`;
       me.tools.set(ev.id, d);
       return d;
     }
     case "result": {
       const d = me.tools.get(ev.id);
       const pre = `<pre class="${ev.error ? "err" : ""}">${esc(ev.text || "(no output)")}</pre>`;
-      if (d) { d.insertAdjacentHTML("beforeend", pre); if (ev.error) d.querySelector("summary").textContent += " ⚠"; return null; }
-      return div("tool", `<details><summary>result</summary>${pre}</details>`);
+      if (d) { d.insertAdjacentHTML("beforeend", pre); if (ev.error) d.querySelector("summary span").textContent += " ⚠"; return null; }
+      return div("tool", `<details>${toolHead("run", "result")}${pre}</details>`);
     }
     case "ask": {
       me.asks.set(ev.rid, Object.assign(me.asks.get(ev.rid) || {}, ev));
@@ -4634,7 +4666,7 @@ function drawOne(me, ev) {
     case "cmdout": {                     // what a slash command printed
       const d = document.createElement("details");
       d.className = "tool"; d.open = true;
-      d.innerHTML = `<summary>⌘ output</summary><pre>${esc(ev.text)}</pre>`;
+      d.innerHTML = `${toolHead("run", "output")}<pre>${esc(ev.text)}</pre>`;
       return d;
     }
     case "error":
@@ -4874,8 +4906,9 @@ $("rcancel").onclick = () => setReply(null);
 async function copyText(text, btn) {
   let ok = false;
   try { await copyToClipboard(text); ok = true; } catch (_) { ok = false; }
-  btn.textContent = ok ? "Copied ✓" : "Copy failed";
-  clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  btn.innerHTML = ok ? METRO_ICONS.ok : METRO_ICONS.no; btn.classList.add(ok ? "ok" : "no");
+  if (!ok) status("Copy failed", true);
+  clearTimeout(btn._t); btn._t = setTimeout(() => { btn.innerHTML = METRO_ICONS.copy; btn.classList.remove("ok", "no"); }, 1500);
 }
 async function jumpTo(seq) {
   const find = () => document.querySelector(`#msgs [data-seq="${seq}"]`);
@@ -5366,7 +5399,7 @@ document.addEventListener("drop", async (e) => {
   if (cur) for (const f of files) await upload(f);
 });
 
-// 🔔 on, 🔕 off: the button says which (bellOn/bell defined above metroApplyIcons)
+// the bell says whether notifications are on (bellOn/bell are defined above drawIcons)
 $("notify").onclick = async () => {
   if (bellOn()) { localStorage.removeItem("notify"); bell(); status("Notifications off."); return; }
   const p = await Notification.requestPermission();
@@ -5630,8 +5663,6 @@ async function profile(t = cur) {
       ${actsHtml}`, "sheet-flex");
     $("p-close").onclick = closeSheet;
     $("p-set").onclick = () => { closeSheet(); settings(t); };
-    const fileWriteIcon = METRO_SVG('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>');
-    const fileEditIcon = METRO_SVG('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>');
     try {
       const [lib, bg] = await Promise.all([
         fetch(`api/chats/${t.id}/library`).then((r) => r.json()),
@@ -5650,9 +5681,7 @@ async function profile(t = cur) {
       for (const f of lib.files || []) (groups[ago(f.ts)] ||= []).push(f);
       const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${k}</div>` +
         groups[k].map((f) => {
-          const ic = metro
-            ? `<span class="f-ic" aria-hidden="true">${f.action === "Write" ? fileWriteIcon : fileEditIcon}</span>`
-            : `<span>${f.action === "Write" ? "📝" : "✏️"}</span>`;
+          const ic = `<span class="f-ic" aria-hidden="true">${f.action === "Write" ? METRO_ICONS.file : METRO_ICONS.pen}</span>`;
           return `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1">${ic}<div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`;
         }).join("")).join("");
       const stEl = $("p-stats"), el = $("p-lib");
@@ -5911,7 +5940,7 @@ const CTX_ICONS = {
   group:    METRO_SVG('<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>'),
   copy:     METRO_SVG('<rect x="9" y="9" width="11" height="11"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),
   trash:    METRO_SVG('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'),
-  reply:    METRO_SVG('<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'),
+  reply:    METRO_ICONS.reply,
   code:     METRO_SVG('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
   link:     METRO_SVG('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
   down:     METRO_SVG('<path d="M12 5v14M5 12l7 7 7-7"/>'),

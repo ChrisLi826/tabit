@@ -13,7 +13,7 @@ Open `https://<this-host>.<tailnet>.ts.net/`: the address opens the chat
 (`/chat` still works). It needs the same switch as typing into tabs
 (**Settings… → Remote → Allow typing into tabs**), because a chat can run
 commands on this machine; with that switch off, the address goes on to the
-terminal view. ⌨ opens the terminal view, at `/terminal`. On a phone, **Share → Add to Home
+terminal view. The `>_` button opens the terminal view, at `/terminal`. On a phone, **Share → Add to Home
 Screen** makes it an app of its own.
 
 ## What it does
@@ -54,15 +54,15 @@ Screen** makes it an app of its own.
   of its members together.
 - **Folders.** **Browse…** walks the folders on this computer. **＋ New
   folder** makes one inside the folder shown: one plain name, no `/`.
-- **Files and photos.** 📎, paste or drag and drop. The file goes to
+- **Files and photos.** The paper clip, paste or drag and drop. The file goes to
   `~/.local/share/tabit/uploads/<date>/` and its path goes into your message.
-  📎 takes several files or photos at once.
+  The paper clip takes several files or photos at once.
   Drag files anywhere on an open chat: the message box says "Drop to
   attach", and each file dropped goes in, in order. Without a chat open, a
   drop does nothing.
-- **🔔** tells you when the AI is done while you are not looking at the page
-  (another window or app in front counts). 🔕 means it is off; tap to turn it on.
-- **⚙** (next to ⌨ on the list) opens tabit's Settings, the same sheet as in
+- **The bell** tells you when the AI is done while you are not looking at the page
+  (another window or app in front counts). Crossed out means it is off; tap to turn it on.
+- **The gear** (on the list) opens tabit's Settings, the same sheet as in
   the terminal view: **Text size** for this browser, the AI defaults for new tabs, the Claude accounts (add
   one, log in), Check for updates and Restart tabit.
 - **History.** Chats and their history stay on this computer in
@@ -475,7 +475,7 @@ right and the list of chats stays on the left. The address is `#p`.
   greyed at the end (it is never late), and *Done*, folded: what was done in
   the last 14 days, the newest first. Each item shows its priority in
   colour (Urgent red, Important orange, Low grey; Medium shows nothing).
-  📝 marks an item with a description, 💬 its comments,
+  Three short lines mark an item with a description, a speech bubble its comments,
   and `@tab` the AI tabs it is assigned to: tap one to open that tab's chat
   (it is grey and crossed out when the tab is gone).
   Tap the box to tick an item: it is done, and today is kept as the day; tap
@@ -503,7 +503,7 @@ right and the list of chats stays on the left. The address is `#p`.
     closes it. On a wide screen, drag the box's left edge, top edge or
     top-left corner to resize it; this browser keeps the size, and a
     double-click there resets it.
-  - ⚙ at the top sets its model, thinking effort, name and picture, the
+  - The gear at the top sets its model, thinking effort, name and picture, the
     name on your comments, and how many days Done shows. The Planner's
     settings are kept in `~/.local/share/tabit/planner.json`.
   - It keeps running: if its AI ends, the next line sent to it starts it
