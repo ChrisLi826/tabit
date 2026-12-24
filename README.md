@@ -185,13 +185,17 @@ May ask for your sudo password for apt.
 tabit runs on a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer.
 It is new and was tried on a test machine only, so expect rough edges, and
 please [open an issue](https://github.com/ChrisLi826/tabit/issues) when you
-meet one. It needs [Homebrew](https://brew.sh). In Terminal:
+meet one. In Terminal:
 
 ```sh
 curl -fL https://github.com/ChrisLi826/tabit/releases/latest/download/tabit-macos-arm64.tar.gz | tar xz
 cd tabit-macos-arm64
 ./install.sh      # brew packages + ~/Applications/tabit.app + ~/.local/bin/tabit
 ```
+
+It needs [Homebrew](https://brew.sh), a free tool that installs programs on a
+Mac. When it is missing, `install.sh` asks first and then starts Homebrew's
+own installer, which asks for your Mac password.
 
 Then open **tabit** in the Applications folder of your home folder. The
 Command key does what Ctrl does in tabit's shortcuts.

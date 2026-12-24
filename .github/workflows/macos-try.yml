@@ -17,7 +17,7 @@ concurrency:
 jobs:
   try:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -72,6 +72,12 @@ jobs:
         run: |
           cargo test --workspace --no-fail-fast > ../out/tests.txt 2>&1 || true
           grep -E "^test result|\.\.\. FAILED" ../out/tests.txt || tail -40 ../out/tests.txt
+
+      # the last one: it takes this Mac's Homebrew away
+      - name: Install on a Mac without Homebrew
+        if: always()
+        continue-on-error: true
+        run: bash scripts/macos-try-brew.sh dist/tabit-macos-arm64.tar.gz
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
