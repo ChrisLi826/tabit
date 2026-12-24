@@ -1,5 +1,6 @@
-//! The desktop view's hands and eyes (`/api/desk/*`): the whole screen as a
-//! JPEG (GDK, on the GTK thread) and taps, scrolls and keys through XTest.
+//! The desktop view's hands and eyes (`/api/desk/*`): the screen as JPEG and
+//! taps, scrolls and keys through XTest. Only reading the screen (GDK) runs on
+//! the GTK thread; finding what changed and packing it runs on the asker's.
 //!
 //! libX11 and libXtst are loaded at run time, so tabit starts without them.
 //! The input goes through a connection of our own, behind a Mutex. Xlib ends
@@ -17,9 +18,11 @@ use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
-use tabit_server::desk::{char_keysym, clamp_width, frac_to_px, ime_takes_letters, DeskFrame, DeskInput, XK_INSERT, XK_SHIFT_L, XK_SPACE, XK_SUPER_L};
+use tabit_server::desk::{
+    changed_parts, char_keysym, clamp_width, frac_to_px, ime_takes_letters, is_ime_switch, DeskFrame, DeskInput, DeskLive, DeskPart, Rect, XK_INSERT, XK_SHIFT_L,
+};
 
 pub const WHY_OFF: &str = "the desktop view is off (Settings > Remote)";
 pub const WHY_WAYLAND: &str = "the desktop view needs an X11 session";
@@ -186,7 +189,12 @@ pub fn ensure(open: impl FnOnce() -> Result<Conn, String>) -> Result<(), String>
     if xlib().is_none() {
         return Err(WHY_NO_LIB.into());
     }
-    let mut g = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = match CONN.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        // in use, so there is one: a long text being typed must not stop the picture
+        Err(TryLockError::WouldBlock) => return Ok(()),
+    };
     if g.is_none() {
         *g = Some(open()?);
     }
@@ -425,9 +433,36 @@ fn press_combo(x: &XLib, c: &Conn, sym: u32, mods: &[u32]) -> Result<(), (u16, S
     Ok(())
 }
 
+/// The last left click sent as a single one: when, and where.
+static LAST_TAP: Mutex<Option<(Instant, f64, f64)>> = Mutex::new(None);
+
+/// A double click whose first click went out `since` ago as a tap of its own:
+/// how long to wait and how many presses to send. In time, one more press
+/// makes it a double click. Too late for that, a new pair is sent, but only
+/// once the apps have forgotten the first (most give it 400 to 500 ms), or
+/// they would see a triple click.
+fn rest_of_double(since: Option<Duration>) -> (Duration, u32) {
+    const IN_TIME: Duration = Duration::from_millis(350);
+    const FORGOTTEN: Duration = Duration::from_millis(600);
+    match since {
+        Some(t) if t < IN_TIME => (Duration::ZERO, 1),
+        Some(t) => (FORGOTTEN.saturating_sub(t), 2),
+        None => (Duration::ZERO, 2),
+    }
+}
+
 /// Send one input. Ok: the chars that could not be typed ("" for the rest).
 /// Not for the GTK thread: text that must be pasted waits for that thread.
 pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
+    if matches!(input, DeskInput::Type { .. }) {
+        look_soon();        // long text shows while it is typed
+    }
+    let out = send_now(input);
+    look_soon();
+    out
+}
+
+fn send_now(input: &DeskInput) -> Result<String, (u16, String)> {
     if let DeskInput::Type { text, hidden } = input {
         if !with_conn(|x, c| all_have_keys(x, c, text))? {
             return paste_text(text);
@@ -437,11 +472,21 @@ pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
             return if *hidden { Err((409, IME_ON.into())) } else { paste_text(text) };
         }
     }
+    let mut presses = 1;
+    if let DeskInput::Tap { x, y, button, count } = input {
+        let mut last = LAST_TAP.lock().unwrap_or_else(|e| e.into_inner());
+        if *count > 1 {
+            let (rest, n) = rest_of_double(last.filter(|t| t.1 == *x && t.2 == *y).map(|t| t.0.elapsed()));
+            std::thread::sleep(rest);
+            presses = n;
+        }
+        *last = (*count == 1 && *button == 1).then(|| (Instant::now(), *x, *y));
+    }
     with_conn(|x, c| {
         let out = match input {
-            DeskInput::Tap { x: fx, y: fy, button: b, count } => {
+            DeskInput::Tap { x: fx, y: fy, button: b, .. } => {
                 move_to(x, c, *fx, *fy)?;
-                for _ in 0..(*count).min(2) {
+                for _ in 0..presses {
                     button(x, c, *b, true);
                     button(x, c, *b, false);
                 }
@@ -461,7 +506,7 @@ pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
             DeskInput::Type { text, .. } => type_text(x, c, text),
             DeskInput::Key { keysym, mods } => {
                 press_combo(x, c, *keysym, mods)?;
-                if *keysym == XK_SPACE && mods.contains(&XK_SUPER_L) {
+                if is_ime_switch(input) {
                     // the input-source switch: wait for it, then the name is read anew
                     std::thread::sleep(IME_SWITCH_PAUSE);
                     *IME.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -597,7 +642,7 @@ fn paste_text(text: &str) -> Result<String, (u16, String)> {
     if taken { Ok(missed) } else { Err((409, NOT_TAKEN.into())) }
 }
 
-// ---- The picture (GTK thread only) ----
+// ---- The picture ----
 
 extern "C" {
     fn gdk_get_default_root_window() -> *mut c_void;
@@ -606,65 +651,263 @@ extern "C" {
     fn gdk_pixbuf_get_from_window(win: *mut c_void, x: c_int, y: c_int, w: c_int, h: c_int) -> *mut c_void;
     fn gdk_pixbuf_get_width(pb: *mut c_void) -> c_int;
     fn gdk_pixbuf_get_height(pb: *mut c_void) -> c_int;
+    fn gdk_pixbuf_get_n_channels(pb: *mut c_void) -> c_int;
+    fn gdk_pixbuf_get_rowstride(pb: *mut c_void) -> c_int;
+    fn gdk_pixbuf_get_byte_length(pb: *mut c_void) -> usize;
+    fn gdk_pixbuf_read_pixels(pb: *mut c_void) -> *const u8;
+    fn gdk_pixbuf_new_subpixbuf(pb: *mut c_void, x: c_int, y: c_int, w: c_int, h: c_int) -> *mut c_void;
     fn gdk_pixbuf_scale_simple(pb: *mut c_void, w: c_int, h: c_int, interp: c_int) -> *mut c_void;
 }
 
 const GDK_INTERP_BILINEAR: c_int = 2;
 
-/// The whole screen as a JPEG (quality 60), `width` wide (clamped to
-/// 320..=screen width). Run it on the GTK thread.
-pub fn grab_jpeg(width: i32) -> Result<DeskFrame, String> {
-    use tabit_vte::gtk::{g_error_free, g_free, g_object_unref, gdk_pixbuf_save_to_buffer};
-    let fail = || "could not read the screen".to_string();
+/// A pixbuf of ours, let go when dropped.
+struct Pixbuf(*mut c_void);
+
+// SAFETY: the pixels are written once, before anyone else has the pixbuf, and
+// only read after that; GObject counts its users atomically.
+unsafe impl Send for Pixbuf {}
+unsafe impl Sync for Pixbuf {}
+
+impl Drop for Pixbuf {
+    fn drop(&mut self) {
+        unsafe { tabit_vte::gtk::g_object_unref(self.0) };
+    }
+}
+
+impl Pixbuf {
+    fn of(pb: *mut c_void) -> Option<Self> {
+        (!pb.is_null()).then_some(Self(pb))
+    }
+
+    /// Width and height in pixels.
+    fn size(&self) -> (i32, i32) {
+        unsafe { (gdk_pixbuf_get_width(self.0), gdk_pixbuf_get_height(self.0)) }
+    }
+
+    fn jpeg(&self, quality: &CStr) -> Option<Vec<u8>> {
+        use tabit_vte::gtk::{g_error_free, g_free, gdk_pixbuf_save_to_buffer};
+        let (mut buf, mut len, mut err): (*mut u8, usize, *mut c_void) = (ptr::null_mut(), 0, ptr::null_mut());
+        unsafe {
+            let ok = gdk_pixbuf_save_to_buffer(
+                self.0,
+                &mut buf,
+                &mut len,
+                c"jpeg".as_ptr(),
+                &mut err,
+                c"quality".as_ptr(),
+                quality.as_ptr(),
+                ptr::null::<c_char>(),
+            );
+            if !err.is_null() {
+                g_error_free(err);
+            }
+            if buf.is_null() {
+                return None;
+            }
+            let jpeg = (ok != 0 && len > 0).then(|| std::slice::from_raw_parts(buf, len).to_vec());
+            g_free(buf as *mut c_void);
+            jpeg
+        }
+    }
+}
+
+const NO_PICTURE: &str = "could not read the screen";
+
+/// The whole screen in device pixels, whatever the window scale. GTK thread only.
+fn grab() -> Result<Pixbuf, String> {
     unsafe {
         let root = gdk_get_default_root_window();
         if root.is_null() {
-            return Err(fail());
+            return Err(NO_PICTURE.into());
         }
-        let shot = gdk_pixbuf_get_from_window(root, 0, 0, gdk_window_get_width(root), gdk_window_get_height(root));
-        if shot.is_null() {
-            return Err(fail());
-        }
-        // the pixbuf is in device pixels, whatever the window scale
-        let (sw, sh) = (gdk_pixbuf_get_width(shot), gdk_pixbuf_get_height(shot));
-        let w = clamp_width(width, sw);
-        let pb = if w == sw {
-            shot
-        } else {
-            let h = ((i64::from(sh) * i64::from(w) + i64::from(sw) / 2) / i64::from(sw)).max(1) as c_int;
-            let scaled = gdk_pixbuf_scale_simple(shot, w, h, GDK_INTERP_BILINEAR);
-            g_object_unref(shot);
-            if scaled.is_null() {
-                return Err(fail());
+        Pixbuf::of(gdk_pixbuf_get_from_window(root, 0, 0, gdk_window_get_width(root), gdk_window_get_height(root))).ok_or(NO_PICTURE.into())
+    }
+}
+
+/// The whole screen as a JPEG (quality 60), `width` wide (clamped to
+/// 320..=screen width). Run it on the GTK thread.
+pub fn grab_jpeg(width: i32) -> Result<DeskFrame, String> {
+    let mut pb = grab()?;
+    let (sw, sh) = pb.size();
+    let w = clamp_width(width, sw);
+    if w != sw {
+        let h = ((i64::from(sh) * i64::from(w) + i64::from(sw) / 2) / i64::from(sw)).max(1) as c_int;
+        pb = Pixbuf::of(unsafe { gdk_pixbuf_scale_simple(pb.0, w, h, GDK_INTERP_BILINEAR) }).ok_or(NO_PICTURE)?;
+    }
+    Ok(DeskFrame { jpeg: pb.jpeg(c"60").ok_or(NO_PICTURE)?, screen_w: sw, screen_h: sh })
+}
+
+// ---- What changed on the screen ----
+
+/// A picture a page may have.
+struct Shot {
+    id: String,
+    pic: Pixbuf,
+    at: Instant,
+}
+
+impl Shot {
+    /// The pixels and the bytes from one row to the next, for plain RGB.
+    fn rgb(&self) -> Option<(&[u8], usize)> {
+        unsafe {
+            if gdk_pixbuf_get_n_channels(self.pic.0) != 3 {
+                return None;
             }
-            scaled
-        };
-        let mut buf: *mut u8 = ptr::null_mut();
-        let mut len: usize = 0;
-        let mut err: *mut c_void = ptr::null_mut();
-        let ok = gdk_pixbuf_save_to_buffer(
-            pb,
-            &mut buf,
-            &mut len,
-            c"jpeg".as_ptr(),
-            &mut err,
-            c"quality".as_ptr(),
-            c"60".as_ptr(),
-            ptr::null::<c_char>(),
-        );
-        g_object_unref(pb);
-        if !err.is_null() {
-            g_error_free(err);
+            let bytes = std::slice::from_raw_parts(gdk_pixbuf_read_pixels(self.pic.0), gdk_pixbuf_get_byte_length(self.pic.0));
+            Some((bytes, gdk_pixbuf_get_rowstride(self.pic.0) as usize))
         }
-        if ok == 0 || buf.is_null() || len == 0 {
-            if !buf.is_null() {
-                g_free(buf as *mut c_void);
+    }
+
+    /// Where this one differs from `old`: the whole screen when they cannot be compared.
+    fn changes_since(&self, old: &Shot) -> Vec<Rect> {
+        let (w, h) = self.pic.size();
+        match (old.rgb(), self.rgb()) {
+            (Some((a, sa)), Some((b, sb))) if sa == sb && a.len() == b.len() && old.pic.size() == (w, h) => changed_parts(a, b, sa, w, h),
+            _ => vec![(0, 0, w, h)],
+        }
+    }
+}
+
+/// The pictures the pages have, and when to look again.
+struct Eyes {
+    shots: Vec<Arc<Shot>>,
+    /// How many were made, for their names.
+    made: u64,
+    input: Option<Instant>,
+    used: Instant,
+    /// A thread waits to forget the pictures.
+    tidy: bool,
+}
+
+static EYES: Mutex<Option<Eyes>> = Mutex::new(None);
+/// An input was sent: the screen is about to change.
+static INPUT: Condvar = Condvar::new();
+/// One for each page that looks; a picture is 6 MB on a 1920x1080 screen.
+const KEEP_SHOTS: usize = 4;
+/// The pictures are forgotten this long after the last look.
+const FORGET_AFTER: Duration = Duration::from_secs(12);
+
+fn eyes<R>(f: impl FnOnce(&mut Eyes) -> R) -> R {
+    let mut g = EYES.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(|| Eyes { shots: Vec::new(), made: 0, input: None, used: Instant::now(), tidy: false }))
+}
+
+fn look_soon() {
+    eyes(|e| e.input = Some(Instant::now()));
+    INPUT.notify_all();
+}
+
+/// How long after a look the next one is due. Quick right after an input, to
+/// show what it did; else once a second: a clock or a spinner must not cost
+/// the phone's data all day.
+fn pace(since_input: Option<Duration>) -> Duration {
+    match since_input {
+        Some(t) if t < Duration::from_millis(800) => Duration::from_millis(60),
+        Some(t) if t < Duration::from_secs(3) => Duration::from_millis(150),
+        _ => Duration::from_secs(1),
+    }
+}
+
+/// Wait until the next look after `last` is due, or `until`.
+fn wait_to_look(last: Instant, until: Instant) {
+    let mut g = EYES.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let due = last + pace(g.as_ref().and_then(|e| e.input).map(|t| t.elapsed()));
+        let rest = due.min(until).saturating_duration_since(Instant::now());
+        if rest.is_zero() {
+            return;
+        }
+        g = INPUT.wait_timeout(g, rest).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// The screen now, not yet kept.
+fn look() -> Result<Shot, (u16, String)> {
+    let pic = GtkTabitBridge::dispatch_on_idle(grab).and_then(|r| r).map_err(|e| (503, e))?;
+    let n = eyes(|e| {
+        e.used = Instant::now();
+        e.made += 1;
+        e.made
+    });
+    static SEED: OnceLock<u128> = OnceLock::new();
+    // a page may still name a picture of the tabit before this one
+    let seed = SEED.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros()));
+    Ok(Shot { id: format!("{seed:x}-{n}"), pic, at: Instant::now() })
+}
+
+/// `GET /api/desk/live`: see `TabitBridge::desk_live`. `why`: the reason the
+/// view cannot be used (any more), asked before each look.
+pub fn live(have: &str, wait: Duration, why: impl Fn() -> Option<String>) -> Result<Option<DeskLive>, (u16, String)> {
+    let until = Instant::now() + wait;
+    let old = eyes(|e| e.shots.iter().find(|s| s.id == have).cloned());
+    let Some(old) = old else {
+        let shot = look()?;
+        let (w, h) = shot.pic.size();
+        return pack(shot, vec![(0, 0, w, h)], have).map(Some);
+    };
+    let mut last = old.at;
+    loop {
+        wait_to_look(last, until);
+        if let Some(why) = why() {
+            return Err((403, why));
+        }
+        let shot = look()?;
+        last = shot.at;
+        let parts = shot.changes_since(&old);
+        if !parts.is_empty() {
+            return pack(shot, parts, have).map(Some);
+        }
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+    }
+}
+
+/// The JPEGs of `parts`; the picture is kept for the page's next question,
+/// in the place of `had`, the one the page had (a slower page keeps its own).
+fn pack(shot: Shot, parts: Vec<Rect>, had: &str) -> Result<DeskLive, (u16, String)> {
+    let (screen_w, screen_h) = shot.pic.size();
+    let mut out = Vec::with_capacity(parts.len());
+    for rect in parts {
+        let (x, y, w, h) = rect;
+        // small parts can be sharper: they cost little
+        let quality = if (w, h) == (screen_w, screen_h) { c"60" } else { c"75" };
+        let jpeg = Pixbuf::of(unsafe { gdk_pixbuf_new_subpixbuf(shot.pic.0, x, y, w, h) }).and_then(|p| p.jpeg(quality));
+        out.push(DeskPart { rect, jpeg: jpeg.ok_or((503, NO_PICTURE.to_string()))? });
+    }
+    let id = shot.id.clone();
+    let start_tidy = eyes(|e| {
+        e.shots.retain(|s| s.id != had);
+        if e.shots.len() >= KEEP_SHOTS {
+            e.shots.remove(0);
+        }
+        e.shots.push(Arc::new(shot));
+        !std::mem::replace(&mut e.tidy, true)
+    });
+    if start_tidy {
+        std::thread::spawn(tidy);
+    }
+    Ok(DeskLive { id, screen_w, screen_h, parts: out })
+}
+
+/// Forget the pictures once nobody looks any more.
+fn tidy() {
+    loop {
+        std::thread::sleep(FORGET_AFTER / 3);
+        let done = eyes(|e| {
+            let idle = e.used.elapsed() > FORGET_AFTER;
+            if idle {
+                e.shots = Vec::new();
+                e.tidy = false;
             }
-            return Err(fail());
+            idle
+        });
+        if done {
+            // glibc keeps freed pictures for later; give them back
+            unsafe { libc::malloc_trim(0) };
+            return;
         }
-        let jpeg = std::slice::from_raw_parts(buf, len).to_vec();
-        g_free(buf as *mut c_void);
-        Ok(DeskFrame { jpeg, screen_w: sw, screen_h: sh })
     }
 }
 
@@ -706,6 +949,21 @@ mod tests {
         assert_eq!(plan_key(&k, 0xe9, false), Some((34, true)));
         // no key gives it: not typed
         assert_eq!(plan_key(&k, 0x7a, true), None);
+    }
+
+    #[test]
+    fn a_double_tap_is_never_a_triple_click() {
+        let ms = Duration::from_millis;
+        assert_eq!(rest_of_double(Some(ms(120))), (ms(0), 1));
+        assert_eq!(rest_of_double(Some(ms(400))), (ms(200), 2));
+        assert_eq!(rest_of_double(Some(ms(5000))), (ms(0), 2));
+        assert_eq!(rest_of_double(None), (ms(0), 2));
+    }
+
+    #[test]
+    fn looks_are_quick_only_after_an_input() {
+        let ms = Duration::from_millis;
+        assert_eq!([pace(Some(ms(10))), pace(Some(ms(2000))), pace(Some(ms(9000))), pace(None)], [ms(60), ms(150), ms(1000), ms(1000)]);
     }
 
     #[test]

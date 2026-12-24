@@ -29,7 +29,8 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }      /* a class that sets display must not bring a hidden thing back */
   body { color: var(--fg); font: calc(16px * var(--fs, 1))/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased;
-         display: flex; flex-direction: column; overflow: hidden; padding: var(--kbt, 0px) 0 var(--kbb, 0px); }
+         display: flex; flex-direction: column; overflow: hidden; padding: var(--kbt, 0px) 0 max(0px, var(--kbb, 0px));
+         height: calc(100% - min(0px, var(--kbb, 0px))); }     /* below 0: what is seen goes on under the page's end */
   button, select, input, textarea { font: inherit; color: inherit; }
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
            padding: 8px 14px; cursor: pointer; transition: transform .12s, filter .12s; }
@@ -148,6 +149,13 @@
   #plnew .pl-notes, .pl-edit .pl-notes { margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow-y: auto; }
   #plnew .pl-note, .pl-edit .pl-note { background: var(--panel); border-radius: 12px; padding: 6px 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
   #plnew .pl-note .hint, .pl-edit .pl-note .hint { margin: 0 0 2px; }
+  .pl-talk > label { display: block; }
+  .pl-note .hint { display: flex; align-items: center; } .pl-note .hint span { flex: 1; min-width: 0; }
+  .pl-edit .pl-note .pl-nb { flex: none; display: grid; place-items: center; width: 36px; height: 32px; margin: -5px -4px -3px 0; border: 0 !important; background: none !important; color: var(--dim) !important; }      /* over the tile look's boxed buttons */
+  .pl-edit .pl-nb svg { width: 16px; height: 16px; } .pl-edit .pl-note .pl-nb:hover { color: var(--fg) !important; }
+  .pl-notes:has(textarea) .pl-nb { visibility: hidden; }       /* one at a time */
+  .pl-edit .pl-note textarea { width: 100%; max-height: 24vh; resize: none; } .pl-edit .pl-note .acts { margin: 6px 0 4px; }
+  @media (pointer: coarse) { .pl-edit .pl-note .pl-nb { width: 44px; height: 40px; margin: -7px -6px -5px 0; } }
   .pl-note a.path code { color: var(--cyan); }    /* a file in a comment opens over the page */
   .pl-edit textarea#pe-desc { min-height: 5.5em; resize: vertical; }
   /* sub-items: a checklist in an open card; the card shows done/total */
@@ -180,6 +188,8 @@
   .pl-row select { flex: 0 1 30%; min-width: 0; }
   .pl-row { display: flex; gap: 8px; }
   .pl-row input { flex: 1; min-width: 0; }
+  .pl-edit .pl-row:has(> .pl-say) { align-items: flex-end; }
+  .pl-edit textarea.pl-say { flex: 1; min-width: 0; min-height: 44px; resize: none; }
   #pl-msg { flex: none; padding: 8px 14px 0; font-size: calc(13px * var(--fs, 1)); color: var(--dim); } #pl-msg:empty { display: none; } #pl-msg.err { color: var(--red); }
   #pl-list { padding-bottom: calc(var(--plfab-clear) + env(safe-area-inset-bottom)) !important;   /* the last card clears the round buttons */
              scroll-padding-bottom: calc(var(--plfab-clear) + env(safe-area-inset-bottom)); }
@@ -363,6 +373,10 @@
   .ask .what { font: calc(13px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; margin-bottom: 8px; }
   .ask details { margin-bottom: 8px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   .ask details pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: calc(13px * var(--fs, 1))/1.4 ui-monospace, Menlo, monospace; }
+  .ask .af { margin: 6px 0 10px; font-size: calc(17px * var(--fs, 1)); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  .ask .af small { display: block; margin-bottom: 2px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); font-weight: 400; }
+  .ask .aw { margin: 0 0 8px; line-height: 1.45; overflow-wrap: anywhere; } .ask .aw b { color: var(--orange); }
+  .ask summary { min-height: 32px; line-height: 32px; cursor: pointer; }
   .ask .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .ask .row button { flex: 1; min-width: 90px; min-height: 48px; }
   .ask .row [data-act="always"] { order: 3; flex: 1 0 100%; }       /* its long name gets a line of its own */
@@ -2357,18 +2371,19 @@
   @keyframes skel { from { opacity: .35; } to { opacity: .8; } }
 
   /* the Desktop (#d): this computer's screen as a picture; a tap clicks, the box types */
-  #tabs #deskbtn { flex: none; padding: 0 12px; font-size: 18px; line-height: 1; color: var(--fg); }
-  #tabs #deskbtn[hidden] { display: none; }
-  #deskbtn svg { display: block; width: 20px; height: 20px; }
-  body.metro #tabs #deskbtn { margin-left: auto; align-self: center; width: 38px; height: 38px; padding: 0; border: 2px solid rgba(255, 255, 255, 0.72);
+  #tabs #deskbtn, #tabs #kbbtn { flex: none; padding: 0 12px; font-size: 18px; line-height: 1; color: var(--fg); }
+  #tabs #kbbtn { display: inline-flex; align-items: center; }
+  #tabs #deskbtn[hidden], #tabs #kbbtn[hidden] { display: none; }
+  #deskbtn svg, #kbbtn svg { display: block; width: 20px; height: 20px; }
+  body.metro #tabs #deskbtn, body.metro #tabs #kbbtn { margin-left: auto; align-self: center; width: 38px; height: 38px; padding: 0; border: 2px solid rgba(255, 255, 255, 0.72);
                               border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #ffffff; font-weight: 400; }
-  body.metro #tabs #deskbtn[hidden] { display: none; }
-  body.metro.light #tabs #deskbtn { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
+  body.metro #tabs #deskbtn:not([hidden]) + #kbbtn { margin-left: 10px; }
+  body.metro #tabs #deskbtn[hidden], body.metro #tabs #kbbtn[hidden] { display: none; }
+  body.metro.light #tabs #deskbtn, body.metro.light #tabs #kbbtn { border-color: rgba(0, 0, 0, 0.6); color: #111111; }
   body:has(#desk.on) header { display: none; }          /* the view has its own bar */
   #dk-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
   #dk-bar b { font-size: calc(20px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
-  #dk-bar button { border-radius: 99px; min-width: 38px; height: 38px; padding: 0 12px; flex: none; line-height: 1; }
-  #dk-back { font-size: 22px; }
+  #dk-bar button { border-radius: 99px; min-width: 38px; height: 38px; padding: 0; flex: none; line-height: 1; display: grid; place-items: center; }
   #dk-live { margin-right: auto; display: inline-flex; align-items: center; }
   #dk-live .dot { margin-right: 5px; width: 8px; height: 8px; }
   body.metro #dk-bar button { border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.72); background: transparent; color: #ffffff; width: 38px; padding: 0; font-size: 18px; }
@@ -2377,8 +2392,12 @@
   #dk-area { flex: 1; min-height: 0; display: flex; overflow: auto; background: var(--panel); overscroll-behavior: contain;
              touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #dk-pic { position: relative; flex: none; width: 100%; aspect-ratio: 16 / 9; margin: auto; background: var(--bg); cursor: pointer; }
-  #dk-img { display: block; width: 100%; height: 100%; pointer-events: none; -webkit-user-drag: none; }
-  #dk-img:not([src]) { visibility: hidden; }
+  #dk-img { display: block; width: 100%; height: 100%; pointer-events: none; }
+  #dk-area:focus { outline: none; }
+  #dk-area:focus, #desk.pic #dk-area { box-shadow: inset 0 0 0 2px var(--blue); }  /* keys go to the desktop now */
+  #desk.nokeys #dk-bot > :not(#dk-msg) { display: none; }
+  #desk.nokeys #dk-bot:has(#dk-msg:empty) { display: none; }
+  #dk-kb[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); }
   #dk-mark { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity .25s;
              border: 2px solid #ffffff; background: #f7768e66; box-shadow: 0 0 0 2px #f7768e, 0 0 8px #000000aa; }
   #dk-mark.r { background: #e0af6866; box-shadow: 0 0 0 2px #e0af68, 0 0 8px #000000aa; }
@@ -2389,9 +2408,13 @@
   #dk-msg { font-size: calc(13px * var(--fs, 1)); color: var(--dim); line-height: 1.35; overflow-wrap: anywhere; }
   #dk-msg:empty { display: none; }
   #dk-msg.err { color: var(--red); } #dk-msg.warn { color: var(--orange); }
-  #dk-keys { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
-  #dk-keys::-webkit-scrollbar { display: none; }
-  #dk-keys button { flex: none; min-height: 40px; padding: 4px 12px; white-space: nowrap; font-size: calc(14px * var(--fs, 1)); }
+  #dk-keys { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+  #dk-keys button { min-height: 40px; padding: 4px 0; white-space: nowrap; font-size: calc(13px * var(--fs, 1)); display: grid; place-items: center; }
+  #dk-keys .x { display: none; grid-column: span 2; }       /* the less used ones, behind "more" */
+  #dk-keys .x.n { grid-column: span 1; }
+  #dk-keys.all .x { display: grid; }
+  #desk svg { display: block; width: 20px; height: 20px; }
+  #dk-ime.on, #dk-more[aria-expanded="true"] { border-color: var(--blue); color: var(--blue); }
   #dk-row { display: flex; gap: 6px; align-items: center; }
   #dk-text { flex: 1; min-width: 0; font-size: max(16px, calc(16px * var(--fs, 1))); }     /* under 16px iOS zooms the page in */
   #dk-row button { flex: none; height: 44px; padding: 0 12px; }
@@ -2404,6 +2427,24 @@
     #desk { grid-column: 2; grid-row: 3; }
     #desk.on ~ #pick { display: none; }
     #dk-bar { padding-top: 12px; }
+    #dk-keys { display: flex; flex-wrap: wrap; }
+    #dk-keys button { flex: none; min-width: 42px; padding: 4px 9px; }
+    #dk-keys .x { display: grid; } #dk-more { display: none !important; }
+  }
+  /* a phone on its side: the desktop takes the whole page, its buttons stand on the left */
+  @media (max-height: 520px) and (min-width: 600px) {
+    #desk.on { position: fixed; z-index: 4; top: var(--kbt, 0px); bottom: var(--kbb, 0px); left: 0; right: 0; background: var(--bg);
+               display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+    #dk-bar { grid-row: 1 / 3; flex-direction: column; padding: 8px 8px 8px calc(8px + env(safe-area-inset-left)); border-bottom: 0; border-right: 1px solid var(--line); overflow: hidden; }
+    #dk-bar b, #dk-live span { display: none; }
+    #dk-live { margin: 0 0 auto; padding: 4px; background: none; border: 0; } #dk-live .dot { margin: 0; }
+    #dk-bot { padding: 6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) 10px; }
+    #dk-keys { display: flex; flex-wrap: wrap; } #dk-keys button { flex: none; min-width: 42px; padding: 4px 9px; }
+    #dk-keys .x { display: none; } #dk-more { display: grid !important; }
+  }
+  @media (max-height: 520px) and (min-width: 600px) and (pointer: coarse) {
+    #dk-bot:focus-within { padding-bottom: 6px; } #dk-bot:focus-within #dk-keys { display: none; }      /* the phone's keyboard is up: keep room for the picture */
+    #desk:has(#dk-bot:focus-within) :is(#dk-live, #dk-in, #dk-out) { display: none; }
   }
   /* less motion asked for: everything is still there, nothing travels */
   @media (prefers-reduced-motion: reduce) {
@@ -2439,7 +2480,7 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
     <div id="top">
     <div id="usage"></div>
     <div id="pltoday" role="button" tabindex="0" title="open the Planner" hidden></div>
-    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button></div>
+    <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button><a id="kbbtn" href="kb" title="Your notes: links, search, map" aria-label="Your notes" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5zM12 6.5v13"/></svg></a></div>
     </div>
     <div id="cards"></div>
     </div>
@@ -2477,11 +2518,11 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
   </section>
   <section id="desk" class="view">
     <div id="dk-bar"><button id="dk-back" type="button" title="back">‹</button><b>Desktop</b><span id="dk-live" class="pill"><i class="dot"></i><span>…</span></span>
-      <button id="dk-out" type="button" title="zoom out" disabled>−</button><button id="dk-in" type="button" title="zoom in">＋</button></div>
-    <div id="dk-area"><div id="dk-pic"><img id="dk-img" alt="this computer's screen" draggable="false"><i id="dk-mark"></i></div></div>
+      <button id="dk-kb" type="button" aria-pressed="true" aria-label="keys and text box" title="show or hide the keys and the text box"></button><button id="dk-out" type="button" title="zoom out" disabled>−</button><button id="dk-in" type="button" title="zoom in">＋</button></div>
+    <div id="dk-area"><div id="dk-pic"><canvas id="dk-img" role="img" aria-label="this computer's screen" width="0" height="0"></canvas><i id="dk-mark"></i></div></div>
     <div id="dk-bot">
       <div id="dk-msg" role="status" aria-live="polite"></div>
-      <div id="dk-keys"><button type="button" data-k="esc">Esc</button><button type="button" data-k="tab">Tab</button><button type="button" data-k="enter">Enter</button><button type="button" data-k="a" data-m="ctrl" title="select all (Ctrl+A)">Ctrl+A</button><button type="button" data-k="backspace" title="Backspace">⌫</button><button type="button" data-k="c" data-m="ctrl" title="copy on the desktop (Ctrl+C)">Ctrl+C</button><button type="button" data-k="v" data-m="ctrl" title="paste on the desktop (Ctrl+V)">Ctrl+V</button><button type="button" data-k="z" data-m="ctrl" title="undo (Ctrl+Z)">Ctrl+Z</button><button type="button" data-k="c" data-m="ctrl shift" title="copy in a terminal (Ctrl+Shift+C)">Ctrl+Shift+C</button><button type="button" data-k="v" data-m="ctrl shift" title="paste in a terminal (Ctrl+Shift+V)">Ctrl+Shift+V</button><button type="button" data-k="left" title="left">←</button><button type="button" data-k="up" title="up">↑</button><button type="button" data-k="down" title="down">↓</button><button type="button" data-k="right" title="right">→</button><button type="button" data-dy="-3" title="mouse wheel up, at the last tap">Wheel ↑</button><button type="button" data-dy="3" title="mouse wheel down, at the last tap">Wheel ↓</button><button type="button" data-k="ime" title="switch the desktop's input method">IME</button></div>
+      <div id="dk-keys"><button type="button" data-k="esc">Esc</button><button type="button" data-k="tab">Tab</button><button type="button" data-k="enter">Enter</button><button type="button" data-k="backspace" title="Backspace">⌫</button><button id="dk-up" type="button" data-dy="-3" aria-label="scroll up" title="mouse wheel up, at the last tap"></button><button id="dk-down" type="button" data-dy="3" aria-label="scroll down" title="mouse wheel down, at the last tap"></button><button type="button" id="dk-ime" data-k="ime" title="switch the desktop's input method; blue: it is on">IME</button><button id="dk-more" type="button" aria-expanded="false" aria-label="more keys" title="more keys"></button><button type="button" class="x n" data-k="left" title="left">←</button><button type="button" class="x n" data-k="up" title="up">↑</button><button type="button" class="x n" data-k="down" title="down">↓</button><button type="button" class="x n" data-k="right" title="right">→</button><button type="button" class="x" data-k="a" data-m="ctrl" title="select all (Ctrl+A)">Ctrl+A</button><button type="button" class="x" data-k="c" data-m="ctrl" title="copy on the desktop (Ctrl+C)">Ctrl+C</button><button type="button" class="x" data-k="v" data-m="ctrl" title="paste on the desktop (Ctrl+V)">Ctrl+V</button><button type="button" class="x" data-k="z" data-m="ctrl" title="undo (Ctrl+Z)">Ctrl+Z</button><button type="button" class="x" data-k="c" data-m="ctrl shift" title="copy in a terminal (Ctrl+Shift+C)">Ctrl+Shift+C</button><button type="button" class="x" data-k="v" data-m="ctrl shift" title="paste in a terminal (Ctrl+Shift+V)">Ctrl+Shift+V</button></div>
       <div id="dk-row"><input id="dk-text" type="text" maxlength="500" placeholder="Type here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
         <button id="dk-hide" type="button" aria-pressed="false" aria-label="hide what you type" title="what you type shows; tap to hide it"><svg class="hid" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.6 8.5 2 12 2 12s3.5 7 10 7a10.7 10.7 0 0 0 5.4-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg><svg class="see" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button><button id="dk-ent" type="button" aria-pressed="false" title="press Enter after the text">↵</button><button id="dk-send" type="button" class="primary" title="type it on the desktop">Send</button></div>
     </div>
@@ -3311,7 +3352,7 @@ async function loadList() {
   const first = performance.now() < 5000 ? window.firstList : null; window.firstList = null;      // the one the page's head asked for
   try { data = await poll("api/chats", first); }
   catch (e) {
-    if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs
+    if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs, and says why
     if (cfg) { lostList = true; if (!cur) { $("conn").textContent = "Reconnecting…"; $("conn").style.display = "block"; } return; }     // one lost look keeps the list
     lastCardsKey = "";
     $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
@@ -3376,7 +3417,7 @@ function toList() {
   setTimeout(() => { going = false; if (location.href === at) location.replace("#"); }, 500);      // a browser keeps 50 steps: the list may be gone from them
 }
 function route() {
-  noteDepth();
+  noteDepth(); kbdTouch = -1e9;
   const m = location.hash.match(/^#([cg])\/(\w+)$/);
   closeStream(); screenClose();
   deskClose();
@@ -3419,6 +3460,9 @@ const METRO_ICONS = {
   web: METRO_SVG('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'),
   list: METRO_SVG('<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>'),
   tool: METRO_SVG('<path d="M14.5 6.5a4 4 0 0 0 5 5L11 20l-3-3 8.5-8.5"/>'),
+  keys: METRO_SVG('<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>'),
+  wheelUp: METRO_SVG('<path d="M6 12l6-6 6 6M6 18l6-6 6 6"/>'),
+  wheelDown: METRO_SVG('<path d="M6 6l6 6 6-6M6 12l6 6 6-6"/>'),
   sun: METRO_SVG('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: METRO_SVG('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
 };
@@ -3436,7 +3480,8 @@ function drawIcons() {
   put("term", $("remote").querySelector("button"), document.querySelector("#sbhead a button"));
   put("grid", $("stylebtn"), $("sb-style"));
   put("gear", $("setbtn"), $("sb-set"), $("plset"));
-  put("more", $("more")); put("attach", $("attach")); put("back", $("back")); put("send", $("send"));
+  put("more", $("more")); put("attach", $("attach")); put("back", $("back"), $("dk-back")); put("send", $("send"));
+  put("keys", $("dk-kb")); put("wheelUp", $("dk-up")); put("wheelDown", $("dk-down")); put("more", $("dk-more"));
   bell();
 }
 // light or dark, set by the sun / moon button; this browser keeps it.
@@ -3493,22 +3538,122 @@ window.addEventListener("hashchange", route);
 // is seen. Measure from where the page really ends: innerHeight can still be the
 // old height when the page is short already, and the keyboard was taken off twice.
 const vv = window.visualViewport;
+const pageFull = {};            // the tallest this page has been, by its width
+// An iPhone's home screen app: the numbers above are sometimes plain wrong there, in two ways.
+// - Too much hidden: the page is made shorter, and the keyboard comes off again in
+//   visualViewport.height. No keyboard leaves that little to see: take it off the full page once.
+// - Only 68 hidden: iOS counts its bar with the two arrows and the tick, while the whole keyboard
+//   is up. Then no number holds the keyboard's height: use the height it had the last time the
+//   numbers made sense, or a usual keyboard with that bar, whichever is more.
+// Nothing hidden is true, also with the cursor in the box: a screenshot puts the keyboard away and
+// leaves that bar over the page's end. End just above the bar then, never at a keyboard's height.
+// Its tick takes the cursor away, but the bar stays until a keyboard was up again: a fault of iOS.
+// (Letting the box go when the screenshot opens was tried on the phone: the bar stays all the same.)
+// With no text box in use there is no keyboard, whatever the numbers say.
+const PHONE_APP = navigator.standalone === true && Math.min(screen.width, screen.height) <= 500;      // an iPad's window can be any height
+const KBD_BAR = 68;
+const kbdKnown = (() => { try { return JSON.parse(localStorage.getItem("tabit-kbd")) || {}; } catch (_) { return {}; } })();     // keyboard height, by the page's width
+const textBox = (e) => !!e && (e.tagName === "TEXTAREA" || e.tagName === "INPUT" && /^(text|search|password|email|url|tel|number)$/.test(e.type));
+const keep = (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* full: the next one may fit */ } };
+// kbdHand: a finger or a letter was in the box, so its keyboard was really asked for (a focus()
+// from code can come without one). kbdTouch: the last touch; iOS sends no click for a tap that puts
+// the cursor in a box. kbdAt: when the box got the cursor. kbdUsed: the height in use, 0 before
+// there was one. kbdLow: since when too little is hidden. kbdWas, kbdSince: what is hidden, and
+// since when. kbdGone: when the keyboard went away and left the cursor. kbdLeft: its bar is still there.
+let kbdHand = false, kbdTouch = -1e9, kbdAt = 0, kbdLow = 0, kbdUsed = 0, kbdWas = 0, kbdSince = 0, kbdT = 0, kbdGone = 0, kbdLeft = false;
+function seenHeight(page) {
+  // in the first moments the page still finds its size: until a box is in use, what it was before is forgotten
+  const box = textBox(document.activeElement), first = PHONE_APP && !box && performance.now() < 1500;
+  const h = vv.height * vv.scale, full = pageFull[page.width] = first ? page.height : Math.max(pageFull[page.width] || 0, page.height);
+  const wide = page.width > full, most = full * (wide ? .8 : .55), hid = full - h, none = hid < KBD_BAR / 2;
+  if (!PHONE_APP || !box) return PHONE_APP && kbdLeft && none && Math.abs(vv.scale - 1) < 0.01 ? full - KBD_BAR : vv.height;
+  if (hid > most) {
+    const gone = full - page.height, in2 = page.height - h;
+    return Math.min(page.height, full - (gone > 100 ? Math.max(gone, in2) : in2 / 2)) / vv.scale;
+  }
+  const now = performance.now();
+  if (hid >= full * (wide ? .3 : .2)) {
+    kbdLow = kbdGone = 0; kbdUsed = hid; kbdLeft = false;
+    if (kbdWas !== hid) { kbdWas = hid; kbdSince = now; }
+    // a height to remember stayed for a while: not one the keyboard slid through
+    if (kbdHand && now - kbdSince > 900 && hid <= full * (wide ? .7 : .5) && Math.abs(vv.scale - 1) < 0.01 && kbdKnown[page.width] !== Math.round(hid)) {
+      kbdKnown[page.width] = Math.round(hid); keep("tabit-kbd", JSON.stringify(kbdKnown));
+    }
+    return vv.height;
+  }
+  if (none && kbdUsed) {                                       // it was up and is gone, its bar is not
+    if (kbdUsed !== KBD_BAR) { kbdGone = now; kbdHand = false; }       // up again only after a new touch or letter
+    kbdLow = 0; kbdUsed = KBD_BAR;
+  }
+  else {
+    if (!kbdHand) return vv.height;
+    kbdLow = kbdLow || now;
+    const wait = Math.max(kbdLow, kbdAt + 300) + 300 - now;     // the keyboard may still slide up, or change to another one
+    if (wait > 0) {
+      clearTimeout(kbdT); kbdT = setTimeout(fitKbd, wait + 10);
+      if (!kbdUsed) return vv.height;
+    } else kbdUsed = none ? KBD_BAR : Math.min(Math.max(kbdKnown[page.width] || 0, full * (wide ? .5 : .4) + KBD_BAR), most);
+  }
+  return Math.min(page.height, full - kbdUsed) / vv.scale;
+}
 function fitKbd() {
   const page = document.documentElement.getBoundingClientRect(), s = document.documentElement.style;
-  const kb = page.bottom - (vv.offsetTop + vv.height);        // how much of the page is out of sight
+  const seen = seenHeight(page), fixed = seen !== vv.height;
+  // where the seen part starts. The iPhone's app gives the same slide twice: in offsetTop and in page.top
+  const top = fixed ? vv.pageTop + page.top : vv.offsetTop;
+  const kb = page.bottom - (top + seen);                      // how much of the page is out of sight
   const typing = [$("composer"), $("dk-bot")].some((x) => x && x.contains(document.activeElement));     // the Desktop's box too
-  const up = typing ? kb > 2 : kb >= 50 && Math.abs(vv.scale - 1) < 0.01;
-  s.setProperty("--kbt", up ? `${Math.max(0, vv.offsetTop - page.top)}px` : "0px");
+  const up = fixed || (typing ? kb > 2 : kb >= 50 && Math.abs(vv.scale - 1) < 0.01 && (!PHONE_APP || textBox(document.activeElement)));
+  s.setProperty("--kbt", up ? `${Math.max(0, top - page.top)}px` : "0px");
   s.setProperty("--kbb", up ? `${kb}px` : "0px");
   document.body.classList.toggle("kbup", up);
 }
 if (vv) {
   vv.addEventListener("resize", fitKbd); vv.addEventListener("scroll", fitKbd);
   new ResizeObserver(fitKbd).observe(document.documentElement);       // the page got shorter or taller; its padding does not count
-  // iOS can send its last resize while the keyboard is still sliding up, so the
-  // page measured a half-open keyboard and stayed under it: measure again once it settles
-  document.addEventListener("focusin", () => { for (const t of [150, 400, 800]) setTimeout(fitKbd, t); });
-  document.addEventListener("focusout", () => setTimeout(fitKbd, 400));
+  // iOS can send its last resize while the keyboard is still sliding up, or change a size
+  // with no event at all: measure again once it settles, then every second while a box has the cursor
+  let look = 0;
+  document.addEventListener("focusin", () => { kbdAt = performance.now(); kbdHand = kbdAt - kbdTouch < 1000; kbdLow = kbdWas = kbdGone = 0; kbdUsed = kbdLeft ? KBD_BAR : 0; for (const t of [150, 400, 800]) setTimeout(fitKbd, t); clearInterval(look); look = setInterval(fitKbd, 1000); });
+  document.addEventListener("focusout", () => {
+    if (kbdGone && performance.now() - kbdGone > 300) kbdLeft = true;       // sooner: the keyboard is just being closed
+    kbdHand = false; kbdGone = 0; clearInterval(look); for (const t of PHONE_APP ? [0, 400] : [400]) setTimeout(fitKbd, t);
+  });
+}
+if (vv && PHONE_APP) {
+  for (const k of ["pointerdown", "click"]) document.addEventListener(k, (e) => { if (e.isTrusted) kbdTouch = performance.now(); }, true);      // in the box, or on Reply and the like, which put the cursor there
+  const hand = (e) => { if (e.isTrusted && !kbdHand && e.target === document.activeElement && textBox(e.target)) { kbdHand = true; fitKbd(); } };
+  for (const k of ["pointerdown", "click", "input", "compositionstart"]) document.addEventListener(k, hand, true);
+  // Leaving the app with the keyboard up is what upsets the numbers: iOS brings the keyboard back
+  // later by itself and tells the page nothing true. So let the box go; a tap starts afresh.
+  // (Not in a sheet: there a box that is let go saves what is half typed.)
+  document.addEventListener("visibilitychange", () => {
+    const e = document.activeElement;
+    if (textBox(e) && !$("sheet").contains(e)) e.blur();
+    if (kbdLeft) { kbdLeft = false; fitKbd(); }
+  });
+}
+// A home screen app keeps its page for days, so a repair would never reach the phone: when it
+// comes back to the front and tabit has a newer page, load that. Not while anything is half
+// done, and not when the answer is slow: then somebody reads already.
+if (PHONE_APP) {
+  let tag = "", askedAt = 0;
+  const ask = async () => { const r = await fetch(location.pathname, { cache: "no-cache" }); r.body?.cancel(); return r.ok ? r.headers.get("ETag") || "" : ""; };
+  const busy = () => {
+    const box = $("msgs"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+    return sending || uploads || replyTo || deskOn || planEditing !== null || $("plnew").classList.contains("on") || $("sheet").classList.contains("on") || $("viewer").open ||
+      cur && (!low || cur.out && cur.out.length || $("text").value !== (localStorage.getItem("draft:" + cur.id) || "")) || document.querySelector(".ask:not(.closed) .opts .on") ||
+      [...document.querySelectorAll("textarea, input")].some((e) => textBox(e) && (e === document.activeElement || e !== $("text") && e.value !== e.defaultValue && e.offsetParent));
+  };
+  setTimeout(() => ask().then((t) => { tag = t; }).catch(() => {}), 4000);
+  document.addEventListener("visibilitychange", async () => {
+    const at = performance.now();
+    if (document.hidden || at - askedAt < 30000) return;
+    askedAt = at;
+    const t = await ask().catch(() => "");
+    if (!tag) tag = t;
+    else if (t && t !== tag && performance.now() - at < 2000 && !document.hidden && !busy()) location.reload();
+  });
 }
 $("back").onclick = toList;
 $("q").addEventListener("input", () => (cfg ? renderList(cfg) : loadList()));       // what is here already: no asking
@@ -3517,12 +3662,14 @@ $("setbtn").onclick = $("sb-set").onclick = () => openTabitSettings(sheet, close
 
 // --- the Desktop (#d): this computer's whole screen as a picture; a tap clicks, the box types.
 // It wakes no AI and posts nothing into a chat. The state is asked once at load and once per
-// open; the picture is asked about once a second only while the view is open and the page is seen.
+// open. While the view is open and the page is seen, one question at a time waits at the server for
+// a change, and the answer holds only the parts of the screen that changed.
 // What is typed is a secret: it goes only into the POST body, never into storage or the console.
-let deskOn = false, deskRun = false, deskGen = 0, deskT = 0, deskT2 = 0, deskBusy = false, deskWant = false, deskAbort = null;
-let deskHash = "", deskW = 0, deskUrl = "", deskZoom = 1, deskLast = null, deskQ = Promise.resolve(), deskFrameErr = false;
+let deskOn = false, deskRun = false, deskGen = 0, deskT = 0, deskAbort = null, deskHave = "";      // deskHave: the picture shown
+let deskLast = null, deskQ = Promise.resolve(), deskFrameErr = false;
 let deskPt = null, deskTap = null, deskPtr = "", deskMarkT = 0;
-const DESK_WIDTHS = [640, 960, 1280, 1920];
+let deskIme = "", deskHere = false, deskPending = 0;       // the input method; this page is open on that very computer; inputs on their way
+let deskScr = [16, 9], deskAuto = true, deskKeysOn = null; // the screen's size; nobody zoomed yet; the keys were shown or hidden by hand
 // state: 200 with ok:true shows the entry; a 404 or 403 (an older server, or typing off) hides it
 async function deskCheck() {
   let st = null;
@@ -3531,12 +3678,22 @@ async function deskCheck() {
   return st;
 }
 deskCheck();
+fetch("api/kb/state").then((r) => { $("kbbtn").hidden = !r.ok; }, () => {});      // the notes (kb.html), when they are on
 $("deskbtn").onclick = (e) => { e.stopPropagation(); location.hash = "#d"; };      // not a Chats/Groups tab
 $("dk-back").onclick = toList;
 function deskSay(text, kind) { $("dk-msg").textContent = text || ""; $("dk-msg").className = text ? kind || "" : ""; }
 function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = text; $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
-function deskSize(w, h) { if (w > 0 && h > 0) $("dk-pic").style.aspectRatio = `${w} / ${h}`; }
-const deskImeHint = (ime) => (ime && !String(ime).startsWith("xkb:") ? `Desktop input method: ${ime}. Text you send is pasted, so it comes out right. For a password with the eye closed, tap IME first.` : "");
+function deskSize(w, h) {
+  if (!(w > 0 && h > 0) || (w === deskScr[0] && h === deskScr[1])) return;
+  deskScr = [w, h]; $("dk-pic").style.aspectRatio = `${w} / ${h}`;
+  deskRoom();
+}
+// the IME key is blue while an input method is on. Text is pasted then, so only a hidden one needs a word
+function deskImeIs(ime) { deskIme = ime && !String(ime).startsWith("xkb:") ? String(ime) : ""; $("dk-ime").classList.toggle("on", !!deskIme); }
+function deskImeHint() {
+  const say = deskIme && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
+  if (say || $("dk-msg").className === "ime") deskSay(say, "ime");
+}
 async function openDesk() {
   if (wide.matches) {                      // the list stays beside it
     if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
@@ -3545,96 +3702,92 @@ async function openDesk() {
   cur = null;
   $("list").classList.remove("on"); $("talk").classList.remove("on"); $("desk").classList.add("on");
   deskOn = true; deskRun = false; const gen = ++deskGen;
+  deskKeys(); deskRoom();
   deskSay(""); deskLive("…"); deskFrameErr = false;
   const st = await deskCheck();
   if (gen !== deskGen) return;             // closed meanwhile
   if (!st) { location.hash = ""; return; }  // no Desktop on this server
   if (!st.ok) { deskSay(st.why || "The desktop is not available.", "err"); deskLive("off"); return; }
   deskSize(st.w, st.h);
-  deskSay(deskImeHint(st.ime));
-  deskZoomTo(deskZoom, true);
+  deskImeIs(st.ime); deskImeHint(); deskHere = st.here === true;
   deskRun = true; deskFrame();
 }
 function deskStop() {
-  deskGen++; clearTimeout(deskT); clearTimeout(deskT2); deskT = deskT2 = 0; deskBusy = deskWant = false;
+  deskGen++; clearTimeout(deskT); deskT = 0;
   if (deskAbort) { deskAbort.abort(); deskAbort = null; }
-  clearTimeout(deskPt && deskPt.timer); deskPt = null;          // a tap that still waits is given up
-  if (deskTap) { clearTimeout(deskTap.timer); deskTap = null; }
+  deskCancel(); deskTap = null;
 }
 function deskClose() {
   if (!deskOn) return;
   deskOn = deskRun = false; deskStop();
   $("desk").classList.remove("on");
-  $("dk-img").removeAttribute("src");
-  if (deskUrl) URL.revokeObjectURL(deskUrl);
-  deskUrl = ""; deskHash = ""; deskW = 0;
+  $("dk-img").width = $("dk-img").height = 0; deskHave = "";      // nothing of the screen stays here
   $("dk-text").value = ""; $("dk-text").blur();        // the secret does not wait in the box
 }
 function deskHide(on) {
   $("dk-hide").setAttribute("aria-pressed", on ? "true" : "false");
   $("dk-text").type = on ? "password" : "text";
   $("dk-hide").title = on ? "what you type is hidden; tap to see it" : "what you type shows; tap to hide it";
+  deskImeHint();
 }
-function deskLater(ms) { clearTimeout(deskT); deskT = setTimeout(deskFrame, ms); }
-// after a click or a key: look again soon, and once more when the screen has settled
-function deskSoon() {
-  if (!deskOn) return;
-  deskLater(200);
-  clearTimeout(deskT2); deskT2 = setTimeout(() => deskLater(0), 800);
-}
-// the picture width to ask for: what is shown, in device pixels, rounded up to a step
-function deskWidth() {
-  const need = Math.ceil($("dk-pic").clientWidth * (window.devicePixelRatio || 1));
-  return DESK_WIDTHS.find((w) => w >= need) || DESK_WIDTHS[DESK_WIDTHS.length - 1];
-}
-// one picture at a time; a 204 keeps the one shown
+// One question at a time. The server answers when the screen changed, right after a click or a key and
+// else about once a second, or after DESK_WAIT_MS with "nothing new" (204).
+const DESK_WAIT_MS = 10000;
 async function deskFrame() {
-  deskT = 0;
+  clearTimeout(deskT); deskT = 0;
   if (!deskRun || document.hidden) return;
-  if (deskBusy) { deskWant = true; return; }
-  const gen = deskGen, t0 = Date.now(), w = deskWidth();
-  if (w !== deskW) { deskW = w; deskHash = ""; }     // a new size: a new picture, not a 204
-  deskBusy = true; deskAbort = new AbortController();
-  let wait = 1000, url = "";
+  const gen = deskGen, t0 = Date.now(), stop = deskAbort = new AbortController();
+  let limit = 0;                            // a line that died says nothing
+  const alive = (ms) => { clearTimeout(limit); limit = setTimeout(() => stop.abort(), ms); };
+  alive(DESK_WAIT_MS + 10000);
+  let next = 0;
   try {
-    const res = await fetch(`api/desk/frame?w=${w}&have=${encodeURIComponent(deskHash)}`, { signal: deskAbort.signal, cache: "no-store" });
-    if (gen !== deskGen) return;
-    if (res.status === 200 || res.status === 204) {
-      const size = /^(\d+)x(\d+)$/.exec(res.headers.get("X-Desk-Size") || "");
-      if (size) deskSize(+size[1], +size[2]);
-      if (res.status === 200) {
-        url = URL.createObjectURL(await res.blob());
-        const pic = new Image(); pic.src = url;
-        await pic.decode().catch(() => {});            // swap in a picture that is ready: no blink
-        if (gen !== deskGen) return;
-        $("dk-img").src = url;
-        if (deskUrl) URL.revokeObjectURL(deskUrl);
-        deskUrl = url; url = "";
-        deskHash = res.headers.get("X-Desk-Hash") || "";
-      }
-      if (deskFrameErr) { deskFrameErr = false; deskSay(""); }
-      deskLive("live", "ready");
-    } else {
+    const res = await fetch(`api/desk/live?have=${encodeURIComponent(deskHave)}&wait=${DESK_WAIT_MS}`, { signal: stop.signal, cache: "no-store" });
+    if (res.status === 200) await deskDraw(res, gen, () => alive(10000));     // a slow line may take its time
+    else if (res.status !== 204) {
       const out = await res.json().catch(() => ({}));
       if (gen !== deskGen) return;
-      deskFrameErr = true; deskSay(out.error || `HTTP ${res.status}`, "err"); deskLive("stopped", "exited"); wait = 3000;
+      deskFrameErr = true; deskSay(out.error || `HTTP ${res.status}`, "err"); deskLive("stopped", "exited"); next = 3000;
+    }
+    if (gen !== deskGen) return;
+    if (!next) {
+      if (deskFrameErr) { deskFrameErr = false; deskSay(""); }
+      deskLive("live", "ready");
+      if (res.status === 204) next = Math.max(0, 300 - (Date.now() - t0));   // never a busy loop
     }
   } catch (_e) {
     if (gen !== deskGen) return;
-    deskLive("offline", "waiting"); wait = 3000;
-  } finally {
-    if (url) URL.revokeObjectURL(url);
-    if (gen === deskGen) { deskBusy = false; deskAbort = null; }
+    deskHave = "";                         // what is shown may be half new: ask for all of it
+    deskLive("offline", "waiting"); next = 3000;
+  } finally { clearTimeout(limit); }
+  deskT = setTimeout(deskFrame, next);
+}
+// Draw the parts, all in one go. X-Desk-Parts: "x,y,w,h,bytes;..." and the JPEGs one after another
+async function deskDraw(res, gen, alive) {
+  const [w, h] = res.headers.get("X-Desk-Size").split("x").map(Number);
+  const map = res.headers.get("X-Desk-Parts").split(";").map((p) => p.split(",").map(Number));
+  const body = new Uint8Array(map.reduce((n, p) => n + p[4], 0)), from = res.body.getReader();
+  let at = 0;
+  for (let c; alive(), !(c = await from.read()).done; at += c.value.length) body.set(c.value, at);
+  at = 0;
+  const parts = await Promise.all(map.map(async ([x, y, , , n]) =>
+    ({ x, y, pic: await createImageBitmap(new Blob([body.subarray(at, at += n)], { type: "image/jpeg" })) })));
+  const c = $("dk-img");
+  if (gen === deskGen) {
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext("2d");
+    for (const p of parts) g.drawImage(p.pic, p.x, p.y);
+    deskHave = res.headers.get("X-Desk-Id"); deskSize(w, h);
   }
-  if (!deskRun || document.hidden) return;
-  const next = deskWant ? 0 : Math.max(300, wait - (Date.now() - t0));
-  deskWant = false;
-  if (!deskT) deskLater(next);
+  for (const p of parts) p.pic.close();
 }
 document.addEventListener("visibilitychange", () => {
   if (!deskRun) return;
-  if (document.hidden) { deskStop(); deskLive("paused", "waiting"); } else deskFrame();
+  if (document.hidden) { deskStop(); deskLive("paused", "waiting"); } else deskAll();
 });
+// ask for the whole picture: a browser may have thrown the drawn one away
+function deskAll() { if (deskRun && !document.hidden) { deskStop(); deskHave = ""; deskFrame(); } }
+$("dk-img").addEventListener("contextrestored", deskAll);
 // input, one POST at a time and in order; an error shows in the view.
 // A tap must never land late, on a screen that has changed since: each POST has a time
 // limit, and one that waited too long behind another (or until the view was left) is dropped.
@@ -3644,7 +3797,10 @@ let deskCut = 0;                          // inputs asked up to this moment are 
 // were made for a screen that is not there any more (a password must not go to another window).
 function deskFail(text, kind) { deskCut = Date.now(); if (deskOn) deskSay(text, kind); }
 function deskPost(path, body) {
+  if (!deskRun) return Promise.resolve(null);
+  if (deskHere) { deskSay("This is the very computer you see: use its own mouse and keys.", "warn"); return Promise.resolve(null); }
   const at = Date.now(), gen = deskGen;
+  deskPending++;
   const run = deskQ.then(async () => {
     if (at <= deskCut) return null;
     if (gen !== deskGen) { deskFail("Not sent: you had left this page.", "warn"); return null; }
@@ -3658,28 +3814,80 @@ function deskPost(path, body) {
       // 409: nothing was typed, so the text goes back into the box
       if (res.status === 409 && path === "type" && gen === deskGen && !$("dk-text").value) $("dk-text").value = body.text;
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+      if (deskOn && /err|warn/.test($("dk-msg").className) && !deskFrameErr) deskSay("");        // it works again
     } catch (e) {
       out = null;
       deskFail(e.name === "AbortError" ? "No answer from the computer. It may have got that or not: look at the screen first." : e.message, "err");
     } finally { clearTimeout(limit); }
-    if (gen === deskGen) deskSoon();
     return out;
   });
-  deskQ = run;
+  deskQ = run.finally(() => { deskPending--; });
   return run;
 }
-// zoom 1x (the width), 2x, 3x, keeping the middle of what is shown
-function deskZoomTo(z, keep) {
-  z = Math.max(1, Math.min(3, z));
-  const a = $("dk-area"), p = $("dk-pic");
-  const cx = (a.scrollLeft + a.clientWidth / 2) / (p.offsetWidth || 1), cy = (a.scrollTop + a.clientHeight / 2) / (p.offsetHeight || 1);
-  deskZoom = z; p.style.width = z * 100 + "%";
-  if (!keep) { a.scrollLeft = cx * p.offsetWidth - a.clientWidth / 2; a.scrollTop = cy * p.offsetHeight - a.clientHeight / 2; }
-  $("dk-out").disabled = z <= 1; $("dk-in").disabled = z >= 3;
-  if (!keep && deskOn && deskWidth() !== deskW) deskLater(0);     // a sharper picture for the new size
+// The picture's width in px. "whole" shows all of the screen; "fill" fills an upright phone from top
+// to bottom, so the letters can be read and a finger moves it sideways.
+function deskFit() {
+  const a = $("dk-area"), r = deskScr[0] / deskScr[1], w = a.clientWidth, h = a.clientHeight;
+  const whole = Math.max(1, Math.floor(Math.min(w, h * r))), fill = Math.ceil(Math.max(w, h * r));
+  return { whole, fill: fill > whole * 1.25 ? fill : whole, max: Math.max(whole, deskScr[0] * 1.5), upright: h > w };
 }
-$("dk-out").onclick = () => deskZoomTo(deskZoom - 1);
-$("dk-in").onclick = () => deskZoomTo(deskZoom + 1);
+// make the picture `px` wide, with the point (fx, fy) of it (0..1) under the page's point (x, y)
+function deskPlace(px, fx, fy, x, y) {
+  const a = $("dk-area"), p = $("dk-pic"), r = a.getBoundingClientRect(), f = deskFit();
+  px = Math.max(f.whole, Math.min(f.max, px));
+  p.style.width = px + "px";
+  a.scrollLeft = fx * px - (x - r.left); a.scrollTop = fy * px * deskScr[1] / deskScr[0] - (y - r.top);
+  $("dk-out").disabled = px <= f.whole + 1; $("dk-in").disabled = px >= f.max - 1;
+}
+// the same, keeping what is at a point of the page (its middle when none is given) where it is
+function deskZoomTo(px, x, y) {
+  const r = $("dk-area").getBoundingClientRect(), b = $("dk-pic").getBoundingClientRect();
+  x = x ?? r.left + r.width / 2; y = y ?? r.top + r.height / 2;
+  deskPlace(px, (x - b.left) / (b.width || 1), (y - b.top) / (b.height || 1), x, y);
+}
+const deskPx = () => $("dk-pic").getBoundingClientRect().width;
+$("dk-out").onclick = () => { const f = deskFit(), w = deskPx(); deskAuto = false; deskZoomTo(w <= f.fill * 1.01 ? f.whole : Math.max(f.fill, w / 1.5)); };
+$("dk-in").onclick = () => { const f = deskFit(), w = deskPx(); deskAuto = false; deskZoomTo(w < f.fill * 0.99 ? f.fill : w * 1.5); };
+// the room for the picture changed: a turned phone, the keys, the keyboard. A zoom made by hand stays;
+// while the keyboard is up the size stays too, and the last tap is kept in sight
+let deskRoomH = 0;
+function deskRoom() {
+  const a = $("dk-area"); if (!deskOn || !a.clientHeight) return;
+  const f = deskFit(), less = a.clientHeight < deskRoomH - 80, typing = $("dk-bot").contains(document.activeElement) && matchMedia("(pointer: coarse)").matches;
+  deskRoomH = a.clientHeight;
+  if (typing) {
+    const r = a.getBoundingClientRect();
+    if (less && deskLast) deskPlace(deskPx(), deskLast.x, deskLast.y, r.left + r.width / 2, r.top + r.height / 2); else deskZoomTo(deskPx());
+  } else deskZoomTo(deskAuto ? (f.upright ? f.fill : f.whole) : deskPx());
+}
+new ResizeObserver(deskRoom).observe($("dk-area"));
+// the keys and the box: there at first, except on a phone on its side, where the picture needs the room
+const deskShort = matchMedia("(max-height: 520px) and (min-width: 600px)");
+function deskKeys(on) {
+  if (on !== undefined) deskKeysOn = on;
+  const show = deskKeysOn ?? !deskShort.matches;
+  $("desk").classList.toggle("nokeys", !show); $("dk-kb").setAttribute("aria-pressed", show ? "true" : "false");
+}
+deskShort.addEventListener("change", () => { if (!$("dk-bot").contains(document.activeElement)) deskKeysOn = null; deskKeys(); });
+$("dk-kb").addEventListener("mousedown", (e) => e.preventDefault());
+$("dk-kb").onclick = () => deskKeys($("dk-kb").getAttribute("aria-pressed") !== "true");
+// two fingers zoom and move the picture; the page itself never zooms, fitKbd reads its scale
+let deskPinch = null;
+const deskTwo = (e) => { const [a, b] = e.touches; return { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 }; };
+$("dk-area").addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 2) { deskPinch = null; return; }
+  if (e.cancelable) e.preventDefault();
+  const t = deskTwo(e), b = $("dk-pic").getBoundingClientRect();
+  deskPinch = { d: t.d, w: b.width, fx: (t.x - b.left) / b.width, fy: (t.y - b.top) / b.height };
+}, { passive: false });
+$("dk-area").addEventListener("touchmove", (e) => {
+  if (!deskPinch || e.touches.length !== 2) return;
+  if (e.cancelable) e.preventDefault();
+  const t = deskTwo(e); deskAuto = false;
+  deskPlace(deskPinch.w * t.d / deskPinch.d, deskPinch.fx, deskPinch.fy, t.x, t.y);
+}, { passive: false });
+for (const ev of ["touchend", "touchcancel"]) $("dk-area").addEventListener(ev, () => { deskPinch = null; });
+$("dk-area").addEventListener("gesturestart", (e) => e.preventDefault());      // Safari's own zoom
 // where a point of the page falls on the whole screen, 0..1; null off the picture
 function deskAt(cx, cy) {
   const r = $("dk-pic").getBoundingClientRect();
@@ -3695,12 +3903,12 @@ function deskClick(p, button, count) {
   clearTimeout(deskMarkT); deskMarkT = setTimeout(() => m.classList.remove("on"), 1000);
   deskPost("tap", { x: p.x, y: p.y, button, count });
 }
-// a tap clicks, two quick taps double-click, a still press of 500 ms right-clicks;
-// a drag or a scroll clicks nothing
+// a tap clicks at once, a second quick one makes it a double click (the server knows the first was
+// sent), a still press of 500 ms right-clicks; a drag or a scroll clicks nothing
 function deskCancel() { if (deskPt) { clearTimeout(deskPt.timer); deskPt = null; } }
 $("dk-pic").addEventListener("pointerdown", (e) => {
   deskPtr = e.pointerType;
-  if (!e.isPrimary) { deskCancel(); if (deskTap) { clearTimeout(deskTap.timer); deskTap = null; } return; }    // two fingers click nothing
+  if (!e.isPrimary) { deskCancel(); deskTap = null; return; }    // two fingers click nothing
   if (e.button !== 0) return;
   deskCancel();
   const pt = { x: e.clientX, y: e.clientY, p: deskAt(e.clientX, e.clientY) };
@@ -3719,16 +3927,11 @@ $("dk-pic").addEventListener("pointerup", (e) => {
   if (!deskPt || !e.isPrimary) return;
   const p = deskPt.p; deskCancel();
   if (!p) return;
-  if (deskTap) {
-    clearTimeout(deskTap.timer);
-    const first = deskTap; deskTap = null;
-    const r = $("dk-pic").getBoundingClientRect();
-    if (Math.hypot((p.x - first.p.x) * r.width, (p.y - first.p.y) * r.height) < 30) { deskClick(first.p, 1, 2); return; }
-    deskClick(first.p, 1, 1);
-  }
-  const tap = { p };
-  tap.timer = setTimeout(() => { if (deskTap === tap) { deskTap = null; deskClick(p, 1, 1); } }, 260);
-  deskTap = tap;
+  const r = $("dk-pic").getBoundingClientRect(), first = deskTap;
+  deskTap = null;
+  if (first && Date.now() - first.t < 350 && Math.hypot((p.x - first.p.x) * r.width, (p.y - first.p.y) * r.height) < 30) { deskClick(first.p, 1, 2); return; }
+  deskTap = { p, t: Date.now() };
+  deskClick(p, 1, 1);
 });
 for (const ev of ["pointercancel", "pointerleave"]) $("dk-pic").addEventListener(ev, deskCancel);
 $("dk-area").addEventListener("scroll", deskCancel, { passive: true });
@@ -3742,9 +3945,64 @@ $("desk").addEventListener("contextmenu", (e) => {
 $("dk-keys").addEventListener("mousedown", (e) => e.preventDefault());     // the box keeps focus (and the keyboard)
 $("dk-keys").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.id === "dk-more") { b.setAttribute("aria-expanded", $("dk-keys").classList.toggle("all") ? "true" : "false"); return; }
   if (b.dataset.dy) { const p = deskLast || { x: 0.5, y: 0.5 }; deskPost("scroll", { x: p.x, y: p.y, dy: +b.dataset.dy }); return; }
-  deskPost("key", { key: b.dataset.k, mods: b.dataset.m ? b.dataset.m.split(" ") : [] }).then((out) => { if (out && typeof out.ime === "string" && out.ime) deskSay(deskImeHint(out.ime)); });
+  deskKey(b.dataset.k, b.dataset.m ? b.dataset.m.split(" ") : []);
 };
+function deskKey(key, mods) {
+  return deskPost("key", { key, mods }).then((out) => {
+    if (!out || typeof out.ime !== "string") return;
+    deskImeIs(out.ime); deskImeHint();
+  });
+}
+// A PC's wheel turns the desktop's wheel under the pointer; Ctrl and the wheel zooms the picture,
+// Shift and the wheel moves it. Not on the very computer shown: its own wheel and keys would come back.
+let deskWheel = 0, deskWheelAt = null, deskWheelBusy = false;
+$("dk-pic").addEventListener("wheel", (e) => {
+  if (e.ctrlKey) { e.preventDefault(); deskAuto = false; deskZoomTo(deskPx() * Math.exp(-e.deltaY / 400), e.clientX, e.clientY); return; }
+  if (e.shiftKey || deskHere || !deskRun || !e.deltaY) return;
+  e.preventDefault();
+  const d = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+  deskWheel = deskWheel * d < 0 ? d : deskWheel + d;
+  deskWheelAt = deskAt(e.clientX, e.clientY) || deskWheelAt;
+  if (deskWheelAt) deskRoll();
+}, { passive: false });
+async function deskRoll() {
+  if (deskWheelBusy) return;                 // what turns meanwhile goes with the next one
+  deskWheelBusy = true;
+  try {
+    for (let n; deskOn && (n = Math.trunc(deskWheel / 100)); ) {
+      n = Math.max(-10, Math.min(10, n)); deskWheel -= n * 100;
+      if (!await deskPost("scroll", { ...deskWheelAt, dy: n })) deskWheel = 0;
+    }
+  } finally { deskWheelBusy = false; }
+}
+// A PC's keyboard, once the picture was clicked: Enter, arrows, Ctrl+C ... go to the desktop, letters go
+// into the box (so an input method here works, and the text is sent whole). So the box has the cursor all
+// along: an input method would miss the first letter typed anywhere else. While the box holds text, the keys
+// are the box's. A key without a name for the server (F5, ...) stays with the browser.
+const DESK_KEYS = { Enter: "enter", Tab: "tab", Escape: "esc", Backspace: "backspace", Delete: "delete", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Home: "home", End: "end", PageUp: "pgup", PageDown: "pgdn" };
+const deskPc = !matchMedia("(pointer: coarse)").matches;
+const deskPic = (on) => $("desk").classList.toggle("pic", on);
+if (deskPc) $("dk-area").tabIndex = 0;
+$("dk-area").addEventListener("mousedown", (e) => {
+  if (!deskPc || deskHere || !deskRun || !e.target.closest("#dk-pic")) return;
+  e.preventDefault();
+  if ($("desk").classList.contains("nokeys")) $("dk-area").focus(); else { $("dk-text").focus(); deskPic(true); }
+});
+$("dk-text").addEventListener("mousedown", () => deskPic(false));
+$("dk-text").addEventListener("blur", (e) => { if (document.activeElement !== e.target) deskPic(false); });     // not when only the window lost the focus
+function deskPcKey(e) {
+  if (e.isComposing || e.metaKey || deskHere || !deskRun) return;
+  const altGr = e.getModifierState("AltGraph"), box = e.currentTarget === $("dk-text");
+  if (e.key.length === 1 && (altGr || !(e.ctrlKey || e.altKey)) || e.key === "Process") { if (!box) { deskKeys(true); $("dk-text").focus(); deskPic(true); } return; }
+  const key = DESK_KEYS[e.key] || (/^[ -~]$/.test(e.key) ? e.key.toLowerCase() : "");
+  if (!key) return;
+  e.preventDefault();
+  if (e.repeat && (deskPending || key === "enter")) return;       // a held key goes as fast as the line allows; Enter once
+  deskKey(key, [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift"].filter(Boolean));
+}
+$("dk-area").addEventListener("keydown", deskPcKey);
 const deskPressed = (id) => $(id).getAttribute("aria-pressed") === "true";
 for (const id of ["dk-hide", "dk-ent"]) {
   $(id).addEventListener("mousedown", (e) => e.preventDefault());
@@ -3756,6 +4014,7 @@ for (const id of ["dk-hide", "dk-ent"]) {
 async function deskType() {
   const box = $("dk-text"), text = box.value, enter = deskPressed("dk-ent"), hidden = deskPressed("dk-hide"), gen = deskGen;
   if (!text && !enter) return;
+  if (!deskRun || deskHere) { deskPost(); return; }      // it says why; the text stays
   box.value = "";
   if (text) {
     const out = await deskPost("type", { text, hidden });
@@ -3771,8 +4030,16 @@ async function deskType() {
 }
 $("dk-send").addEventListener("mousedown", (e) => e.preventDefault());
 $("dk-send").onclick = deskType;
+let deskHeld = false;                     // the key held now went to the desktop from its first press
 $("dk-text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !ime(e)) { e.preventDefault(); deskType(); }
+  if (ime(e)) return;
+  const go = $("desk").classList.contains("pic") && !e.target.value;
+  if (!e.repeat) deskHeld = go;
+  if (go) { if (deskHeld) deskPcKey(e); else e.preventDefault(); return; }       // a Backspace held to empty the box stops there
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (e.repeat) return;                    // held a little long: the first one sent the text
+  if (e.target.value || deskPressed("dk-ent") || !deskPc) deskType(); else deskKey("enter", []);
 });
 
 // --- the planner (#p): your own to-dos and dates in one file; a chat you pick keeps it
@@ -4001,6 +4268,16 @@ const priOpts = (pick) => Object.entries(PRI).map(([k, v]) => `<option value="${
 // an item's card, opened in place in the list: its words, date and time, on
 // hold, the description, the comments. While it is open the list is not
 // drawn again (that would take what is typed); it is when the card closes.
+// The comments of an item or a sub-item; `open` is the one being changed
+function planNotes(notes, open = -1) {
+  return `<div class="pl-talk"><label>Comments${notes.length ? ` (${notes.length})` : ""}</label><div class="pl-notes">` + (notes.map((n, k) =>
+    `<div class="pl-note" data-k="${k}"><div class="hint"><span>${esc(n.who || "")} ${esc(n.at || "")}</span>` +
+    `<button type="button" class="plx pl-nb" data-do="open" title="change this comment">${METRO_ICONS.pen}</button>` +
+    `<button type="button" class="plx pl-nb" data-do="notedelete" title="delete this comment">${CTX_ICONS.trash}</button></div>` +
+    (k === open ? `<textarea class="pl-say" rows="1" maxlength="8000" aria-label="the comment" enterkeyhint="done">${esc(n.text)}</textarea>` +
+      `<div class="acts"><button type="button" data-do="shut">Cancel</button><button type="button" class="primary" data-do="noteedit">Save</button></div>`
+      : inline(n.text)) + `</div>`).join("") || '<div class="hint">None yet.</div>') + "</div></div>";
+}
 let planEditing = null, planStale = false;
 let planShown = [];                      // the items the list shows: taps name these, even when a newer file waits
 function planEditClose() {
@@ -4016,7 +4293,6 @@ function planEdit(it) {
     it = planShown.find((x) => x.block === it.block);
     if (!it) { planSay("That item changed meanwhile: tap it again.", true); return; }
   }
-  const notes = it.notes.map((n) => `<div class="pl-note"><div class="hint">${esc(n.who || "")} ${esc(n.at || "")}</div>${inline(n.text)}</div>`).join("");
   const row = $("pl-list").querySelector(`.pl-item[data-i="${it.i}"]`);
   if (!row) return;
   planEditing = it.i;
@@ -4035,27 +4311,43 @@ function planEdit(it) {
     <label>Sub-items <span id="pe-subn"></span></label><div class="pl-subs" id="pe-subs"></div>
     <div class="pl-row"><input id="pe-subnew" maxlength="500" placeholder="Add a sub-item" autocomplete="off"><button type="button" id="pe-subadd">Add</button></div>
     <div class="hint" id="pe-submsg"></div>
-    <label>Comments${it.notes.length ? ` (${it.notes.length})` : ""}</label><div class="pl-notes">${notes || '<div class="hint">None yet.</div>'}</div>
-    <div class="pl-row" style="margin-top:8px"><input id="pe-note" maxlength="2000" placeholder="Write a comment"><button type="button" id="pe-send">Send</button></div>
+    ${planNotes(it.notes)}
+    <div class="pl-row" style="margin-top:8px"><textarea id="pe-note" class="pl-say" rows="1" maxlength="2000" placeholder="Write a comment" enterkeyhint="send"></textarea><button type="button" id="pe-send">Send</button></div>
     <div class="hint" id="pe-msg"></div>
     <div class="acts"><button type="button" class="danger" id="pe-del">Delete</button><button type="button" id="pe-cancel">Cancel</button><button type="button" class="primary" id="pe-save">Save</button></div>`;
   row.querySelector(".pl-body").append(box);
-  box.onkeydown = (e) => { if (e.key === "Escape") planEditClose(); };
+  box.onkeydown = (e) => {
+    const say = e.target.closest(".pl-note textarea");       // a comment being changed: Enter saves it, Esc leaves it as it was
+    if (say && ((e.key === "Enter" && !e.shiftKey && !ime(e)) || e.key === "Escape")) {
+      e.preventDefault();
+      say.closest(".pl-note").querySelector(`[data-do="${e.key === "Enter" ? "noteedit" : "shut"}"]`).click();
+    } else if (e.key === "Escape") planEditClose();
+  };
+  // Shift+Enter makes a new line in a comment: its box grows with it
+  const fit = (t) => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + t.offsetHeight - t.clientHeight, innerHeight * .4) + "px"; };
+  box.oninput = (e) => { if (e.target.matches(".pl-say")) fit(e.target); };
   if (row.getBoundingClientRect().top < 0 || row.getBoundingClientRect().top > innerHeight * .6) row.scrollIntoView({ block: "start", behavior: "smooth" });
   const ref = { i: it.i, block: it.block };
   const say = (t, bad) => { $("pe-msg").textContent = t || ""; $("pe-msg").style.color = bad ? "var(--red)" : ""; };
   $("pe-cancel").onclick = $("pe-x").onclick = planEditClose;
   $("pe-who").onclick = (e) => { const b = e.target.closest("button"); if (b) b.classList.toggle("on"); };
+  // a comment half changed: another save would draw it away, with what is typed
+  const halfway = (where, say) => {
+    const t = [...where.querySelectorAll(".pl-note textarea")].find((x) => x.value !== x.defaultValue);
+    if (t) { say("Save or cancel the comment you are changing first.", true); t.focus(); }
+    return !!t;
+  };
   let busy = false;                       // one tap, one request
   const once = (fn) => async () => { if (busy) return; busy = true; try { await fn(); } finally { busy = false; } };
   $("pe-del").onclick = once(async () => { if (confirm("Delete this item, with its description and comments?") && await planDo("delete", ref, say)) planEditClose(); });
   $("pe-save").onclick = once(async () => {
+    if (halfway(box, say)) return;
     if (await planDo("edit", { ...ref, text: $("pe-text").value, date: $("pe-date").value, time: $("pe-time").value,
       paused: !!$("pe-hold")?.checked, desc: $("pe-desc").value, priority: $("pe-pri").value,
       assigned: [...document.querySelectorAll("#pe-who button.on")].map((b) => b.dataset.who) }, say)) planEditClose();
   });
   const send = once(async () => {
-    if (!$("pe-note").value.trim()) return;
+    if (!$("pe-note").value.trim() || halfway(box, say)) return;
     const keep = { text: $("pe-text").value, date: $("pe-date").value, time: $("pe-time").value, desc: $("pe-desc").value };
     const picked = [...document.querySelectorAll("#pe-who button.on")].map((b) => b.dataset.who), hold = $("pe-hold")?.checked,
       pri = $("pe-pri").value;
@@ -4075,7 +4367,7 @@ function planEdit(it) {
     $("pe-note").focus();
   });
   $("pe-send").onclick = send;
-  $("pe-note").onkeydown = (e) => { if (e.key === "Enter" && !ime(e)) { e.preventDefault(); send(); } };
+  $("pe-note").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !ime(e)) { e.preventDefault(); send(); } };
   // sub-items: each change is saved at once (no AI is told, except for a
   // comment); the card stays open and only this list is drawn again
   let subOpen = null;                     // the line of the sub-item whose editor is open
@@ -4092,14 +4384,15 @@ function planEdit(it) {
         (open ? `<div class="pl-subedit"><input id="ps-text" maxlength="500" value="${esc(s.text)}">
           ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> On hold</label>`}
           <label>Description</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea>
-          <label>Comments${s.notes.length ? ` (${s.notes.length})` : ""}</label><div class="pl-notes">${s.notes.map((n) => `<div class="pl-note"><div class="hint">${esc(n.who || "")} ${esc(n.at || "")}</div>${inline(n.text)}</div>`).join("") || '<div class="hint">None yet.</div>'}</div>
-          <div class="pl-row" style="margin-top:8px"><input id="ps-note" maxlength="2000" placeholder="Comment on this sub-item"><button type="button" id="ps-send">Send</button></div>
+          ${planNotes(s.notes)}
+          <div class="pl-row" style="margin-top:8px"><textarea id="ps-note" class="pl-say" rows="1" maxlength="2000" placeholder="Comment on this sub-item" enterkeyhint="send"></textarea><button type="button" id="ps-send">Send</button></div>
           <div class="acts"><button type="button" class="danger" id="ps-del">Delete</button><button type="button" id="ps-cancel">Cancel</button><button type="button" class="primary" id="ps-save">Save</button></div></div>` : "") +
         `</div></div>`;
     }).join("") || '<div class="hint">None yet.</div>';
   };
   // one sub-item change; on success the card takes the new lines (its block, for the next change)
   const subDo = async (op, body) => {
+    if (halfway($("pe-subs"), sayS)) return false;
     if (!await planDo(op, { ...ref, ...body }, sayS)) return false;
     const now = plan.items.find((x) => x.i === it.i);
     if (!now) { planEditClose(); return false; }
@@ -4108,6 +4401,39 @@ function planEdit(it) {
     return true;
   };
   paintSubs();
+  // a comment's own buttons; only its list is drawn again, what is typed elsewhere in the card stays
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest(".pl-note [data-do]");
+    if (!b || busy) return;               // one tap, one request, shared with the card's other buttons
+    const what = b.dataset.do, row = b.closest(".pl-note"), list = b.closest(".pl-talk"), k = +row.dataset.k;
+    const at = [...$("pe-subs").children].indexOf(b.closest(".pl-sub"));      // -1: the card's own
+    const draw = (open) => { list.innerHTML = planNotes((at < 0 ? it : it.subs[at]).notes, open); };
+    if (what === "open") {
+      if (halfway(list, at < 0 ? say : sayS)) return;
+      draw(k);
+      const t = list.querySelector("textarea");
+      fit(t); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+      t.closest(".pl-note").scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (what === "shut") { draw(); return; }
+    if (what === "notedelete" && halfway(list, at < 0 ? say : sayS)) return;
+    if (what === "notedelete" && !confirm("Delete this comment?")) return;
+    busy = b.disabled = true;
+    const body = { ...ref, note: k, text: row.querySelector("textarea")?.value };
+    if (at >= 0) body.sub = it.subs[at].i;
+    let done = false;
+    try { done = await planDo(what, body, at < 0 ? say : sayS); } finally { busy = b.disabled = false; }
+    if (!box.isConnected) return;
+    const now = done && plan.items.find((x) => x.i === it.i);
+    if (!now) return;
+    // the sub-items may be on other lines now
+    const was = it.subs.findIndex((s) => s.i === subOpen);
+    it = now; ref.block = now.block;
+    if (was >= 0) subOpen = it.subs[was].i;
+    [...$("pe-subs").children].forEach((r, n) => { if (it.subs[n]) r.dataset.s = it.subs[n].i; });
+    draw();
+  });
   const addSub = once(async () => {
     if (!$("pe-subnew").value.trim()) return;
     if (await subDo("subadd", { text: $("pe-subnew").value })) { $("pe-subnew").value = ""; $("pe-subnew").focus(); }
@@ -4116,7 +4442,7 @@ function planEdit(it) {
   $("pe-subnew").onkeydown = (e) => { if (e.key === "Enter" && !ime(e)) { e.preventDefault(); addSub(); } };
   $("pe-subs").onclick = async (e) => {
     const row = e.target.closest(".pl-sub");
-    if (!row || busy) return;
+    if (!row || busy || e.target.closest(".pl-note")) return;       // a comment has its own
     busy = true;                          // one tap, one request (shared with the card's buttons)
     try { await subTap(e, row); } finally { busy = false; }
   };
@@ -4125,9 +4451,9 @@ function planEdit(it) {
     if (e.target.closest(".pl-subtick")) { await subDo("subtoggle", { sub }); return; }
     if (e.target.closest("#ps-cancel")) { subOpen = null; paintSubs(); return; }
     if (e.target.closest("#ps-del")) {
-      if (!confirm("Delete this sub-item, with its description and comments?")) return;
+      if (halfway($("pe-subs"), sayS) || !confirm("Delete this sub-item, with its description and comments?")) return;
       subOpen = null;
-      await subDo("subdelete", { sub });
+      if (!await subDo("subdelete", { sub })) subOpen = sub;
       return;
     }
     if (e.target.closest("#ps-save")) {
@@ -4144,11 +4470,12 @@ function planEdit(it) {
       return;
     }
     if (e.target.closest(".pl-subedit")) return;              // typing in its editor
+    if (halfway($("pe-subs"), sayS)) return;
     subOpen = subOpen === sub ? null : sub;                   // a tap on its words opens or closes it
     paintSubs();
     if (subOpen !== null) $("ps-text").focus();
   };
-  $("pe-subs").onkeydown = (e) => { if (e.target.id === "ps-note" && e.key === "Enter" && !ime(e)) { e.preventDefault(); $("ps-send").click(); } };
+  $("pe-subs").onkeydown = (e) => { if (e.target.id === "ps-note" && e.key === "Enter" && !e.shiftKey && !ime(e)) { e.preventDefault(); $("ps-send").click(); } };
 }
 async function planPick() {
   if (!plan) return;
@@ -4769,6 +5096,25 @@ $("msgs").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches(".ask.pw .pw-in")) { e.preventDefault(); pwSend(e.target.closest(".ask.pw"), false); }
 });
 
+// A command to say yes or no to: what it is for, why it is asked, the lines
+// that matter; all of the command is one tap away (tabit-chat's ask_about.rs)
+function askAbout(ev, open) {
+  const a = ev.about, all = a.cmd || ev.detail || "", n = a.cmd ? a.lines : 0;
+  const empty = a.why.match(/when (\$\w+) is empty this removes ([^\s)]+)/);
+  // the reasons seen so far, in plain words; any other is shown as it is
+  const plain = /runs rm and could not be checked|not ruled out/.test(a.why) ? "It may delete files: Claude Code could not check this command."
+    : /possibly-empty variable/.test(a.why) ? "It deletes files, and a name in the path may be empty. Then it deletes the wrong ones" +
+      (empty ? `: ${empty[2]}.` : /empty variable can remove everything|filesystem root/.test(a.why) ? ", up to everything." : ".")
+    : /can't (tell what that would remove|follow the directory)|statically-unresolvable/.test(a.why) ? "It deletes files, and Claude Code could not tell for sure which ones." : "";
+  const why = plain || a.why;
+  const end = open && ev.left && ev.ts ? new Date((ev.ts + ev.left) * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  return `<div class="af"><small>${a.for ? "What it is for, in its own words" : a.cmd ? "It did not say what it is for" : "What it is for is not on the tab's screen"}</small>${esc(a.for)}</div>` +
+    (why ? `<div class="aw"><b>Why you are asked</b> ${esc(why)}</div>` : "") +
+    (a.look.length ? `<div class="hint">What deletes in it, as far as tabit can see</div><pre class="prompt">${a.look.map(esc).join("\n")}</pre>` : "") +
+    `<details${a.look.length ? "" : " open"}><summary>${n > 1 ? `The whole command (${n} lines)` : a.cmd ? "The whole command" : "What the tab shows"}</summary><pre>${esc(all)}</pre>` +
+    `${plain ? `<div class="hint">Claude Code says: ${esc(a.why)}</div>` : ""}</details>` +
+    (end ? `<div class="hint">With no answer, Claude Code says No at ${esc(end)}.</div>` : "");
+}
 function paintAsks(me) {
   const spot = liveSpot();
   const openCards = [];
@@ -4796,25 +5142,26 @@ function paintAsks(me) {
     const rid = card.dataset.rid, ev = me.asks.get(rid);
     if (!ev) return;
     const open = me.pending.has(rid);
-    const sig = open ? "open" : card.dataset.verdict || "closed";
+    const sig = open ? "open " + (ev.about?.key ?? "") : card.dataset.verdict || "closed";
     if (card.dataset.sig === sig) return;
     card.dataset.sig = sig;
+    card.dataset.key = ev.about?.key ?? "";       // the command this card shows: an answer is for no other
     card.className = "ask" + (open ? "" : " closed");
     const who = ev.name ? ` <span style="color:${colorOf(ev.name)}">(${esc(ev.name)})</span>` : "";
     let body = "";
     if (ev.questions) {
       // a menu read off a tab's screen brings the whole prompt: a long command is what you say yes to
-      body = (ev.detail ? `<pre class="prompt">${esc(ev.detail)}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${esc(q.question)}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
+      body = (ev.about ? askAbout(ev, open) : ev.detail ? `<pre class="prompt">${esc(ev.detail)}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${ev.about ? "Let it run?" : esc(q.question)}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
         `<button type="button" data-l="${esc(o.label)}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
       body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>Answer</button><button data-act="deny">Skip</button></div>' : "";
     } else {
-      body = (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.summary || "")}</div>`) +
+      body = ev.about ? askAbout(ev, open) : (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.summary || "")}</div>`) +
         (ev.detail && !ev.plan ? `<details><summary>details</summary><pre>${esc(ev.detail)}</pre></details>` : "");
       if (open) body += `<div class="row"><button class="primary" data-act="allow">${ev.plan ? "Approve" : "Allow"}</button>` +
         (ev.can_remember ? '<button data-act="always">Allow &amp; don’t ask again</button>' : "") +
         '<button class="danger" data-act="deny">Deny</button></div>';
     }
-    card.innerHTML = `<h3>${open ? "" : "✓ "}${aiName(me.meta)} wants to ${ev.questions ? "ask you" : ev.plan ? "start the plan" : "use " + esc(ev.tool)}${who}</h3>${body}` +
+    card.innerHTML = `<h3>${open ? "" : "✓ "}${ev.about?.helper ? "A helper of " : ""}${aiName(me.meta)} wants to ${ev.about ? "run a command" : ev.questions ? "ask you" : ev.plan ? "start the plan" : "use " + esc(ev.tool)}${who}</h3>${body}` +
       (open ? "" : `<div class="verdict">${esc(card.dataset.verdict || "answered")}</div>`);
   });
 }
@@ -4875,7 +5222,7 @@ $("msgs").addEventListener("click", async (e) => {
   const b = e.target.closest(".ask button[data-act]");
   if (!b || !cur) return;
   const card = b.closest(".ask"), rid = card.dataset.rid, act = b.dataset.act;
-  const body = { rid, chat: card.dataset.chat, allow: act !== "deny", always: act === "always" };
+  const body = { rid, chat: card.dataset.chat, allow: act !== "deny", always: act === "always", key: card.dataset.key };
   if (act === "answerq") {
     const ev = cur.asks.get(rid), answers = {};
     card.querySelectorAll(".opts").forEach((o) => {
@@ -4919,28 +5266,64 @@ async function jumpTo(seq) {
   el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
 }
 
-async function loadOlder() {
+// one page at a time: who asks while one is on its way waits for that one
+function loadOlder() {
   const me = cur; if (!me) return;
+  return me.older ||= olderPage(me).finally(() => { me.older = null; });
+}
+async function olderPage(me) {
+  const box = $("msgs"), btn = $("older"), here = () => cur === me && btn?.isConnected;
+  if (btn) btn.textContent = "Loading…";
   try {
     const { events } = await api(`${base(me.kind)}/${me.id}/history?before=${me.firstSeq}`);
-    if (!events.length) { $("older")?.remove(); return; }
-    const box = $("msgs"), h = box.scrollHeight, anchor = $("older");
+    // an iPhone still springs back from the pull: the place would be lost
+    for (let i = 0; i < 60 && here() && box.scrollTop < 0; i++) await new Promise((r) => setTimeout(r, 16));
+    if (!here()) return;             // another chat was opened meanwhile
+    if (!events.length) { btn.remove(); return; }
     const holder = document.createElement("div"); holder.style.display = "contents";
     const last = me.lastB;           // older messages: a relay still to come joins the newest one
     for (const ev of events) { const el = draw(me, ev); if (el) holder.append(el); }
     me.lastB = last;
-    anchor.after(holder);
+    btn.textContent = "Load earlier";
+    const h = box.scrollHeight;
+    btn.after(holder);
     me.firstSeq = events[0].seq;
     box.scrollTop += box.scrollHeight - h;
     paintAsks(me);
-    if (events[0].seq <= 1) anchor.remove();
-  } catch (e) { status(e.message, true); }
+    if (events[0].seq <= 1) btn.remove();
+  } catch (e) { if (here()) { btn.textContent = "Load earlier"; status(e.message, true); } }
 }
+// Scrolling up stops at the top; going up once more from there loads earlier
+// messages. A wheel or trackpad that is still turning from the way up is not
+// "once more": it has to rest a moment first. A finger has to be put down again.
+let topAt = 0, wheelAt = 0, pullFrom = null;
+const REST = 200;
+const atTop = (t) => {
+  const box = $("msgs");
+  if (box.scrollTop > 1 || !$("older")) return false;
+  for (let n = t; n && n !== box; n = n.parentElement) if (n.scrollTop > 0) return false;   // a long code block goes up first
+  return true;
+};
+$("msgs").addEventListener("wheel", (e) => {
+  const now = Date.now(), rested = now - wheelAt > REST && now - topAt > REST;
+  wheelAt = now;
+  if (rested && e.deltaY < 0 && !e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && atTop(e.target)) loadOlder();
+}, { passive: true });
+$("msgs").addEventListener("touchstart", (e) => {
+  const t = e.touches[0];
+  pullFrom = e.touches.length === 1 && atTop(e.target) ? { x: t.clientX, y: t.clientY } : null;
+}, { passive: true });
+$("msgs").addEventListener("touchend", (e) => {
+  const p = pullFrom, t = e.changedTouches[0]; pullFrom = null;
+  if (p && t.clientY - p.y > 40 && t.clientY - p.y > 2 * Math.abs(t.clientX - p.x) && atTop(e.target)) loadOlder();
+}, { passive: true });
+$("msgs").addEventListener("touchcancel", () => { pullFrom = null; }, { passive: true });
 $("msgs").addEventListener("scroll", () => {
   const box = $("msgs"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   $("jump").style.display = low ? "none" : "block";
   if (low && cur && cur.missed) setMissed(cur, 0);
   if (!pinFrame) pinFrame = requestAnimationFrame(paintPin);
+  topAt = box.scrollTop > 1 ? 0 : topAt || Date.now();
 });
 // scrolled up, with your own message above the view: it shows top right, so the
 // replies at the top say what they answer. Gone when that message is in view.
@@ -5357,7 +5740,9 @@ async function postUpload(name, blob, onRetry) {
   throw last;
 }
 
+let uploads = 0;               // files on their way into the message box
 async function upload(file) {
+  uploads++;
   const rawName = file.name || "paste." + (file.type.split("/")[1] || "bin");
   status(`uploading ${rawName}…`);
   try {
@@ -5368,7 +5753,7 @@ async function upload(file) {
     const t = $("text");
     t.value = (t.value && !/\s$/.test(t.value) ? t.value + " " : t.value) + body.path + " ";
     t.dispatchEvent(new Event("input")); t.focus(); status("");
-  } catch (e) { status("upload: " + e.message, true); }
+  } catch (e) { status("upload: " + e.message, true); } finally { uploads--; }
 }
 $("attach").onclick = () => $("file").click();
 $("file").onchange = async () => {          // several at once: each goes in, in order
@@ -5938,6 +6323,7 @@ const CTX_ICONS = {
   ai:       METRO_SVG('<path d="M12 3v3M5.6 5.6l2.1 2.1M18.4 5.6l-2.1 2.1"/><rect x="5" y="8" width="14" height="11" rx="2"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none"/>'),
   account:  METRO_SVG('<circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.5 3.6-6 8-6s8 2.5 8 6"/>'),
   group:    METRO_SVG('<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>'),
+  note:     METRO_SVG('<path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5zM12 6.5v13"/>'),
   copy:     METRO_SVG('<rect x="9" y="9" width="11" height="11"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),
   trash:    METRO_SVG('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'),
   reply:    METRO_ICONS.reply,
@@ -6359,6 +6745,7 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
   if (selText) parts.push(ctxBtnHtml({ act: "copy-sel", label: "Copy selection", icon: CTX_ICONS.copy }));
   parts.push(ctxBtnHtml({ act: "copy-msg", label: "Copy message", icon: CTX_ICONS.copy }));
   if (pre) parts.push(ctxBtnHtml({ act: "copy-code", label: "Copy code block", icon: CTX_ICONS.code }));
+  if (!$("kbbtn").hidden) parts.push(ctxBtnHtml({ act: "note", label: selText ? "Selection to a new note\u2026" : "To a new note\u2026", icon: CTX_ICONS.note }));
   if (img && img.src) parts.push(ctxBtnHtml({ act: "open-img", label: "Open image", icon: CTX_ICONS.link }));
   if (link) {
     parts.push(ctxBtnHtml({ act: "open-link", label: "Open link in new tab", icon: CTX_ICONS.link }));
@@ -6381,6 +6768,16 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
       if (!text) return toast("Nothing to copy", true);
       await copyToClipboard(text);
       toast("Copied message");
+    } else if (act === "note") {
+      const text = selText || extractBubbleText(bubbleEl);
+      if (!text) return toast("Nothing to keep", true);
+      // kb.js picks it up as an unsaved new note; one that waits there already is not lost
+      let old = null;
+      try { old = JSON.parse(localStorage.getItem("tabit-kb-draft:")); } catch (_e) { old = null; }
+      const title = text.split("\n").find((l) => l.trim()) || "";
+      try { localStorage.setItem("tabit-kb-draft:", JSON.stringify({ ...old, title: old?.title || title.replace(/^[#>*\s-]+/, "").slice(0, 80), text: old?.text ? old.text + "\n\n" + text : text, chat: !old?.text })); }
+      catch (_e) { return toast("This browser keeps nothing: copy it instead", true); }
+      location.href = "kb#new";
     } else if (act === "copy-code" && pre) {
       await copyToClipboard(pre.innerText || pre.textContent || "");
       toast("Copied code block");

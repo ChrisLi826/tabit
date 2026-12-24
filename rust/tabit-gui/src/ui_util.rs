@@ -168,6 +168,43 @@ pub fn label_left(text: &str) -> *mut c_void {
     l
 }
 
+/// `child` in a box that grows to `max` px, then scrolls: on a small screen
+/// a long dialog keeps its buttons in sight.
+pub fn scrolled(child: *mut c_void, max: i32) -> *mut c_void {
+    use tabit_vte::gtk::{gtk_scrolled_window_new, gtk_scrolled_window_set_policy, GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER};
+    unsafe {
+        let sc = gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut());
+        gtk_scrolled_window_set_policy(sc, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        ffi::gtk_scrolled_window_set_propagate_natural_height(sc, 1);
+        ffi::gtk_scrolled_window_set_max_content_height(sc, max);
+        tabit_vte::gtk::gtk_container_add(sc, child);
+        // rows that come after the dialog opened: it grows with them (a
+        // window follows only what its content needs at least)
+        extern "C" {
+            fn gtk_widget_get_preferred_height_for_width(w: *mut c_void, width: i32, min: *mut i32, nat: *mut i32);
+        }
+        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let gone = std::sync::Arc::clone(&alive);
+        tabit_vte::events::connect_void(sc, "destroy", move || gone.store(false, std::sync::atomic::Ordering::Release));
+        let (mut asked, at) = (0, sc as usize);
+        tabit_vte::events::connect_size_allocate(child, move |a| {
+            let (mut min, mut nat) = (0, 0);
+            gtk_widget_get_preferred_height_for_width(child, a.width, &mut min, &mut nat);
+            let want = nat.min(max);
+            if want > asked {
+                asked = want;
+                let alive = std::sync::Arc::clone(&alive);
+                tabit_vte::events::idle_add(move || {
+                    if alive.load(std::sync::atomic::Ordering::Acquire) {
+                        ffi::gtk_scrolled_window_set_min_content_height(at as *mut c_void, want);
+                    }
+                });
+            }
+        });
+        sc
+    }
+}
+
 /// The small dim line Python styles with `session-sub`.
 pub fn hint_label(text: &str) -> *mut c_void {
     let l = label_left(text);

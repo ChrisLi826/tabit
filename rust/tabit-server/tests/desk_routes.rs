@@ -137,7 +137,7 @@ fn desk_switch_off_gives_the_reason_and_403() {
     assert_eq!(st.status, 200);
     assert_eq!(
         st.json(),
-        json!({ "ok": false, "why": "the desktop view is off (Settings > Remote)", "w": 0, "h": 0, "ime": "" })
+        json!({ "ok": false, "why": "the desktop view is off (Settings > Remote)", "w": 0, "h": 0, "ime": "", "here": false })
     );
     let f = get(&s.sock, "/api/desk/frame?w=960");
     assert_eq!(f.status, 403);
@@ -156,7 +156,7 @@ fn desk_state_and_frame_when_on() {
     let (b, s) = mock("deskon", true, true);
     assert_eq!(
         get(&s.sock, "/api/desk/state").json(),
-        json!({ "ok": true, "why": "", "w": 1920, "h": 1080, "ime": "xkb:us::eng" })
+        json!({ "ok": true, "why": "", "w": 1920, "h": 1080, "ime": "xkb:us::eng", "here": false })
     );
     let jpeg = b.desk_jpeg.lock().unwrap().clone();
     let hash = frame_hash(&jpeg);
@@ -190,11 +190,7 @@ fn desk_inputs_reach_the_bridge() {
     let (b, s) = mock("inputs", true, true);
     assert_eq!(post(&s.sock, "/api/desk/tap", &json!({"x": 0.25, "y": 0.75, "button": 3, "count": 2})).json(), json!({"ok": true}));
     assert_eq!(post(&s.sock, "/api/desk/scroll", &json!({"x": 0.5, "y": 0.5, "dy": -3})).json(), json!({"ok": true}));
-    // a key answers with the input method too: it may have been the switch key
-    assert_eq!(
-        post(&s.sock, "/api/desk/key", &json!({"key": "a", "mods": ["ctrl"]})).json(),
-        json!({"ok": true, "ime": "xkb:us::eng"})
-    );
+    assert_eq!(post(&s.sock, "/api/desk/key", &json!({"key": "a", "mods": ["ctrl"]})).json(), json!({"ok": true}));
     assert_eq!(
         post(&s.sock, "/api/desk/type", &json!({"text": "pw中x"})).json(),
         json!({"ok": true, "missed": "中", "ime": "xkb:us::eng"})
@@ -204,6 +200,46 @@ fn desk_inputs_reach_the_bridge() {
     assert!(matches!(got[1], DeskInput::Scroll { dy: -3, .. }));
     assert!(matches!(&got[2], DeskInput::Key { keysym: 0x61, mods } if *mods == vec![XK_CONTROL_L]));
     assert!(matches!(&got[3], DeskInput::Type { text, .. } if text == "pw中x"));
+    drop(got);
+    // the key that switches the input method answers with the one now on
+    assert_eq!(post(&s.sock, "/api/desk/key", &json!({"key": "ime"})).json(), json!({"ok": true, "ime": "xkb:us::eng"}));
+}
+
+#[test]
+fn desk_live_sends_the_changed_parts() {
+    let (b, s) = mock("live", true, true);
+    let jpeg = b.desk_jpeg.lock().unwrap().clone();
+    let f = get(&s.sock, "/api/desk/live");
+    assert_eq!((f.status, f.headers["cache-control"].as_str()), (200, "no-store"));
+    assert_eq!(f.headers["x-desk-id"], "p1");
+    assert_eq!(f.headers["x-desk-size"], "1920x1080");
+    assert_eq!(f.headers["x-desk-parts"], format!("0,0,64,64,{0};128,64,640,64,{0}", jpeg.len()));
+    assert_eq!(f.body, [jpeg.clone(), jpeg].concat());
+    let same = get(&s.sock, "/api/desk/live?have=p1&wait=9999999");
+    assert_eq!((same.status, same.body.len()), (204, 0));
+    get(&s.sock, "/api/desk/live?have=p1&wait=soon");
+    assert_eq!(*b.desk_lives.lock().unwrap(), vec![(String::new(), 0), ("p1".into(), 15_000), ("p1".into(), 0)]);
+    // off: no picture, and the bridge is not asked
+    *b.desk_why.lock().unwrap() = Some("off".into());
+    assert_eq!(get(&s.sock, "/api/desk/live").status, 403);
+    assert_eq!(b.desk_lives.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn desk_state_knows_this_computer() {
+    let (_b, s) = mock("here", true, true);
+    let from = |ip: &str| {
+        request(&s.sock, format!("GET /api/desk/state HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {OWNER}\r\nX-Forwarded-For: {ip}\r\n\r\n").as_bytes()).json()["here"].clone()
+    };
+    assert_eq!(from("127.0.0.1"), true);
+    assert_eq!(from("::1"), true);
+    // a phone, on the internet and in the tailnet
+    assert_eq!(from("203.0.113.9"), false);
+    assert_eq!(from("100.64.255.254"), false);
+    assert_eq!(from("fd7a:115c:a1e0::ffff"), false);
+    assert_eq!(from("not an address"), false);
+    let r = get(&s.sock, "/api/desk/state");
+    assert_eq!(r.json()["here"], false, "no address: not blocked");
 }
 
 #[test]

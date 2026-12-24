@@ -13,7 +13,6 @@
 
 use libc::c_void;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -32,8 +31,10 @@ use tabit_vte::gtk::{
 #[derive(Clone, Copy)]
 struct W {
     status: usize,
-    install: usize,
     rem_check: usize,
+    send_check: usize,
+    /// The note under the Remote rows, live.
+    note: usize,
     onoff: usize,
     restart: usize,
     again: usize,
@@ -95,9 +96,6 @@ struct Shared {
     gen: Arc<AtomicU64>,
     /// The state and link last shown (for Turn on/off and Copy).
     now: Arc<Mutex<(String, String)>>,
-    /// "Install Tailscale…" started Remote's setup and it has not ended yet.
-    setting_up: Arc<AtomicBool>,
-    sock: PathBuf,
     w: W,
 }
 
@@ -108,8 +106,6 @@ impl Clone for Shared {
             busy: Arc::clone(&self.busy),
             gen: Arc::clone(&self.gen),
             now: Arc::clone(&self.now),
-            setting_up: Arc::clone(&self.setting_up),
-            sock: self.sock.clone(),
             w: self.w,
         }
     }
@@ -144,7 +140,6 @@ impl Shared {
     fn show_panel(&self, panel: Panel, note: String, gen: u64) {
         let (alive, cur_gen, w) = (Arc::clone(&self.alive), Arc::clone(&self.gen), self.w);
         let now = Arc::clone(&self.now);
-        let setting_up = Arc::clone(&self.setting_up);
         idle_add(move || {
             if !alive.load(Ordering::Acquire) || cur_gen.load(Ordering::Acquire) != gen {
                 return;
@@ -157,18 +152,11 @@ impl Shared {
                 let _ = save_settings(&config_dir().join("settings.json"), &m);
             }
             let v = status_view(&panel, &note);
-            // while the setup runs, keep saying so and keep its button off
-            let busy_setup = setting_up.load(Ordering::Acquire);
             unsafe {
-                if !busy_setup {
-                    gtk_label_set_text(p(w.status), cstr(&v.text).as_ptr());
-                }
+                gtk_label_set_text(p(w.status), cstr(&v.text).as_ptr());
                 gtk_button_set_label(p(w.onoff), cstr(v.onoff_label).as_ptr());
                 gtk_widget_set_visible(p(w.onoff), i32::from(v.onoff_visible));
                 gtk_widget_set_visible(p(w.restart), i32::from(v.restart_visible));
-                // no Tailscale here: a button that starts its setup now
-                gtk_widget_set_visible(p(w.install), i32::from(panel.state.state == "missing"));
-                gtk_widget_set_sensitive(p(w.install), i32::from(!busy_setup));
                 for b in [w.onoff, w.restart, w.again] {
                     gtk_widget_set_sensitive(p(b), 1);
                 }
@@ -191,7 +179,9 @@ impl Shared {
                 if !me.alive.load(Ordering::Acquire) || me.gen.load(Ordering::Acquire) != gen {
                     return;
                 }
-                me.show_panel(tailscale::panel(&SystemRunner, &me.sock), note.clone(), gen);
+                // the socket of now: the server may have started after Settings opened
+                let sock = crate::remote_setup::sock_now();
+                me.show_panel(tailscale::panel(&SystemRunner, &sock), note.clone(), gen);
             }
         });
     }
@@ -208,6 +198,8 @@ impl Shared {
                     return;
                 }
                 unsafe {
+                    // no Tailscale here: no account to speak of
+                    gtk_widget_set_visible(tabit_vte::gtk::gtk_widget_get_parent(p(w.acct)), i32::from(installed));
                     gtk_label_set_text(p(w.acct), cstr(&account_text(current.as_deref(), &note)).as_ptr());
                     gtk_widget_set_sensitive(p(w.switch), i32::from(installed));
                     gtk_widget_set_sensitive(p(w.logout), i32::from(current.is_some()));
@@ -338,8 +330,9 @@ fn show_switch_menu(sh: &Shared, others: &[String]) {
 }
 
 /// Build the Tailscale rows into `page`. Returns the flag to clear when
-/// the dialog closes.
-pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut c_void) -> Arc<AtomicBool> {
+/// the dialog closes. `rem_check`, `send_check`: the switches above, kept in
+/// step with the phone window; `note`: the line below, kept up to date.
+pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_check: *mut c_void, note: *mut c_void) -> Arc<AtomicBool> {
     // Python: the status row, the account row and the link row, each
     // indented 22 px under the Remote switches
     let col = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
@@ -348,7 +341,8 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
     let onoff = unsafe { gtk_button_new_with_label(cstr("Turn off").as_ptr()) };
     let restart = unsafe { gtk_button_new_with_label(cstr("Restart").as_ptr()) };
     let again = unsafe { gtk_button_new_with_label(cstr("\u{21bb}").as_ptr()) };
-    let install = unsafe { gtk_button_new_with_label(cstr("Install Tailscale\u{2026}").as_ptr()) };
+    let row0 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
+    let phone = unsafe { gtk_button_new_with_label(cstr("Connect a phone\u{2026}").as_ptr()) };
     let row2 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let acct = unsafe { gtk_label_new(cstr("Tailscale account: \u{2026}").as_ptr()) };
     let switch = unsafe { gtk_button_new_with_label(cstr("Switch account").as_ptr()) };
@@ -365,23 +359,24 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
         uf::gtk_label_set_max_width_chars(status, 40);
         uf::gtk_label_set_max_width_chars(acct, 40);
         uf::gtk_label_set_max_width_chars(link, 52);
-        for r in [row1, row2, row3] {
+        for r in [row0, row1, row2, row3] {
             uf::gtk_widget_set_margin_start(r, 22);
         }
-        for b in [install, onoff, restart, again] {
+        for b in [phone, onoff, restart, again] {
             tabit_vte::gtk::gtk_widget_set_valign(b, 3); // GTK_ALIGN_CENTER
         }
-        tabit_vte::gtk::add_class(install, "suggested-action");
+        tabit_vte::gtk::add_class(phone, "suggested-action");
         gtk_widget_set_tooltip_text(
-            install,
-            cstr("Turn Remote on and set Tailscale up now: install it, start it and log in. tabit asks first, and steps that change the system ask for your password.").as_ptr(),
+            phone,
+            cstr("Every step from here to tabit on your phone, with a code to scan: Tailscale here, the login, the app on the phone. Works at once, without Save.").as_ptr(),
         );
+        gtk_box_pack_start(row0, phone, 0, 0, 0);
         gtk_widget_set_tooltip_text(restart, cstr("Restart the Tailscale service on this computer. Asks for your password.").as_ptr());
         gtk_widget_set_tooltip_text(again, cstr("Check again").as_ptr());
         gtk_widget_set_tooltip_text(switch, cstr("Use another Tailscale account on this computer. Remote then lets in that one.").as_ptr());
         gtk_widget_set_tooltip_text(logout, cstr("Log this computer out of Tailscale.").as_ptr());
         gtk_box_pack_start(row1, status, 1, 1, 0);
-        for b in [install, onoff, restart, again] {
+        for b in [onoff, restart, again] {
             gtk_box_pack_start(row1, b, 0, 0, 0);
         }
         gtk_box_pack_start(row2, acct, 1, 1, 0);
@@ -389,11 +384,11 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
         gtk_box_pack_start(row2, logout, 0, 0, 0);
         gtk_box_pack_start(row3, link, 0, 0, 0);
         gtk_box_pack_start(row3, copy, 0, 0, 0);
-        for r in [row1, row2, row3] {
+        for r in [row0, row1, row2, row3] {
             gtk_box_pack_start(col, r, 0, 0, 0);
         }
         gtk_box_pack_start(page, col, 0, 0, 0);
-        for w in [install, onoff, restart, link, copy] {
+        for w in [onoff, restart, link, copy] {
             gtk_widget_set_no_show_all(w, 1);
             gtk_widget_set_visible(w, 0);
         }
@@ -403,8 +398,9 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
     }
     let w = W {
         status: status as usize,
-        install: install as usize,
         rem_check: rem_check as usize,
+        send_check: send_check as usize,
+        note: note as usize,
         onoff: onoff as usize,
         restart: restart as usize,
         again: again as usize,
@@ -420,8 +416,6 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
         busy: Arc::new(AtomicBool::new(false)),
         gen: Arc::new(AtomicU64::new(0)),
         now: Arc::new(Mutex::new((String::new(), String::new()))),
-        setting_up: Arc::new(AtomicBool::new(false)),
-        sock,
         w,
     };
     let s1 = sh.clone();
@@ -496,20 +490,16 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
         }
     });
     let s6 = sh.clone();
-    connect_void(install, "clicked", move || {
-        let w = s6.w;
-        s6.setting_up.store(true, Ordering::Release);
-        unsafe {
-            // Remote on, as if ticked and saved: its setup asks, then installs
-            if w.rem_check != 0 {
-                tabit_vte::gtk::gtk_toggle_button_set_active(p(w.rem_check), 1);
+    connect_void(phone, "clicked", move || {
+        // "Allow typing" ticked here but not saved yet: it works at once
+        // too, as that window's own box shows it
+        let typing = unsafe { tabit_vte::gtk::gtk_toggle_button_get_active(p(s6.w.send_check)) } != 0;
+        crate::remote_setup::on_app(move |app| {
+            if app.setting_on("remote_send") != typing {
+                app.remote_save_setting("remote_send", typing);
             }
-            gtk_widget_set_sensitive(p(w.install), 0);
-            gtk_label_set_text(p(w.status), cstr("Tailscale: setting up\u{2026} answer tabit's questions; the Remote line at the bottom left shows each step").as_ptr());
-        }
-        crate::remote_setup::remote_on_from_settings();
-        // installing takes a while: look again now and then
-        s6.check(&[20, 60, 120, 240], String::new());
+        });
+        crate::phone_setup::open();
     });
     let s5 = sh.clone();
     connect_void(copy, "clicked", move || {
@@ -519,6 +509,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, sock: PathBuf, rem_check: *mut
     sh.check(&[0], String::new());
     sh.refresh_accounts(String::new());
     OPEN.with(|o| *o.borrow_mut() = Some(sh.clone()));
+    refresh_note();
     Arc::clone(&sh.alive)
 }
 
@@ -529,18 +520,60 @@ pub fn after_setup(declined: bool, why: &str) {
     if !s.alive.load(Ordering::Acquire) {
         return;
     }
-    s.setting_up.store(false, Ordering::Release);
-    if declined && s.w.rem_check != 0 {
-        unsafe { tabit_vte::gtk::gtk_toggle_button_set_active(p(s.w.rem_check), 0) };
+    if declined {
+        tick_remote(false);
     }
     let note = if declined {
-        "Setup declined: Remote is off. Install Tailscale\u{2026} asks again.".to_string()
+        "Setup declined: Remote is off. Connect a phone\u{2026} asks again.".to_string()
     } else if !why.is_empty() {
         format!("Setup stopped: {why}")
     } else {
         String::new()
     };
     s.check(&[0], note);
+}
+
+fn open_rows() -> Option<Shared> {
+    OPEN.with(|o| o.borrow().clone()).filter(|s| s.alive.load(Ordering::Acquire))
+}
+
+/// The open Settings dialog: a window over it needs it as its parent.
+pub fn open_dialog() -> Option<*mut c_void> {
+    open_rows().map(|s| p(s.w.dlg))
+}
+
+/// The phone window turned Remote on (or its question was declined): the
+/// box in an open Settings follows, so its Save does not undo it.
+pub fn tick_remote(on: bool) {
+    if let Some(s) = open_rows() {
+        unsafe { tabit_vte::gtk::gtk_toggle_button_set_active(p(s.w.rem_check), i32::from(on)) };
+    }
+}
+
+/// The same for "Allow typing".
+pub fn tick_send(on: bool) {
+    if let Some(s) = open_rows() {
+        unsafe { tabit_vte::gtk::gtk_toggle_button_set_active(p(s.w.send_check), i32::from(on)) };
+    }
+}
+
+/// Remote's news under its rows, while Settings is open.
+pub fn refresh_note() {
+    if open_rows().is_none() {
+        return;
+    }
+    crate::remote_setup::on_app(|app| {
+        let v = app.phone_view();
+        let online = v.state == "online";
+        let detail = match &v.pending {
+            Some((what, _)) if !online => format!("Setup waits for you: {what} (Connect a phone\u{2026} has the page)"),
+            _ => v.detail,
+        };
+        let text = crate::remote_setup::settings_note(&detail, tailscale::installed(&SystemRunner), online);
+        if let Some(s) = open_rows() {
+            unsafe { gtk_label_set_text(p(s.w.note), cstr(&text).as_ptr()) };
+        }
+    });
 }
 
 /// The dialog closed: drop late results and the menu's state.

@@ -224,6 +224,35 @@ pub fn accounts_state(d: &AccountDirs, with_codex: bool, auth: &dyn Fn(&str) -> 
     out
 }
 
+/// The program that runs as the note keeper's account, once it is sure that
+/// it can: installed, still there, logged in. Takes seconds for Claude.
+pub fn program_of(w: &tabit_server::kb_curator::Writer) -> Result<String, String> {
+    let d = AccountDirs::real();
+    let Some(there) = crate::session::which(&w.cli) else {
+        return Err(format!("{} is not on this computer.", w.cli));
+    };
+    if w.cli == "agy" {
+        return tabit_server::kb_curator::agy_ready(&there).map(|()| there);
+    }
+    let run = if w.account.is_empty() { w.cli.clone() } else { crate::session::ai_account_cli(d.root(&w.cli), &w.cli, &w.account)? };
+    let own = w.cli == "claude" && !w.account.is_empty();
+    let there = if own { tabit_server::kb_curator::claude_ready(&run) } else { auth_status(&d, &run).get("loggedIn").and_then(|v| v.as_bool()) == Some(true) };
+    if !there {
+        return Err(format!("{} is not logged in. Log in at Settings > AI, or pick another account at Settings > Knowledge.", w.label()));
+    }
+    Ok(run)
+}
+
+/// The program for the daily tidy-up. It runs with all the user can do, so
+/// Antigravity needs no room here; and the user's own Claude is not asked
+/// whether it is logged in: the script may bring a login of its own.
+pub fn tidy_program_of(w: &tabit_server::kb_curator::Writer) -> Result<String, String> {
+    if w.cli == "codex" || !w.account.is_empty() {
+        return program_of(w);
+    }
+    crate::session::which(&w.cli).ok_or_else(|| format!("{} is not on this computer.", w.cli))
+}
+
 // ---- the login from the phone ------------------------------------------
 
 /// How long a login from the phone waits for its code (Python

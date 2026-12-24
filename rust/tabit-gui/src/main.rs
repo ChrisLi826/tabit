@@ -9,6 +9,8 @@ mod app;
 mod bridge_impl;
 mod desk;
 mod groups_ui;
+mod kb_setup;
+mod phone_setup;
 mod remote_panel;
 mod remote_setup;
 mod chrome;
@@ -574,7 +576,7 @@ fn take_raise_request(dir: &Path) -> bool {
 /// Python `_poll_raise_request`: present the main window (`app::main_window`)
 /// and keep it above the others for 300 ms, so the window manager does
 /// not leave it behind the window that was clicked.
-fn present_main_window() {
+pub(crate) fn present_main_window() {
     use tabit_vte::gtk::{g_object_ref, g_object_unref, gtk_window_present, gtk_window_set_keep_above};
     let Some(w) = app::main_window() else {
         return;

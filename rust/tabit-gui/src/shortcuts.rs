@@ -2,7 +2,7 @@
 
 use libc::c_void;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use tabit_core::config::{config_dir, write_json_atomic};
@@ -17,27 +17,35 @@ use tabit_vte::gtk::{
 pub const DEFAULT_KEY_ACTIONS: &[(&str, &str, &str)] = &[
     ("new_shell", "New terminal", "<Primary><Shift>t"),
     ("new_serial", "New serial", "<Primary><Shift>s"),
-    ("new_ai", "New AI session", "<Primary><Shift>a"),
+    ("new_ai", "New AI tab", "<Primary><Shift>a"),
     ("new_note", "New note", "<Primary><Shift>n"),
     ("new_connect", "New connect", "<Primary><Shift>e"),
     ("new_command", "New command", "<Primary><Shift>d"),
     ("new_tmux", "New tmux", "<Primary><Shift>m"),
-    ("close_session", "Close session", "<Primary><Shift>w"),
-    ("rename_session", "Rename session", "F2"),
-    ("prev_session", "Previous session", "<Primary>Page_Up"),
-    ("next_session", "Next session", "<Primary>Page_Down"),
+    ("close_session", "Close tab", "<Primary><Shift>w"),
+    // Rust only (as the two below): the tab with its command and place
+    ("reopen_tab", "Reopen closed tab", "<Primary><Shift>o"),
+    // was F2, which programs in a terminal use (BIOS setup over a serial
+    // line, mc, htop): F2 still renames when the tab list has the focus
+    ("rename_session", "Rename tab", "<Primary><Shift>r"),
+    ("prev_session", "Previous tab", "<Primary>Page_Up"),
+    ("next_session", "Next tab", "<Primary>Page_Down"),
     ("move_tab_up", "Move tab up", "<Primary><Shift>Page_Up"),
     ("move_tab_down", "Move tab down", "<Primary><Shift>Page_Down"),
     ("move_group_up", "Move group up", "<Primary><Shift><Alt>Page_Up"),
     ("move_group_down", "Move group down", "<Primary><Shift><Alt>Page_Down"),
     ("toggle_group_collapse", "Toggle group collapse", "<Primary><Alt>g"),
-    ("group_session", "Group session", "<Primary>g"),
-    ("ungroup_session", "Ungroup session", "<Primary><Shift>g"),
+    // was Ctrl+G, which nano, less, Claude and others use in a terminal: a
+    // slip moved the tab
+    ("group_session", "Group tab", "<Primary><Shift><Alt>g"),
+    ("ungroup_session", "Ungroup tab", "<Primary><Shift>g"),
     // Python's name; with no split view it only goes back to the last tab
     ("focus_other_pane", "Last tab (back and forth)", "<Primary>Tab"),
     // Rust only (Python ignores the key): Ctrl+F stays Find in a note and
     // the shell's forward-char in a terminal
     ("focus_filter", "Filter tabs", "<Primary><Alt>f"),
+    ("next_waiting", "Tab that needs you", "<Primary><Shift>j"),
+    ("open_settings", "Settings", "<Primary>comma"),
     ("save_note", "Save note", "<Primary>s"),
     ("note_b64_enc", "Note: Base64 encode", "<Primary><Alt>b"),
     ("note_b64_dec", "Note: Base64 decode", "<Primary><Shift><Alt>b"),
@@ -56,6 +64,22 @@ pub const DEFAULT_KEY_ACTIONS: &[(&str, &str, &str)] = &[
 pub struct Accel {
     pub keyval: u32,
     pub mods: u32,
+}
+
+/// The two keys that moved in v3.1.1.1: a keys.json without this mark was saved
+/// by an older tabit, which wrote every key, so the old default in it is
+/// not a choice. A tabit that wrote the mark means what it says.
+const MOVED: &[(&str, &str)] = &[("rename_session", "F2"), ("group_session", "<Primary>g")];
+const MARK: &str = "_keys";
+const MARK_NOW: &str = "2";
+
+/// Whether a combo may be a shortcut: a plain letter would take it from
+/// everything you type. Ctrl, Alt or Super, a function key, or Shift with a
+/// key like Insert or Page Up.
+pub fn usable(a: Accel) -> bool {
+    a.mods & (GDK_CONTROL_MASK | GDK_MOD1_MASK | SUPER_MASK) != 0
+        || (0xffbe..=0xffe0).contains(&a.keyval) // F1..F35
+        || (a.mods & GDK_SHIFT_MASK != 0 && (0xff50..=0xff6b).contains(&a.keyval)) // Home..Insert
 }
 
 /// Normalize GTK event `(keyval, state)` so `<Primary><Shift>c` matches both `'C'` and `'c'`.
@@ -149,6 +173,19 @@ pub struct KeyMap {
     pub parsed: HashMap<String, Accel>,
 }
 
+/// A default that came with an update never takes a key the user gave to
+/// something else: that action keeps its old key if it had one, else none.
+fn yield_to(raw: &mut HashMap<String, String>, chosen: &HashSet<String>) {
+    let taken: Vec<Accel> = chosen.iter().filter_map(|a| parse_accel(raw.get(a)?)).collect();
+    let free = |k: &str| !parse_accel(k).is_some_and(|a| taken.contains(&a));
+    for (act, _, def) in DEFAULT_KEY_ACTIONS {
+        if !chosen.contains(*act) && !free(def) {
+            let before = MOVED.iter().find(|(a, k)| a == act && free(k)).map_or("", |(_, k)| k);
+            raw.insert((*act).to_string(), before.to_string());
+        }
+    }
+}
+
 impl KeyMap {
     pub fn load(path: &Path) -> Self {
         let mut raw: HashMap<String, String> = DEFAULT_KEY_ACTIONS
@@ -159,11 +196,24 @@ impl KeyMap {
             if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&content) {
                 // keys this app does not know (Python's split view ones)
                 // are kept, so a save writes them back for Python
+                let old = !obj.contains_key(MARK);
+                let mut chosen = HashSet::new();
                 for (k, v) in obj {
                     if let Some(s) = v.as_str() {
+                        if old && MOVED.contains(&(k.as_str(), s)) {
+                            continue;
+                        }
+                        let ours = DEFAULT_KEY_ACTIONS.iter().any(|(a, _, _)| *a == k);
+                        if ours && !s.is_empty() && !parse_accel(s).is_some_and(usable) {
+                            continue; // cannot work: the default, and the window shows that
+                        }
+                        if ours {
+                            chosen.insert(k.clone());
+                        }
                         raw.insert(k, s.to_string());
                     }
                 }
+                yield_to(&mut raw, &chosen);
             }
         }
         Self::from_raw(raw)
@@ -173,7 +223,10 @@ impl KeyMap {
         let mut parsed = HashMap::new();
         for (act, _, def) in DEFAULT_KEY_ACTIONS {
             let val = raw.get(*act).map(String::as_str).unwrap_or(*def);
-            if let Some(ac) = parse_accel(val).or_else(|| parse_accel(def)) {
+            if val.is_empty() {
+                continue; // turned off
+            }
+            if let Some(ac) = parse_accel(val).filter(|a| usable(*a)).or_else(|| parse_accel(def)) {
                 parsed.insert((*act).to_string(), ac);
             }
         }
@@ -187,6 +240,7 @@ impl KeyMap {
                 map.insert((*act).to_string(), Value::String(v.clone()));
             }
         }
+        map.insert(MARK.into(), Value::String(MARK_NOW.into()));
         // then the ones only Python knows, unchanged
         let mut extra: Vec<_> = self.raw.iter().filter(|(k, _)| !map.contains_key(*k)).collect();
         extra.sort();
@@ -211,14 +265,14 @@ impl KeyMap {
 
 /// Python `KEY_ACTIONS`' groups: (group name, the actions in it), in order.
 pub const KEY_GROUPS: &[(&str, &[&str])] = &[
-    ("New session", &["new_shell", "new_serial", "new_ai", "new_note", "new_connect", "new_command", "new_tmux"]),
-    ("Session", &["close_session", "rename_session", "prev_session", "next_session"]),
+    ("New tab", &["new_shell", "new_serial", "new_ai", "new_note", "new_connect", "new_command", "new_tmux"]),
+    ("Tab", &["close_session", "reopen_tab", "rename_session", "prev_session", "next_session"]),
     (
         "Order & groups",
         &["move_tab_up", "move_tab_down", "move_group_up", "move_group_down", "toggle_group_collapse", "group_session", "ungroup_session"],
     ),
     // where Python has "Split panes"; keeps the two columns as even
-    ("Tabs", &["focus_other_pane", "focus_filter"]),
+    ("Go to", &["focus_other_pane", "next_waiting", "focus_filter", "open_settings"]),
     ("Note", &["save_note", "note_b64_enc", "note_b64_dec", "note_json_fmt", "note_preview", "note_yaml_browser"]),
     ("Find", &["term_find", "note_find", "note_find_next", "note_find_prev"]),
     ("Clipboard", &["copy", "paste"]),
@@ -243,6 +297,9 @@ pub fn split_key_groups() -> (usize, usize) {
 /// GTK's label for an accelerator name ("Shift+Ctrl+T"), as Python's
 /// `_accel_label_from_name`.
 fn accel_text(name: &str) -> String {
+    if name.is_empty() {
+        return "Off".into();
+    }
     let Some(a) = parse_accel(name) else {
         return name.to_string();
     };
@@ -326,6 +383,7 @@ where
                         return; // one capture at a time
                     }
                     unsafe { gtk_button_set_label(btn, c"Press a key\u{2026}".as_ptr()) };
+                    let def = DEFAULT_KEY_ACTIONS.iter().find(|(a, _, _)| *a == act).map(|(_, _, d)| *d).unwrap_or("");
                     let (accels, cap2, act) = (Rc::clone(&accels), Rc::clone(&capture), act.clone());
                     let id = tabit_vte::events::connect_event(dlg, "key-press-event", move |ev| {
                         if cap2.get() == 0 {
@@ -335,11 +393,20 @@ where
                         let name = unsafe { ptr_to_string(gdk_keyval_name(kv)) }.to_lowercase();
                         if name == "escape" {
                             unsafe { gtk_button_set_label(btn, cstr(&accel_text(&accels.borrow()[&act])).as_ptr()) };
+                        } else if event_mods(state) == 0 && (name == "backspace" || name == "delete") {
+                            // off, or back to how it came
+                            let new = if name == "backspace" { "" } else { def };
+                            unsafe { gtk_button_set_label(btn, cstr(&accel_text(new)).as_ptr()) };
+                            accels.borrow_mut().insert(act.clone(), new.to_string());
                         } else if name.starts_with("control_") || name.starts_with("shift_") || name.starts_with("alt_") || name.starts_with("super_") || name.starts_with("meta_") {
                             return true; // wait for the real key
                         } else {
                             // Super+K must not end up as a bare K
                             let mods = event_mods(state);
+                            if !usable(Accel { keyval: normalize_event_key(kv, 0).0, mods }) {
+                                unsafe { gtk_button_set_label(btn, c"Add Ctrl, Alt or an F key\u{2026}".as_ptr()) };
+                                return true; // go on waiting
+                            }
                             let accel = unsafe {
                                 let p = gtk_accelerator_name(kv, mods);
                                 let s = ptr_to_string(p);
@@ -361,11 +428,15 @@ where
             }
         }
     }
-    let hint = crate::ui_util::label_left("Click a shortcut, then press the new key combo.\nEsc cancels capture. Stored in ~/.config/tabit/keys.json");
+    let hint = crate::ui_util::label_left(
+        "Click a shortcut, then press the new keys. Backspace turns it off, Delete brings its default back, Esc cancels.\n\
+         Always there: Ctrl+plus, Ctrl+minus and Ctrl+0 for the text size. On a group\u{2019}s header F2 renames the group.\n\
+         Stored in ~/.config/tabit/keys.json",
+    );
     unsafe {
         uf::gtk_widget_set_margin_top(hint, 8);
         let area = gtk_dialog_get_content_area(dlg);
-        gtk_container_add(area, grid);
+        gtk_container_add(area, crate::ui_util::scrolled(grid, (crate::settings_extra::screen_room(parent_win) - 220).max(240)));
         gtk_container_add(area, hint);
         gtk_widget_show_all(dlg);
     }
@@ -491,6 +562,45 @@ mod tests {
             Some("new_shell")
         );
         let _ = fs::remove_file(&tmp);
+
+        // off stays off, over a save too; and it shares nothing
+        let mut raw = KeyMap::load(&tmp).raw;
+        raw.insert("ungroup_session".into(), String::new());
+        KeyMap::from_raw(raw).save(&tmp);
+        let km = KeyMap::load(&tmp);
+        assert!(!km.parsed.contains_key("ungroup_session"));
+        assert_eq!(km.match_action('g' as u32, GDK_CONTROL_MASK | GDK_SHIFT_MASK), None);
+
+        // a bare letter in the file does not take that letter from typing
+        fs::write(&tmp, r#"{"new_shell": "k", "_keys": "2"}"#).unwrap();
+        let km = KeyMap::load(&tmp);
+        assert_eq!(km.match_action('k' as u32, 0), None);
+        assert_eq!(km.match_action('t' as u32, GDK_CONTROL_MASK | GDK_SHIFT_MASK), Some("new_shell"));
+        let f = |s: &str| usable(parse_accel(s).unwrap());
+        assert!(f("F2") && f("<Shift>F3") && f("<Shift>Insert") && f("<Alt>1") && f("<Super>k"));
+        assert!(!f("k") && !f("<Shift>k") && !f("Return") && !f("<Shift>Return") && !f("Insert"));
+
+        // an old file wrote every key: its F2 and Ctrl+G are only the old
+        // defaults, and go to the terminal now
+        fs::write(&tmp, r#"{"rename_session": "F2", "group_session": "<Primary>g", "close_session": "<Primary><Alt>q"}"#).unwrap();
+        let km = KeyMap::load(&tmp);
+        assert_eq!((km.match_action(0xffbf, 0), km.match_action('g' as u32, GDK_CONTROL_MASK)), (None, None));
+        assert_eq!(km.match_action('r' as u32, GDK_CONTROL_MASK | GDK_SHIFT_MASK), Some("rename_session"));
+        assert_eq!(km.match_action('q' as u32, GDK_CONTROL_MASK | GDK_MOD1_MASK), Some("close_session"));
+        // chosen again in this tabit: kept
+        let mut raw = km.raw;
+        raw.insert("rename_session".into(), "F2".into());
+        KeyMap::from_raw(raw).save(&tmp);
+        assert_eq!(KeyMap::load(&tmp).match_action(0xffbf, 0), Some("rename_session"));
+        let _ = fs::remove_file(&tmp);
+
+        // a key the user gave away earlier is not taken by a new default
+        fs::write(&tmp, r#"{"rename_session": "F2", "note_preview": "<Primary><Shift>o", "copy": "<Primary><Shift>r", "new_shell": "k"}"#).unwrap();
+        let km = KeyMap::load(&tmp);
+        let cs = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
+        assert_eq!((km.match_action('o' as u32, cs), km.raw["reopen_tab"].as_str()), (Some("note_preview"), ""));
+        assert_eq!((km.match_action('r' as u32, cs), km.match_action(0xffbf, 0)), (Some("copy"), Some("rename_session")));
+        assert_eq!(km.raw["new_shell"], "<Primary><Shift>t", "the window shows what works");
 
         // Python's split keys: kept and written back, never matched
         fs::write(&tmp, r#"{"toggle_split": "<Primary><Alt>r", "new_shell": "<Primary><Alt>k"}"#).unwrap();

@@ -19,7 +19,8 @@ use tabit_chat::manager::{
     answers_group, brief, clean_snip, from_group, leading_name, paused_notice, ChatRecord,
     ChatStore, GroupRecord, RouteOutcome,
 };
-use tabit_chat::planner::{planner_apply, planner_parse, PlannerError};
+use tabit_chat::ask_about::{about, about_prompt, command_prompt, grown, ReadAt};
+use tabit_chat::planner::{planner_apply, planner_note, planner_parse, PlannerError};
 use tabit_chat::screen_menu::{
     block_left, card_question, grok_draft, open_question, screen_dialog_open, screen_keys,
     screen_prompt, screen_suggestion, transcript_keys, unanswered_ask, Menu, BLOCK_NEAR, SCREEN_ROWS,
@@ -239,6 +240,9 @@ struct PendingAsk {
     suggest: Value, // Claude's permission_suggestions: "always" sends them back
     screen: Option<Menu>, // a menu on the tab's screen: answered by pressing keys
     left: Option<u32>,    // seconds left on Claude's countdown under it, last look
+    look: u8,             // looks left for its command in the transcript, which may come a moment later
+    read_at: ReadAt,      // where that command was read
+    tx: String,           // the tab's transcript
     tab_q: bool,          // Claude's own AskUserQuestion, read from the tab's transcript
     local: bool,          // a tool of ours asked (Python's ask_local), not Claude: the answer goes to its waiter
 }
@@ -249,7 +253,22 @@ impl PendingAsk {
     fn from_tab(&self) -> bool {
         self.screen.is_some() || self.tab_q
     }
+
+    /// The tab's prompt is for another command than the card the answer is
+    /// from (`key`, "" from an old page): two prompts can look the same on
+    /// the screen, so the transcript is read again before a key is pressed.
+    fn asks_other(&self, key: &str) -> bool {
+        let held = self.ev.pointer("/about/key").and_then(|v| v.as_str()).unwrap_or("");
+        if !key.is_empty() && key != held {
+            return true;
+        }
+        let prompt = self.screen.as_ref().filter(|_| !held.is_empty()).and_then(|m| command_prompt(&m.detail));
+        prompt.is_some_and(|p| about_prompt(&p, Path::new(&self.tx), &self.read_at).0["key"] != held)
+    }
 }
+
+/// Looks at a new command prompt until its command is in the transcript.
+const LOOKS: u8 = 3;
 
 #[derive(Default)]
 struct ChatRuntime {
@@ -1039,6 +1058,14 @@ impl ChatService {
             .flatten();
         let check_screen = waiting || (lines_waiting && matches!(status, "ready" | "idle"));
         let menu = if check_screen && raw_q.is_none() { self.screen_menu(tid, cli) } else { None };
+        // a command prompt: what it is for, read when its card is new, and
+        // again once the transcript went on: the next prompt may look the same
+        let about = menu.as_ref().filter(|_| cli == "claude").and_then(|m| {
+            let p = command_prompt(&m.detail)?;
+            let known = self.inner.lock().unwrap().rt.get(cid).and_then(|r| r.pending.get(&m.id).map(|p| (p.look, p.read_at.clone())));
+            let (look, was) = known.unwrap_or((LOOKS, None));
+            (look > 0 || grown(&was)).then(|| about_prompt(&p, Path::new(transcript), &was))
+        });
         let mut st = self.inner.lock().unwrap();
         let Some(rt) = st.rt.get_mut(cid) else {
             return;
@@ -1103,6 +1130,21 @@ impl ChatService {
         } else if let Some(c) = menu {
             if let Some(p) = rt.pending.get_mut(&c.id) {
                 p.left = block_left(&c.detail);
+                p.look = p.look.saturating_sub(1);
+                p.tx = transcript.to_string();
+                if let Some((a, at)) = about {
+                    if at.is_some() {
+                        p.look = 0;
+                    } else if p.read_at.is_some() {
+                        p.look = LOOKS;
+                    }
+                    p.read_at = at;
+                    if p.ev["about"] != a {
+                        p.ev["about"] = a;
+                        p.ev["left"] = json!(p.left);
+                        events.extend(p.ev.as_object().cloned());      // the card, drawn again
+                    }
+                }
             } else {
                 let q: String = c.question.chars().take(200).collect();
                 let options: Vec<Value> = c.options.iter().map(|o| json!({ "label": o, "description": "" })).collect();
@@ -1116,6 +1158,13 @@ impl ChatService {
                 ev.insert("questions".into(), questions.clone());
                 ev.insert("detail".into(), json!(c.detail));
                 ev.insert("can_remember".into(), json!(false));
+                let look = if about.as_ref().is_some_and(|(_, at)| at.is_none()) { LOOKS } else { 0 };
+                let mut read_at = None;
+                if let Some((a, at)) = about {
+                    read_at = at;
+                    ev.insert("about".into(), a);
+                    ev.insert("left".into(), json!(block_left(&c.detail)));
+                }
                 rt.pending.insert(
                     c.id.clone(),
                     PendingAsk {
@@ -1123,6 +1172,9 @@ impl ChatService {
                         input: json!({ "questions": questions }),
                         suggest: Value::Null,
                         left: block_left(&c.detail),
+                        look,
+                        read_at,
+                        tx: transcript.to_string(),
                         screen: Some(c),
                         tab_q: false,
                         local: false,
@@ -2250,9 +2302,10 @@ impl ChatService {
 
         let mut out = look();
         // Token-cost optimization preserved from AGENTS.md:
-        // structural UI edits (add/toggle/edit/delete, and the sub-item ops
-        // subadd/subtoggle/subedit/subdelete) modify planner.md directly
-        // without waking any AI; only comments wake manager / assigned tabs.
+        // structural UI edits (add/toggle/edit/delete, the sub-item ops
+        // subadd/subtoggle/subedit/subdelete, and noteedit/notedelete on a
+        // comment already there) modify planner.md directly without waking
+        // any AI; only new comments wake manager / assigned tabs.
         // An item comment inlines the item's capped `block`; a sub-item
         // comment (subcomment) inlines only the card's title line, that
         // sub-item's line and its comments, not the whole card.
@@ -2322,10 +2375,7 @@ when you have read it.",
         let Some(ref w) = was else {
             return;
         };
-        let comment: String = text_field(body, "text")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let comment = planner_note(&text_field(body, "text"));
         if comment.is_empty() {
             return;
         }
@@ -2699,6 +2749,9 @@ when you have read it.",
         else {
             return String::new();
         };
+        if let Some(what) = ev.pointer("/about/for").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            return clean_snip(&format!("Let it run? {what}"), 100);
+        }
         let raw = ev
             .get("questions")
             .and_then(|v| v.as_array())
@@ -4002,7 +4055,7 @@ when you have read it.",
         let Some(rt) = st.rt.get_mut(cid) else {
             return (404, json!({ "error": "that question is gone" }));
         };
-        let Some(ask) = rt.pending.remove(&rid) else {
+        let Some(mut ask) = rt.pending.remove(&rid) else {
             return (404, json!({ "error": "that question is gone" }));
         };
         if ask.local {
@@ -4028,6 +4081,10 @@ when you have read it.",
             let cli = tab.get("cli").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("claude").to_string();
             let answers = body.get("answers").and_then(|v| v.as_object());
             let res = match &ask.screen {
+                Some(_) if ask.asks_other(&text_field(body, "key")) => {
+                    ask.look = LOOKS;
+                    Err(TabAnswer::Other("the tab asks about another command now: look at the card again".into()))
+                }
                 Some(menu) => self.answer_tab(&tid, &cli, menu, allow, answers),
                 None => {
                     let qs = ask.input.get("questions").cloned().unwrap_or(Value::Null);
@@ -4861,6 +4918,11 @@ when you have read it.",
                         ev.insert("detail".into(), json!(cut(&pretty, KEEP_TEXT)));
                         let can_remember = suggest.as_array().is_some_and(|a| !a.is_empty());
                         ev.insert("can_remember".into(), json!(can_remember));
+                        if let Some(cmd) = input.get("command").and_then(|v| v.as_str()).filter(|_| tool == "Bash") {
+                            let what = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                            let free = input.get("dangerouslyDisableSandbox").and_then(|v| v.as_bool()) == Some(true);
+                            ev.insert("about".into(), about(cmd, what, if free { "It wants to run outside the sandbox." } else { "" }, false));
+                        }
                         if tool == "ExitPlanMode" {
                             if let Some(plan) = input.get("plan").and_then(|v| v.as_str()) {
                                 ev.insert("plan".into(), json!(cut(plan, 20_000)));

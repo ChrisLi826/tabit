@@ -92,7 +92,7 @@ jobs:
           PKG="tabit-linux-x86_64"
           mkdir -p "dist/${PKG}"
           cp install.sh tabit.py tty_shim.py tabit_chat.py chat.html remote.html \
-             settings.js tabit-tabs sudo_askpass.py agent_detect.py \
+             settings.js kb.html kb.js tabit-tabs sudo_askpass.py agent_detect.py \
              agent_status.py grok_status_hook.py tabit_chrome.toml \
              release-codenames.json tabit.svg tabit-app.svg \
              tabit-remote.svg tabit-remote-app.svg "dist/${PKG}/"

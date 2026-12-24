@@ -677,7 +677,7 @@ pub fn run_new_ai_dialog(
     let flag = |k: &str, d: bool| settings.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
     let last = load_ai_last(&ai_last_file());
     let entries = load_ai_clis();
-    let dlg = new_dialog(parent, "New AI session", &[("Cancel", GTK_RESPONSE_CANCEL), ("Open", GTK_RESPONSE_OK)]);
+    let dlg = new_dialog(parent, "New AI tab", &[("Cancel", GTK_RESPONSE_CANCEL), ("Open", GTK_RESPONSE_OK)]);
     let grid = unsafe { gtk_grid_new() };
     unsafe {
         gtk_grid_set_row_spacing(grid, 6);

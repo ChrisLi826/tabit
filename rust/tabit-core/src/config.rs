@@ -32,6 +32,18 @@ pub fn default_settings() -> Map<String, Value> {
         "remote_files": false,
         // the desktop view (`/api/desk/*`): set only in the Settings dialog
         "remote_desk": false,
+        // the knowledge base (`/kb`): "" = the folder and address tabit suggests
+        "kb_on": false,
+        "kb_dir": "",
+        // "Let Claude add notes by itself" and which Claude (kb_curator.rs)
+        "kb_ai": false,
+        "kb_ai_account": "claude",
+        "kb_ai_model": "sonnet",
+        // the notes' own daily tidy-up, setup/kb_organize.sh (kb_tidy.rs)
+        "kb_tidy": false,
+        "kb_tidy_account": "claude",
+        "kb_tidy_model": "sonnet",
+        "kb_tidy_big": "opus",
         "uploads_auto_clean": false,
         "uploads_keep_days": 30,
         "ai_fresh_on_restore": false,
@@ -53,6 +65,8 @@ pub fn default_settings() -> Map<String, Value> {
         // Stable is the Rust (v3+) releases; "python" rolls back to tabit 2
         // (a settings.json that names a channel keeps it)
         "update_channel": "stable",
+        // Rust only: look for a new version once a week, at start
+        "update_check": true,
     }) {
         Value::Object(m) => m,
         _ => unreachable!(),

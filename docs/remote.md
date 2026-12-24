@@ -38,8 +38,27 @@ get a new one.
 
 ## Turning it on
 
-**Settings… → Remote.** Turning it on gets Tailscale ready on this computer
-first. It asks once before it does anything, then:
+**Settings… → Remote → Connect a phone…** opens a window with the whole way,
+five steps that tick themselves off:
+
+1. **Tailscale on this computer**: tabit installs and starts it.
+2. **Log in to Tailscale**: the login page opens in your browser. A free
+   account is enough.
+3. **tabit's own address**: `https://<this-host>.<tailnet>.ts.net/`.
+4. **Tailscale app on the phone**: scan the code to get the app (iPhone and
+   Android), and log in there with the same account.
+5. **Open tabit on the phone**: the code changes to tabit's address by itself
+   once the phone is in your tailnet. Scan it.
+
+The code holds only that address, which is no secret: it opens for your own
+Tailscale login alone. A step that stops says why, next to a **Try again**
+button. The window can be closed and opened again; a click on the Remote line
+under the tab list opens it too. Closing it while it asks its question counts as
+**Not now**: Remote goes off again, and **Connect a phone…** starts it anew. **Let the phone type into tabs**
+in the same window is the second switch below: Tabit Chat needs it.
+
+The first tick in Settings… → Remote, then Save, does the same. Either way
+tabit asks once before it changes anything on this computer, then:
 
 1. installs Tailscale (the official script),
 2. starts the service,
@@ -47,8 +66,8 @@ first. It asks once before it does anything, then:
 4. opens the Tailscale login page in your browser,
 5. opens the page that turns on Serve for your tailnet.
 
-Steps that need root ask for your password, and each runs at most once.
-Saying No turns Remote off again. Tailscale 1.106 and later pass the page
+Steps that need root ask for your password (a window that waits 5 minutes),
+and each runs at most once a try. **Not now** turns Remote off again. Tailscale 1.106 and later pass the page
 on to tabit only when root sets it up, so the first time tabit asks for
 your password once (sudo). Tailscale keeps that setup: a restart or a
 reboot does not ask again. Turning Remote off and on may ask once more.
@@ -62,10 +81,20 @@ one). While it is off, Remote does not turn it on again by itself.
 These are on this page only, not on the phone: turning Tailscale off from
 the phone would cut the phone off.
 
+Once a minute tabit looks whether Tailscale still runs here. When it was
+turned off or logged out, the line under the tab list says so, and Remote
+comes back by itself when Tailscale does.
+
+**After a restart of this computer** the phone finds tabit once tabit runs.
+**Start tabit when I log in to this computer** (Settings… → Remote, off by
+default) starts it with your desktop. A computer that waits at its login
+screen has no tabit yet.
+
 ## The four switches
 
 **Remote** (the first switch) — a page you can only look at: groups, tabs,
-AI status, live updates.
+AI status, live updates. Tabit Chat is not there without the second switch;
+the page says so.
 
 **Allow typing into tabs** (off by default) — the page can open any terminal
 tab (shell, serial, tmux, AI) and type into it. For a shell or a serial
@@ -125,7 +154,10 @@ console, that is a remote shell from your phone.
   tmux close on a restart; tmux tabs keep running. An update needs sudo
   without a password, and a restart or an update waits until no note has
   unsaved changes: their questions would open on a desk nobody is at.
-  Remote's own switches can only be changed at the computer. New tab's AI
+  *Remote access* and *Allow typing* can only be switched in tabit's own
+  Settings: off by mistake, the phone could not turn them on again. *Allow
+  opening files* and *Allow the desktop view* can be switched in the page
+  too, but only in a browser on this computer. New tab's AI
   also picks a Claude account once there is more than one.
 
 **Allow opening files** — tap a path or a note tab to read the file. Only

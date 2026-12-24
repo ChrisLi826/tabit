@@ -73,6 +73,9 @@ pub struct AppRouter {
     pub askpass: Arc<Askpass>,
     /// The page files, gzipped once: name -> the file it came from.
     pages: Mutex<HashMap<String, Page>>,
+    kb: crate::kb::Kb,
+    /// Remote is off: the notes and nothing else (`notes_only`).
+    only_kb: bool,
 }
 
 struct Page {
@@ -88,6 +91,42 @@ fn q_token(req: &HttpRequest) -> &str {
     query.split('&').find_map(|kv| kv.strip_prefix("token=")).unwrap_or("")
 }
 
+/// Settings the pages may change only on this computer: a phone cannot open
+/// more of the computer to itself.
+const HERE_ONLY: [&str; 2] = ["remote_files", "remote_desk"];
+
+/// The request comes from this very computer: the 127.0.0.1 door, or
+/// Tailscale with one of our own addresses: the way there then starts at
+/// that same address (`connect` on UDP only asks the routes, it sends nothing).
+fn from_here(req: &HttpRequest) -> bool {
+    req.is_local()
+        || req
+            .header("X-Forwarded-For")
+            .and_then(|v| v.rsplit(',').next()?.trim().parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| {
+                let any = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+                let start = std::net::UdpSocket::bind(any).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr()));
+                start.is_ok_and(|a| a.ip() == ip)
+            })
+}
+
+/// The parts' JPEGs in one body, and where each goes in X-Desk-Parts:
+/// "x,y,w,h,bytes;...". 204: nothing changed. Never gzipped: JPEG is packed.
+fn send_live(writer: &mut StreamWriter, live: Option<crate::desk::DeskLive>) {
+    let mut extra_headers = vec![("Cache-Control".into(), "no-store".into()), ("X-Content-Type-Options".into(), "nosniff".into())];
+    let (mut status, mut body) = (204, Vec::new());
+    if let Some(l) = live {
+        status = 200;
+        let map: Vec<String> = l.parts.iter().map(|p| format!("{},{},{},{},{}", p.rect.0, p.rect.1, p.rect.2, p.rect.3, p.jpeg.len())).collect();
+        extra_headers.push(("X-Desk-Id".into(), l.id));
+        extra_headers.push(("X-Desk-Size".into(), format!("{}x{}", l.screen_w, l.screen_h)));
+        extra_headers.push(("X-Desk-Parts".into(), map.join(";")));
+        body = l.parts.into_iter().flat_map(|p| p.jpeg).collect();
+    }
+    let meta = ResponseMeta { status, ctype: "application/octet-stream".into(), extra_headers, body };
+    writer.send_payload(&meta, &meta.body, false);
+}
+
 impl AppRouter {
     pub fn new(bridge: Arc<dyn TabitBridge>, chat: Arc<ChatService>) -> Self {
         Self {
@@ -97,7 +136,16 @@ impl AppRouter {
             chat_streams: Arc::new(StreamRegistry::new()),
             askpass: Arc::new(Askpass::new()),
             pages: Mutex::new(HashMap::new()),
+            kb: crate::kb::Kb::default(),
+            only_kb: false,
         }
+    }
+
+    /// For the notes page while Remote is off: no chat, no tabs, no typing,
+    /// no files. (The server around it opens the 127.0.0.1 door only.)
+    pub fn notes_only(mut self) -> Self {
+        self.only_kb = true;
+        self
     }
 
     pub fn handle(&self, req: &HttpRequest, mut writer: StreamWriter, stop: &AtomicBool) {
@@ -109,6 +157,14 @@ impl AppRouter {
         } else {
             trimmed.split('/').collect()
         };
+
+        if self.only_kb {
+            let page = matches!(path.as_str(), "/kb" | "/kb.js") || REMOTE_ICONS.contains(&path.as_str());
+            if !page && parts.get(..2) != Some(&["api", "kb"][..]) {
+                writer.send_bytes(404, "text/plain", b"Remote is off (tabit's Settings > Remote)");
+                return;
+            }
+        }
 
         if req.method == "POST" {
             self.handle_post(req, &path, &q, &parts, &mut writer);
@@ -150,7 +206,12 @@ impl AppRouter {
         }
 
         if parts.len() == 3 && parts[0] == "api" && parts[1] == "desk" {
-            self.desk_get(parts[2], &q, &mut writer);
+            self.desk_get(req, parts[2], &q, &mut writer);
+            return;
+        }
+
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "kb" {
+            self.kb_get(req, parts[2], &q, &mut writer);
             return;
         }
 
@@ -170,6 +231,8 @@ impl AppRouter {
             }
             "/settings.js" => self.send_page(req, "settings.js", "text/javascript; charset=utf-8", &mut writer),
             "/terminal" => self.send_page(req, "remote.html", "text/html; charset=utf-8", &mut writer),
+            "/kb" => self.send_page(req, "kb.html", "text/html; charset=utf-8", &mut writer),
+            "/kb.js" => self.send_page(req, "kb.js", "text/javascript; charset=utf-8", &mut writer),
             "/manifest.webmanifest" => {
                 let m = json!({
                     "name": "tabit",
@@ -228,7 +291,8 @@ impl AppRouter {
                         &json!({ "error": "typing from the phone is off (Settings > Remote)" }),
                     );
                 } else {
-                    let (code, body) = self.bridge.admin("state", &json!({}));
+                    let (code, mut body) = self.bridge.admin("state", &json!({}));
+                    body["here"] = json!(from_here(req));
                     writer.send_json(code, &body);
                 }
             }
@@ -304,6 +368,11 @@ impl AppRouter {
             writer.send_json(code, &res);
             return;
         }
+        if parts.len() == 3 && parts[0] == "api" && parts[1] == "kb" {
+            let (code, res) = self.kb_post(req, parts[2], &body);
+            writer.send_json(code, &res);
+            return;
+        }
         if parts == ["api", "dirs", "new"] {
             let (code, res) = self.mkdir(&body);
             writer.send_json(code, &res);
@@ -330,6 +399,10 @@ impl AppRouter {
                 return;
             }
             let op = pct_decode(parts[2]);
+            if op == "set" && !from_here(req) && body.as_object().is_some_and(|m| HERE_ONLY.iter().any(|k| m.contains_key(*k))) {
+                writer.send_json(403, &json!({ "error": "this switch opens more of the computer: change it on the computer itself" }));
+                return;
+            }
             let (code, res) = self.bridge.admin(&op, &body);
             writer.send_json(code, &res);
             return;
@@ -378,11 +451,120 @@ impl AppRouter {
         writer.send_json(404, &json!({ "error": "not found" }));
     }
 
-    /// GET /api/desk/state and /api/desk/frame?w=&have= (the desktop view).
-    /// Both need typing from the phone on; the frame also needs the desktop
-    /// view's own switch (`desk_why`).
-    fn desk_get(&self, what: &str, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
-        if !matches!(what, "state" | "frame") {
+    /// The notes' folder, or why this visitor may not read it: the switch in
+    /// Settings, and on the phone also "Allow opening files".
+    fn kb_root(&self, req: &HttpRequest) -> Result<PathBuf, (u16, String)> {
+        let s = tabit_core::config::load_settings(&self.bridge.config_dir().join("settings.json"));
+        if !s.get("kb_on").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err((403, "The knowledge base is off. On the computer, turn it on in tabit's Settings > Knowledge.".into()));
+        }
+        if !req.is_local() && !self.bridge.files_enabled() {
+            return Err((403, "Reading files from the phone is off. On the computer, turn it on in tabit's Settings > Remote.".into()));
+        }
+        let root = crate::kb::folder(&s);
+        if let Some(why) = crate::kb::folder_problem(&root) {
+            return Err((403, format!("{}: {why}", root.display())));
+        }
+        if !root.is_dir() {
+            return Err((404, format!("The folder {} is not there. Settings > Knowledge can make it.", root.display())));
+        }
+        Ok(root)
+    }
+
+    fn kb_get(&self, req: &HttpRequest, what: &str, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
+        let root = match self.kb_root(req) {
+            Ok(r) => r,
+            Err((code, why)) => return writer.send_json(code, &json!({ "error": why })),
+        };
+        let arg = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        match what {
+            "list" => writer.send_json(200, &self.kb.list(&root)),
+            // what this page may do here, and how the folder stands
+            "state" => {
+                let mut st = crate::kb_git::state(&crate::tailscale::SystemRunner, &root);
+                st["here"] = json!(req.is_local());
+                st["send"] = json!(self.bridge.send_enabled());
+                st["chat"] = json!(!self.only_kb);
+                if st["changed"].as_u64() > Some(0) || st["ahead"].as_u64() > Some(0) {
+                    st["held"] = json!(crate::kb_git::held(&crate::tailscale::SystemRunner, &root));
+                }
+                if let Some((at, text, by)) = crate::kb_curator::last(&self.bridge.share_dir()) {
+                    st["ai"] = json!({ "at": at, "said": text, "by": by });
+                }
+                st["tidy"] = crate::kb_tidy::state(&self.bridge.share_dir(), &root);
+                writer.send_json(200, &st);
+            }
+            "note" => match self.kb.note(&root, arg("p")) {
+                Some(n) => writer.send_json(200, &n),
+                None => writer.send_json(404, &json!({ "error": "that note is not here any more" })),
+            },
+            "raw" => match self.kb.raw(&root, arg("p")) {
+                Ok(v) => writer.send_json(200, &v),
+                Err((code, why)) => writer.send_json(code, &json!({ "error": why })),
+            },
+            "topics" => writer.send_json(200, &self.kb.topics(&root)),
+            "search" => writer.send_json(200, &self.kb.search(&root, &arg("q").chars().take(200).collect::<String>())),
+            "file" => {
+                let found = crate::kb::picture(&root, arg("p")).filter(|f| self.file_problem(f).is_none());
+                let ext = found.as_ref().and_then(|f| f.extension()?.to_str()).map(|e| format!(".{}", e.to_ascii_lowercase()));
+                let mime = IMAGE_EXTS.iter().find(|(k, _)| Some(*k) == ext.as_deref()).map(|(_, m)| *m);
+                let small = found.as_ref().and_then(|f| fs::metadata(f).ok()).is_some_and(|m| m.len() <= REMOTE_FILE_MAX as u64);
+                match (mime, found.filter(|_| small).and_then(|f| fs::read(f).ok())) {
+                    (Some(m), Some(data)) => Self::send_file_ok(writer, m, &data),
+                    _ => Self::send_file_err(writer, 404, "no such picture"),
+                }
+            }
+            _ => writer.send_bytes(404, "text/plain", b"not found"),
+        }
+    }
+
+    fn kb_post(&self, req: &HttpRequest, what: &str, body: &Value) -> (u16, Value) {
+        let root = match self.kb_root(req) {
+            Ok(r) => r,
+            Err((code, why)) => return (code, json!({ "error": why })),
+        };
+        // all change something on the computer: the phone needs "typing" for it
+        if !req.is_local() && !self.bridge.send_enabled() {
+            return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+        }
+        let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let told = |r: Result<Value, crate::kb::Refused>| r.map_or_else(|(code, why)| (code, json!({ "error": why })), |v| (200, v));
+        match what {
+            "save" => told(self.kb.save(&root, text("p"), text("text"), text("have"))),
+            "new" => {
+                let tags: Vec<String> = text("tags").split([',', '\u{3001}', '\u{ff0c}']).map(|t| t.trim().trim_start_matches('#').to_string()).filter(|t| !t.is_empty()).collect();
+                told(self.kb.create(&root, text("dir"), text("title"), &tags, text("text"), &today_ymd()))
+            }
+            "sync" => {
+                let anyway = body.get("anyway").and_then(|v| v.as_bool()).unwrap_or(false);
+                match crate::kb_git::sync(&crate::tailscale::SystemRunner, &root, "kb: notes changed on this computer", None, anyway) {
+                    Ok(said) => (200, json!({ "ok": true, "said": said })),
+                    Err(e @ crate::kb_git::Stop::Held(_)) => (409, json!({ "error": e.to_string(), "held": true })),
+                    Err(e) => (409, json!({ "error": e.to_string() })),
+                }
+            }
+            "tidy" => match crate::kb_tidy::ask(&self.bridge.share_dir()) {
+                true => (200, json!({ "ok": true })),
+                false => (409, json!({ "error": "the daily tidy-up is off (Settings > Notes)" })),
+            },
+            // the note as a tab of tabit, to write in it
+            "open" => {
+                let path = body.get("p").and_then(|v| v.as_str()).unwrap_or("");
+                if self.kb.note(&root, path).is_none() {
+                    return (404, json!({ "error": "that note is not here any more" }));
+                }
+                self.bridge.tab_ops("open_note", None, &json!({ "path": root.join(path) }))
+            }
+            _ => (404, json!({ "error": "not found" })),
+        }
+    }
+
+    /// GET /api/desk/state, /api/desk/live?have=&wait= (what changed on the
+    /// screen) and /api/desk/frame?w=&have= (whole pictures, for a page that
+    /// was open before tabit had `live`). All need typing from the phone on;
+    /// the pictures also need the desktop view's own switch (`desk_why`).
+    fn desk_get(&self, req: &HttpRequest, what: &str, q: &std::collections::HashMap<String, String>, writer: &mut StreamWriter) {
+        if !matches!(what, "state" | "live" | "frame") {
             writer.send_bytes(404, "text/plain", b"not found");
             return;
         }
@@ -395,12 +577,20 @@ impl AppRouter {
             let (w, h, ime) = if why.is_none() { self.bridge.desk_info() } else { (0, 0, String::new()) };
             writer.send_json(
                 200,
-                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime }),
+                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime, "here": from_here(req) }),
             );
             return;
         }
         if let Some(why) = why {
             writer.send_json(403, &json!({ "error": why }));
+            return;
+        }
+        if what == "live" {
+            let wait = q.get("wait").and_then(|v| v.parse().ok()).unwrap_or(0).min(crate::desk::LIVE_MAX_WAIT_MS);
+            match self.bridge.desk_live(q.get("have").map_or("", String::as_str), Duration::from_millis(wait)) {
+                Ok(live) => send_live(writer, live),
+                Err((code, why)) => writer.send_json(code, &json!({ "error": why })),
+            }
             return;
         }
         let Some(width) = crate::desk::frame_width(q.get("w").map(String::as_str)) else {
@@ -447,8 +637,8 @@ impl AppRouter {
         };
         match self.bridge.desk_input(&input) {
             Ok(missed) if op == "type" => (200, json!({ "ok": true, "missed": missed, "ime": self.bridge.desk_info().2 })),
-            // a key may be the input-method switch: the page shows which one is on
-            Ok(_) if op == "key" => (200, json!({ "ok": true, "ime": self.bridge.desk_info().2 })),
+            // the page shows which input method is on now
+            Ok(_) if crate::desk::is_ime_switch(&input) => (200, json!({ "ok": true, "ime": self.bridge.desk_info().2 })),
             Ok(_) => (200, json!({ "ok": true })),
             Err((code, why)) => (code, json!({ "error": why })),
         }
@@ -677,7 +867,7 @@ impl AppRouter {
             }
         };
         let same = req.header("If-None-Match").is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
-        let meta = ResponseMeta {
+        let mut meta = ResponseMeta {
             status: if same { 304 } else { 200 },
             ctype: ctype.to_string(),
             extra_headers: vec![
@@ -687,6 +877,14 @@ impl AppRouter {
             ],
             body: Vec::new(),
         };
+        // notes may hold text from anywhere: on their page only our own
+        // script file runs, and nothing is loaded from or sent elsewhere
+        if name == "kb.html" {
+            let csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+                       manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+            meta.extra_headers.push(("Content-Security-Policy".into(), csp.into()));
+            meta.extra_headers.push(("Referrer-Policy".into(), "no-referrer".into()));
+        }
         if same {
             writer.send_payload(&meta, &[], false);
         } else if writer.takes_gzip() {
@@ -1121,7 +1319,7 @@ pub fn wanted_room(cols: Option<&str>, rows: Option<&str>) -> Option<(u16, u16)>
     ((24..=120).contains(&cols) && (12..=80).contains(&rows)).then_some((cols, rows))
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     if raw == "~" {
         PathBuf::from(home)
@@ -1157,7 +1355,7 @@ pub fn markdown_body(text: &str) -> String {
     out
 }
 
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

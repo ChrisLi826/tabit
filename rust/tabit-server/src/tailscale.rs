@@ -169,6 +169,19 @@ pub const MACHINES_URL: &str = "https://login.tailscale.com/admin/machines";
 /// The password prompt of the one sudo `tailscale serve` (Python v2.4.2).
 pub const SERVE_PROMPT: &str = "Tailscale needs your password once, to pass tabit Remote on to tabit:";
 
+/// How long a step that may ask for the password waits: the window stays
+/// open that long, so a slow answer does not stop the setup.
+pub const PASSWORD_WAIT: Duration = Duration::from_secs(300);
+/// How long the login page may take.
+pub const LOGIN_WAIT: Duration = Duration::from_secs(600);
+/// Tailscale's official install script, through a file: with `curl | sh` a
+/// failed download looks like success. curl or wget, whichever is here.
+pub const INSTALL_SH: &str = "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; u=https://tailscale.com/install.sh; \
+    if command -v curl >/dev/null 2>&1; then curl -fsSL \"$u\" -o \"$f\"; \
+    elif command -v wget >/dev/null 2>&1; then wget -qO \"$f\" \"$u\"; \
+    else echo \"needs curl or wget: install one of them (sudo apt install curl)\" >&2; exit 90; fi \
+    || { echo \"could not download $u: is this computer online?\" >&2; exit 91; }; sh \"$f\"";
+
 /// What a program printed. `code` None: it ran past its time and was killed
 /// (stdout and stderr then hold what it printed until then).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -252,10 +265,20 @@ fn drain_fd(fd: RawFd, dst: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Wait on `child` if it has exited cleanly, else reap off-thread so setuid `sudo`
+/// Ask it to end first: git takes its lock files away then, and a killed git
+/// leaves them. Wait on `child` if it has exited cleanly, else reap off-thread so setuid `sudo`
 /// refusing `SIGKILL` (`EPERM`) never stalls the caller while holding `TS_LOCK`.
 fn reap_or_detach(mut child: Child, killed: bool) -> Option<i32> {
     if !killed {
+        return child.wait().ok().and_then(|s| s.code());
+    }
+    let gone = |child: &mut Child, n: u32| {
+        (0..n).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            !matches!(child.try_wait(), Ok(None))
+        })
+    };
+    if unsafe { libc::kill(child.id() as i32, libc::SIGTERM) } == 0 && gone(&mut child, 100) {
         return child.wait().ok().and_then(|s| s.code());
     }
     let _ = child.kill();
@@ -379,9 +402,21 @@ fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// sudo itself said no (no password, a wrong one, no right to use it):
+/// asking a second time with another command does not help.
+fn sudo_refused(why: &str) -> bool {
+    Regex::new(r"(?i)password (is required|was provided)|incorrect password|^no answer in \d+ minutes|not in the sudoers|not allowed to (execute|run)")
+        .unwrap()
+        .is_match(why)
+}
+
 /// Why Tailscale did not install, after the script and then apt failed: a
 /// broken apt source is the usual cause, and `sudo apt-get update` names it.
 fn install_failed_text(script_why: &str, apt_why: &str) -> String {
+    if script_why.starts_with("needs curl or wget") || script_why.starts_with("could not download") {
+        // nothing was tried yet: apt's "no such package" would only confuse
+        return format!("Tailscale did not install: {script_why}");
+    }
     let mut text = format!("Tailscale did not install: {script_why}");
     if apt_why != script_why {
         text.push_str(&format!(" (apt: {apt_why})"));
@@ -421,12 +456,17 @@ pub fn sudo(
         full.extend(argv(&["-p", p]));
     }
     full.extend(cmd.iter().cloned());
-    let env: Vec<(String, String)> =
-        askpass.map(|a| vec![("SUDO_ASKPASS".to_string(), a.display().to_string())]).unwrap_or_default();
+    // English, whatever the user's language: `sudo_refused` reads its words
+    let mut env = vec![("LC_ALL".to_string(), "C".to_string())];
+    env.extend(askpass.map(|a| ("SUDO_ASKPASS".to_string(), a.display().to_string())));
     let out = r.run(&full, &env, timeout)?;
     match out.code {
         Some(0) => Ok(out.stdout),
-        None => Err(format!("{} timed out after {} seconds", cmd.join(" "), timeout.as_secs())),
+        // the password window was left open, or the program hangs
+        None => Err(format!(
+            "no answer in {} minutes (was the password window left open?)",
+            timeout.as_secs().div_ceil(60)
+        )),
         Some(_) => {
             let said = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
             Err(last_line(said, "failed"))
@@ -554,6 +594,82 @@ fn serve_url(r: &dyn Runner, sock: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A phone or tablet logged in to the same account as this computer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Phone {
+    pub name: String,
+    pub online: bool,
+    pub ips: Vec<String>,
+}
+
+/// The owner's own phones in `tailscale status --json`, the online ones first.
+pub fn phones(st: &Value) -> Vec<Phone> {
+    let me = st.get("Self").and_then(|s| s.get("UserID")).filter(|v| !v.is_null());
+    let Some(me) = me else { return Vec::new() };
+    let mut out: Vec<Phone> = st
+        .get("Peer")
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|p| p.get("UserID") == Some(me))
+        .filter(|p| matches!(p.get("OS").and_then(|v| v.as_str()), Some("iOS" | "android")))
+        .map(|p| {
+            let text = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            // an iPhone's host name is often "localhost": its tailnet name tells more
+            let dns = text("DNSName").split('.').next().unwrap_or("");
+            Phone {
+                name: if dns.is_empty() { text("HostName") } else { dns }.to_string(),
+                online: p.get("Online") == Some(&Value::Bool(true)),
+                ips: p
+                    .get("TailscaleIPs")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// One look for the "Connect your phone" window: no lock, nothing changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub state: TsState,
+    pub owner: Option<String>,
+    pub phones: Vec<Phone>,
+}
+
+pub fn look(r: &dyn Runner) -> Look {
+    if !installed(r) {
+        return Look { state: state(r), owner: None, phones: Vec::new() };
+    }
+    let st = status_json(r).ok().and_then(|(v, _)| v);
+    Look {
+        state: state_from(st.as_ref()),
+        owner: st.as_ref().and_then(owner),
+        phones: st.as_ref().map(phones).unwrap_or_default(),
+    }
+}
+
+/// Is a published Remote still there? Only asks, never changes anything.
+/// `Ok(login)`: Tailscale runs, under that login. `Err`: why Remote cannot
+/// be reached now. None: no clear answer (starting, busy), look again later.
+pub fn still_up(r: &dyn Runner) -> Option<Result<String, String>> {
+    let out = r.run(&argv(&["tailscale", "status", "--json", "--peers=false"]), &[], Duration::from_secs(10)).ok()?;
+    out.code?;
+    let Ok(st) = serde_json::from_str::<Value>(&out.stdout) else {
+        return Some(Err("Tailscale does not run any more on this computer".into()));
+    };
+    match st.get("BackendState").and_then(|v| v.as_str()).unwrap_or("") {
+        "Running" => owner(&st).map(Ok),
+        "Stopped" => Some(Err("Tailscale was turned off on this computer".into())),
+        "NeedsLogin" => Some(Err("Tailscale is logged out on this computer".into())),
+        "NeedsMachineAuth" => Some(Err("this computer waits for approval in the Tailscale admin console".into())),
+        _ => None,
+    }
+}
+
 /// What a Settings panel shows of Tailscale and Remote's place in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
@@ -616,7 +732,7 @@ pub fn account_cmd(r: &dyn Runner, cmd: &[String], timeout: Duration, askpass: O
         return Ok(said);
     }
     if Regex::new(r"(?i)denied|operator|root|permission").unwrap().is_match(&said) {
-        return sudo(r, cmd, timeout, None, askpass);
+        return sudo(r, cmd, timeout.max(PASSWORD_WAIT), None, askpass);
     }
     Err(last_line(&said, "failed"))
 }
@@ -655,7 +771,7 @@ pub fn up(r: &dyn Runner, askpass: Option<&Path>) -> Result<(), String> {
         out = again;
     }
     if Regex::new(r"(?i)access denied|permission|must be root|not the operator").unwrap().is_match(&out) {
-        return sudo(r, &cmd, Duration::from_secs(120), None, askpass).map(|_| ());
+        return sudo(r, &cmd, PASSWORD_WAIT, None, askpass).map(|_| ());
     }
     Err(last_line(&out, "tailscale up failed"))
 }
@@ -745,7 +861,7 @@ pub fn login(
 /// Restart tailscaled (sudo), then wait until it knows its user (or is up
 /// with no user coming): Remote can start right after.
 pub fn restart(r: &dyn Runner, askpass: Option<&Path>) -> Result<(), String> {
-    sudo(r, &argv(&["systemctl", "restart", "tailscaled"]), Duration::from_secs(120), None, askpass)?;
+    sudo(r, &argv(&["systemctl", "restart", "tailscaled"]), PASSWORD_WAIT, None, askpass)?;
     for _ in 0..20 {
         r.sleep(Duration::from_secs(1));
         let Ok((Some(st), _)) = status_json(r) else { continue };
@@ -869,7 +985,7 @@ fn prepare_steps(
         setup.agreed = Some(ok);
         ok
     };
-    let step = |setup: &mut SetupState, ui: &mut dyn SetupUi, name: &str, text: &str, cmd: Vec<String>, secs: u64| {
+    let step = |setup: &mut SetupState, ui: &mut dyn SetupUi, name: &str, text: &str, cmd: Vec<String>, wait: Duration| {
         if cancel() {
             return Err(SetupErr::NeedsUser("Remote was turned off".to_string()));
         }
@@ -880,7 +996,7 @@ fn prepare_steps(
         setup.steps_done.insert(name.to_string());
         ui.progress(text);
         // a refused password or a failed step needs the user
-        sudo(r, &cmd, Duration::from_secs(secs), None, askpass).map(|_| ()).map_err(SetupErr::NeedsUser)
+        sudo(r, &cmd, wait, None, askpass).map(|_| ()).map_err(SetupErr::NeedsUser)
     };
 
     if !r.which("tailscale") {
@@ -900,15 +1016,15 @@ fn prepare_steps(
             ui,
             "install",
             "installing Tailscale…",
-            argv(&["sh", "-c", "curl -fsSL https://tailscale.com/install.sh | sh"]),
-            900,
+            argv(&["sh", "-c", INSTALL_SH]),
+            Duration::from_secs(900),
         );
         if let (Err(SetupErr::NeedsUser(why)), false) = (&script, ran_before) {
             let why = why.clone();
             // the script stops when `apt-get update` meets any broken apt
             // source on this computer, often after it has added Tailscale's
             // own: install from that source anyway
-            if !r.which("apt-get") {
+            if !r.which("apt-get") || sudo_refused(&why) {
                 return Err(SetupErr::NeedsUser(format!("Tailscale did not install: {why}")));
             }
             if let Err(SetupErr::NeedsUser(apt_why)) = step(
@@ -917,7 +1033,7 @@ fn prepare_steps(
                 "install-apt",
                 "installing Tailscale with apt…",
                 argv(&["apt-get", "install", "-y", "tailscale"]),
-                600,
+                Duration::from_secs(600),
             ) {
                 return Err(SetupErr::NeedsUser(install_failed_text(&why, &apt_why)));
             }
@@ -942,7 +1058,7 @@ fn prepare_steps(
             if !consent(setup, ui, vec!["start the Tailscale service".to_string(), manage.clone(), login_step.clone()]) {
                 return Ok(Some(failed("the Tailscale service is not running (setup declined)", false)));
             }
-            step(setup, ui, "start", "starting Tailscale…", argv(&["systemctl", "enable", "--now", "tailscaled"]), 60)?;
+            step(setup, ui, "start", "starting Tailscale…", argv(&["systemctl", "enable", "--now", "tailscaled"]), PASSWORD_WAIT)?;
             for _ in 0..10 {
                 r.sleep(Duration::from_secs(1));
                 (st, err) = status_json(r)?;
@@ -974,7 +1090,7 @@ fn prepare_steps(
             "operator",
             "letting you run Tailscale…",
             vec!["tailscale".into(), "set".into(), format!("--operator={user}")],
-            30,
+            PASSWORD_WAIT,
         )?;
     }
     let state = st.get("BackendState").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1010,7 +1126,7 @@ fn prepare_steps(
         let code = r.stream(
             &argv(&["tailscale", "up"]),
             &[],
-            Duration::from_secs(600),
+            LOGIN_WAIT,
             &mut |line| {
                 if !line.trim().is_empty() {
                     said.push(line.trim().to_string());
@@ -1026,6 +1142,14 @@ fn prepare_steps(
             },
             cancel,
         )?;
+        if code.is_none() && !cancel() {
+            // the login page was left open: the old page is no use any more
+            ui.pending(None);
+            return Ok(Some(failed(
+                format!("nobody logged in within {} minutes. Try again to get a new login page", LOGIN_WAIT.as_secs() / 60),
+                false,
+            )));
+        }
         if code != Some(0) {
             // its own words: e.g. it wants this computer's other settings spelled out
             return Ok(Some(failed(
@@ -1080,7 +1204,7 @@ pub fn publish(r: &dyn Runner, sock: &Path, setup: &mut SetupState, ui: &mut dyn
             setup.link_opened = true;
             ui.open_url(&link);
         }
-        return failed(format!("Enable Serve in the browser page that opened ({link}), tabit retries in a minute"), true);
+        return failed(format!("turn on Serve in the browser page that opened ({link}): tabit looks again by itself"), true);
     }
     url = first_word(&out, |w| w.starts_with("https://")).unwrap_or("").to_string();
     let mut ok = o.ok() && !url.is_empty();
@@ -1089,10 +1213,10 @@ pub fn publish(r: &dyn Runner, sock: &Path, setup: &mut SetupState, ui: &mut dyn
         // once with the password, then tailscaled keeps it
         setup.steps_done.insert("serve".to_string());
         ui.progress("asking for your password");
-        match sudo(r, &cmd, Duration::from_secs(180), Some(SERVE_PROMPT), askpass) {
+        match sudo(r, &cmd, PASSWORD_WAIT, Some(SERVE_PROMPT), askpass) {
             Ok(said) => out = said.trim().to_string(),
             Err(e) => {
-                return failed(format!("needs your password once ({e}): turn Remote off and on to try again"), false)
+                return failed(format!("Tailscale needs your password once ({e}). Try again to get the password window"), false)
             }
         }
         url = first_word(&out, |w| w.starts_with("https://")).unwrap_or("").to_string();

@@ -4,6 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 pub const PLANNER_HEAD: &str = "\
@@ -12,7 +13,7 @@ pub const PLANNER_HEAD: &str = "\
      End an item with a date \" 2026-11-27\", or a date and time \" 2026-11-27 10:00\".
      A done item ends with the day it was done: \" ✓2026-11-26\".
      Lines under an item, indented by two spaces and with no blank line between, belong to it: a comment is
-     \"  > 2026-11-26 14:30 Name: text\", \"  Assigned: @tab, @other-tab\" names the AI tabs
+     \"  > 2026-11-26 14:30 Name: text\" (its next lines: \"  > text\"), \"  Assigned: @tab, @other-tab\" names the AI tabs
      working on it, \"  Priority: urgent\" (or important, medium, low; none is medium) says
      how much it matters (one of each), any other indented line is its description.
      \"  - [ ] text\" (or [x], [-]) under an item is a sub-item; its own lines are indented by four.
@@ -88,7 +89,7 @@ fn sub_re() -> &'static Regex {
 
 fn note_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(\d{4}-\d{2}-\d{2}) (\d{1,2}:\d{2}) ([^:]{1,40}): (.*)$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^(\d{4}-\d{2}-\d{2}(?: \d{1,2}:\d{2})?) ([^:]{1,40}):(?: (.*))?$").unwrap())
 }
 
 fn who_re() -> &'static Regex {
@@ -229,20 +230,67 @@ fn body_parts<S: AsRef<str>>(lines: &[S]) -> Vec<Part> {
     out
 }
 
-fn parse_note(raw: &str) -> PlannerNote {
-    if let Some(c) = note_re().captures(raw) {
-        PlannerNote {
-            at: format!("{} {}", &c[1], &c[2]),
-            who: c[3].trim().to_string(),
-            text: c[4].to_string(),
+/// Read one `>` line into `notes`. A line with no day and name (an AI may leave
+/// out the time) is the next line of the comment above it; so is one set in by two or more spaces after
+/// the `>`, whatever it says (`note_lines` writes it so when it looks dated).
+fn take_note(notes: &mut Vec<PlannerNote>, line: &str) {
+    let raw = line.trim().strip_prefix('>').unwrap_or("");
+    let next = raw.strip_prefix(' ').unwrap_or(raw);
+    let head = note_re().captures(raw.trim());
+    if let Some(last) = notes.last_mut().filter(|_| head.is_none() || next.starts_with(' ')) {
+        if !last.text.is_empty() {
+            last.text.push('\n');
         }
-    } else {
-        PlannerNote {
+        last.text.push_str(next);
+        return;
+    }
+    notes.push(match head {
+        Some(c) => PlannerNote {
+            at: c[1].to_string(),
+            who: c[2].trim().to_string(),
+            text: c.get(3).map_or("", |m| m.as_str()).to_string(),
+        },
+        None => PlannerNote {
             at: String::new(),
             who: String::new(),
-            text: raw.to_string(),
+            text: raw.trim().to_string(),
+        },
+    });
+}
+
+/// A comment as lines of the file, `pad` spaces in: the first starts with
+/// when and who (`head`), the others follow it.
+fn note_lines(pad: usize, head: &str, note: &str) -> Vec<String> {
+    let pad = " ".repeat(pad);
+    let mut lines = note.split('\n');
+    let mut out = vec![format!("{pad}> {head}{}", lines.next().unwrap_or(""))];
+    out.extend(lines.map(|l| {
+        let set_in = if note_re().is_match(l.trim()) && !l.starts_with(' ') { " " } else { "" };
+        format!("{pad}> {set_in}{l}").trim_end().to_string()
+    }));
+    out
+}
+
+/// The `k`th comment of the item in lines `i..j`, or of its sub-item in lines
+/// `sub`, and the lines it is in: counted as the parser counts them.
+fn note_at(lines: &[String], i: usize, j: usize, sub: Option<Range<usize>>, k: usize) -> Option<(PlannerNote, Vec<usize>)> {
+    let mut notes = Vec::new();
+    let mut at: Vec<Vec<usize>> = Vec::new();
+    for (x, part) in (i + 1..j).zip(body_parts(&lines[i + 1..j])) {
+        let mine = match &sub {
+            Some(s) => s.contains(&x) && lines[x].trim_start().starts_with('>'),
+            None => part == Part::Plain(UnderKind::Note),
+        };
+        if !mine {
+            continue;
         }
+        take_note(&mut notes, &lines[x]);
+        if notes.len() > at.len() {
+            at.push(Vec::new());
+        }
+        at.last_mut()?.push(x);
     }
+    (k < notes.len()).then(|| (notes.swap_remove(k), at.swap_remove(k)))
 }
 
 /// The sub-items in an item's body lines; `first` is the absolute index of
@@ -273,9 +321,9 @@ fn plan_subs(lines: &[&str], parts: &[Part], first: usize) -> Vec<PlannerSub> {
             }
             Part::SubBody => {
                 let t = line.trim();
-                if let Some(raw) = t.strip_prefix('>') {
+                if t.starts_with('>') {
                     if let Some(last) = subs.last_mut() {
-                        last.notes.push(parse_note(raw.trim()));
+                        take_note(&mut last.notes, t);
                     }
                 } else {
                     let d = line.strip_prefix("    ").unwrap_or(t);
@@ -315,10 +363,7 @@ fn plan_body(lines: &[&str], parts: &[Part]) -> (String, Vec<PlannerNote>, Vec<S
                     }
                 }
             }
-            UnderKind::Note => {
-                let raw = t.trim().strip_prefix('>').unwrap_or("").trim();
-                notes.push(parse_note(raw));
-            }
+            UnderKind::Note => take_note(&mut notes, t),
             UnderKind::Desc => {
                 desc.push(t.trim_end().to_string());
             }
@@ -539,15 +584,35 @@ fn sub_line(state: &str, text: &str) -> String {
     format!("  - [{mark}] {text}")
 }
 
-/// A comment's words and who wrote it, checked (items and sub-items alike).
-fn note_parts(body: &Value) -> Result<(String, String), PlannerError> {
-    let note = body_text(body);
+/// A comment's words: its lines and what they are set in by are kept, other
+/// runs of spaces are one space.
+pub fn planner_note(text: &str) -> String {
+    text.trim()
+        .lines()
+        .map(|l| {
+            let words = l.trim_start_matches([' ', '\t', '\u{3000}']);
+            let set_in = if words.trim().is_empty() { "" } else { &l[..l.len() - words.len()] };
+            format!("{set_in}{}", words.split_whitespace().collect::<Vec<_>>().join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn note_text(body: &Value, most: usize) -> Result<String, PlannerError> {
+    let note = planner_note(body.get("text").and_then(|v| v.as_str()).unwrap_or(""));
     if note.is_empty() {
         return Err(PlannerError::BadInput("write something first".into()));
     }
-    if note.chars().count() > PLANNER_NOTE {
+    if note.chars().count() > most {
         return Err(PlannerError::BadInput("that comment is too long".into()));
     }
+    Ok(note)
+}
+
+/// A new comment's start (when and who) and its words, checked (items and
+/// sub-items alike).
+fn note_parts(body: &Value, now: &str) -> Result<(String, String), PlannerError> {
+    let note = note_text(body, PLANNER_NOTE)?;
     let raw_who = body
         .get("who")
         .and_then(|v| v.as_str())
@@ -565,7 +630,7 @@ fn note_parts(body: &Value) -> Result<(String, String), PlannerError> {
     } else {
         who_norm
     };
-    Ok((note, who))
+    Ok((format!("{now} {who}: "), note))
 }
 
 fn plan_who_line(body: &Value) -> Result<Vec<String>, PlannerError> {
@@ -754,8 +819,55 @@ pub fn planner_apply(
             lines.drain(i..j);
         }
         "comment" => {
-            let (note, who) = note_parts(body)?;
-            lines.insert(j, format!("  > {now} {who}: {note}"));
+            let (head, note) = note_parts(body, now)?;
+            lines.splice(j..j, note_lines(2, &head, &note));
+        }
+        // The `note`th comment of the card, or of its sub-item at line `sub`:
+        // new words (its day and name stay), or gone.
+        "noteedit" | "notedelete" => {
+            let gone = || PlannerError::Conflict("the planner changed; look again".into());
+            let num = |k: &str| body.get(k).and_then(|v| v.as_u64()).map(|n| n as usize);
+            let sub = match body.get("sub").filter(|v| !v.is_null()) {
+                None => None,
+                Some(_) => {
+                    let s = num("sub").filter(|&s| s > i && s < j && sub_re().is_match(&lines[s])).ok_or_else(gone)?;
+                    Some(s + 1..(s + 1..j).find(|&x| !lines[x].starts_with("    ")).unwrap_or(j))
+                }
+            };
+            let pad = if sub.is_some() { 4 } else { 2 };
+            // what the card says, but for the comment itself
+            let rest = |ls: &[String], drop: bool| {
+                let mut it = planner_parse(&ls.join("\n")).into_iter().next()?;
+                let on = body.get("sub").and_then(Value::as_u64).and_then(|s| it.subs.iter().position(|x| x.i as u64 + i as u64 == s));
+                let k = num("note")?;
+                let notes = on.map_or(&mut it.notes, |s| &mut it.subs[s].notes);
+                if drop && k < notes.len() {
+                    notes.remove(k);
+                } else if let Some(n) = notes.get_mut(k).filter(|_| op == "noteedit") {
+                    n.text.clear();
+                }
+                it.subs.iter_mut().for_each(|s| s.i = 0);
+                Some((it.desc, it.notes, it.assigned, it.priority, it.subs))
+            };
+            let was = rest(&lines[i..j], op == "notedelete");
+            let (note, at) = num("note").and_then(|k| note_at(&lines, i, j, sub, k)).ok_or_else(gone)?;
+            let new = if op == "noteedit" {
+                // as long as a description may be: an AI's comment can be long
+                let text = note_text(body, PLANNER_NOTE * 4)?;
+                let head = if note.at.is_empty() { String::new() } else { format!("{} {}: ", note.at, note.who) };
+                note_lines(pad, &head, &text)
+            } else {
+                Vec::new()
+            };
+            for &x in at.iter().rev() {
+                lines.remove(x);
+            }
+            let end = j - at.len() + new.len();
+            lines.splice(at[0]..at[0], new);
+            // a line under it could now belong to something else: then not from here
+            if rest(&lines[i..end], false) != was {
+                return Err(PlannerError::BadInput("other lines hang on this comment; change it in the planner file".into()));
+            }
         }
         // Sub-item ops: the card check above already passed; each changes
         // only the sub-item's own line(s), or inserts one new line.
@@ -828,8 +940,8 @@ pub fn planner_apply(
                     lines.drain(s..e);
                 }
                 _ => {
-                    let (note, who) = note_parts(body)?;
-                    lines.insert(e, format!("    > {now} {who}: {note}"));
+                    let (head, note) = note_parts(body, now)?;
+                    lines.splice(e..e, note_lines(4, &head, &note));
                 }
             }
         }
@@ -1064,6 +1176,97 @@ mod tests {
         let new = apply(SUBS, "subcomment", with(sub_ref(SUBS, 0), json!({ "text": "ok" }))).unwrap();
         assert_eq!(new.lines().nth(2).unwrap(), format!("    > {NOW} Me: ok"));
         assert_eq!(card(&new).subs[0].notes[0].text, "ok");
+    }
+
+    #[test]
+    fn a_comment_keeps_its_lines() {
+        let typed = " one  two \r\n\n  - set in\n2026-12-08 14:37 Bob: not a new comment\nlast\n\n";
+        let kept = "one two\n\n  - set in\n 2026-12-08 14:37 Bob: not a new comment\nlast";
+        let new = apply(SUBS, "comment", json!({ "i": 0, "block": card(SUBS).block, "text": typed, "who": "Chris" })).unwrap();
+        let (old, add) = changed(SUBS, &new);
+        assert!(old.is_empty());
+        assert_eq!(add, [&format!("  > {NOW} Chris: one two"), "  >", "  >   - set in", "  >  2026-12-08 14:37 Bob: not a new comment", "  > last"]);
+        let it = card(&new);
+        assert_eq!((it.notes.len(), it.subs.len(), it.desc.as_str()), (2, card(SUBS).subs.len(), "intro line\nmore desc"));
+        assert_eq!((it.notes[1].who.as_str(), it.notes[1].text.as_str()), ("Chris", kept));
+        // the next comment is its own, and a change of the card leaves both whole
+        let two = apply(&new, "comment", json!({ "i": 0, "block": it.block, "text": "ok", "who": "Ann" })).unwrap();
+        let it = card(&two);
+        assert_eq!((it.notes.len(), it.notes[1].text.as_str(), it.notes[2].text.as_str()), (3, kept, "ok"));
+        let ed = apply(&two, "edit", json!({ "i": 0, "block": it.block, "text": it.text, "date": it.date, "time": it.time, "desc": "new" })).unwrap();
+        assert_eq!((card(&ed).notes, card(&ed).desc), (it.notes, "new".to_string()));
+
+        // the same under a sub-item
+        let new = apply(SUBS, "subcomment", with(sub_ref(SUBS, 1), json!({ "text": typed, "who": "Chris" }))).unwrap();
+        let sub = card(&new).subs[1].clone();
+        assert_eq!((sub.notes.len(), sub.notes[1].text.as_str()), (2, kept));
+        assert_eq!((card(&new).notes, card(&new).subs.len()), (card(SUBS).notes, card(SUBS).subs.len()));
+        let ed = apply(&new, "subedit", with(sub_ref(&new, 1), json!({ "text": sub.text, "desc": "new" }))).unwrap();
+        assert_eq!((card(&ed).subs[1].notes.clone(), card(&ed).subs[1].desc.as_str()), (sub.notes, "new"));
+
+        // only empty lines is nothing; the limit counts the whole comment
+        for bad in [" \n \n".to_string(), format!("{}\n{}", "a".repeat(1000), "b".repeat(1000))] {
+            assert!(matches!(apply(SUBS, "comment", json!({ "i": 0, "block": card(SUBS).block, "text": bad })), Err(PlannerError::BadInput(_))));
+        }
+    }
+
+    #[test]
+    fn a_comment_can_be_changed_or_deleted() {
+        let say = |t: &str, text: &str| apply(t, "comment", json!({ "i": 0, "block": card(t).block, "text": text, "who": "Ann" })).unwrap();
+        let on = |t: &str, k: usize, more: Value| with(json!({ "i": 0, "block": card(t).block, "note": k }), more);
+        let texts = |t: &str| card(t).notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+        let three = say(&say(SUBS, "one\ntwo\nthree"), "last");
+        assert_eq!(texts(&three), ["card note", "one\ntwo\nthree", "last"]);
+
+        // new words, more or fewer lines: only its own lines change, its day and name stay
+        let new = apply(&three, "noteedit", on(&three, 1, json!({ "text": "1\n\n2" }))).unwrap();
+        assert_eq!(texts(&new), ["card note", "1\n\n2", "last"]);
+        assert_eq!((&card(&new).notes[1].at, &card(&new).notes[1].who), (&card(&three).notes[1].at, &"Ann".to_string()));
+        let (old, add) = changed(&three, &new);
+        assert_eq!((old.len(), add), (3, vec![format!("  > {NOW} Ann: 1"), "  >".to_string(), "  > 2".to_string()]));
+        assert_eq!(apply(&three, "noteedit", on(&three, 1, json!({ "text": "one\ntwo\nthree" }))).unwrap(), three);
+        // gone, with all its lines and nothing else
+        assert_eq!(apply(&three, "notedelete", on(&three, 1, json!({}))).unwrap(), say(SUBS, "last"));
+
+        // a sub-item's: the card's own comments and the other sub-items stay
+        let s = card(SUBS).subs[1].i;
+        let new = apply(SUBS, "noteedit", on(SUBS, 0, json!({ "sub": s, "text": "a\nb" }))).unwrap();
+        let (was, now) = (card(SUBS), card(&new));
+        assert_eq!((now.subs[1].notes.len(), now.subs[1].notes[0].text.as_str(), &now.notes), (1, "a\nb", &was.notes));
+        assert_eq!((&now.subs[1].notes[0].who, &now.subs[1].desc), (&was.subs[1].notes[0].who, &was.subs[1].desc));
+        let new = apply(SUBS, "notedelete", on(SUBS, 0, json!({ "sub": s }))).unwrap();
+        assert!(card(&new).subs[1].notes.is_empty() && changed(SUBS, &new).0.len() == 1 && changed(SUBS, &new).1.is_empty());
+        // one with no day and name keeps having none
+        let s = card(SUBS).subs[3].i;
+        let new = apply(SUBS, "noteedit", on(SUBS, 0, json!({ "sub": s, "text": "x\ny" }))).unwrap();
+        assert_eq!((card(&new).subs[3].notes[0].at.as_str(), card(&new).subs[3].notes[0].text.as_str()), ("", "x\ny"));
+
+        // an AI may leave out the time, or start its words on the next line: still its own comment
+        let ai = "- [ ] T\n  > 2026-12-15 14:38 Chris: ask\n  > 2026-12-15 build-tab: done\n  > (1) a\n  > 2026-12-16 10:00 Bob:\n  > on the next line\n";
+        assert_eq!(card(ai).notes.iter().map(|n| (n.at.as_str(), n.who.as_str(), n.text.as_str())).collect::<Vec<_>>(),
+            [("2026-12-15 14:38", "Chris", "ask"), ("2026-12-15", "build-tab", "done\n(1) a"), ("2026-12-16 10:00", "Bob", "on the next line")]);
+        assert_eq!(apply(ai, "notedelete", on(ai, 0, json!({}))).unwrap(), ai.replace("  > 2026-12-15 14:38 Chris: ask\n", ""));
+        assert_eq!(apply(ai, "noteedit", on(ai, 1, json!({ "text": "done\n(1) a" }))).unwrap(), ai);
+        // typed words never become another's comment, however they are set in
+        for lead in ["", " ", "\t", "\u{3000}"] {
+            for day in ["2026-12-08 14:37", "2026-12-08"] {
+                let new = apply(ai, "noteedit", on(ai, 0, json!({ "text": format!("log:\n{lead}{day} Bob: x") }))).unwrap();
+                assert_eq!((card(&new).notes.len(), card(&new).notes[0].text.contains("Bob: x")), (3, true), "{lead:?} {day}");
+            }
+        }
+        let undated = "- [ ] T\n  > words\n";
+        assert!(matches!(apply(undated, "noteedit", on(undated, 0, json!({ "text": "2026-12-08 14:37 Zed: hello" }))), Err(PlannerError::BadInput(_))));
+        // a line that would join the sub-item above, were the comment gone
+        let hang = "- [ ] T\n  - [ ] sub\n  > 2026-12-08 14:37 Chris: first\n    > 2026-12-08 15:00 Ann: reply\n";
+        assert!(matches!(apply(hang, "notedelete", on(hang, 0, json!({}))), Err(PlannerError::BadInput(_))));
+        assert_eq!(card(&apply(hang, "noteedit", on(hang, 0, json!({ "text": "a\nb" }))).unwrap()).notes.len(), 2);
+
+        // not there, not a sub-item, empty, or the card changed meanwhile
+        for (op, body) in [("notedelete", on(SUBS, 1, json!({}))), ("notedelete", on(SUBS, 0, json!({ "sub": 0 }))), ("noteedit", on(SUBS, 9, json!({ "text": "x" }))),
+                           ("notedelete", json!({ "i": 0, "block": card(SUBS).block })), ("notedelete", on(&three, 0, json!({})))] {
+            assert!(matches!(apply(SUBS, op, body), Err(PlannerError::Conflict(_))), "{op}");
+        }
+        assert!(matches!(apply(SUBS, "noteedit", on(SUBS, 0, json!({ "text": " \n" }))), Err(PlannerError::BadInput(_))));
     }
 
     #[test]

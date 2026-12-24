@@ -9,7 +9,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::Mutex;
 use std::time::Duration;
 use tabit_core::config::{config_dir, load_settings};
-use tabit_server::desk::{DeskFrame, DeskInput};
+use tabit_server::desk::{DeskFrame, DeskInput, DeskLive};
 use tabit_server::TabitBridge;
 use tabit_vte::events::idle_add;
 use tabit_vte::gtk::render_svg_to_png;
@@ -498,6 +498,7 @@ impl TabitBridge for GtkTabitBridge {
         if op == "state" && code == 200 {
             let d = AccountDirs::real();
             let with_codex = crate::session::which("codex").is_some();
+            out["kb"] = crate::kb_setup::for_chat(&tabit_core::config::load_settings(&self.config_dir().join("settings.json")), &self.share_dir());
             out["accounts"] = json!(accounts_state(&d, with_codex, &|cli| auth_status(&d, cli)));
             out["login"] = login_slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.view()).unwrap_or(Value::Null);
         }
@@ -644,6 +645,10 @@ impl TabitBridge for GtkTabitBridge {
             Ok(Ok(f)) => Ok(f),
             Ok(Err(e)) | Err(e) => Err((503, e)),
         }
+    }
+
+    fn desk_live(&self, have: &str, wait: Duration) -> Result<Option<DeskLive>, (u16, String)> {
+        crate::desk::live(have, wait, || self.desk_why())
     }
 
     fn desk_input(&self, input: &DeskInput) -> Result<String, (u16, String)> {
