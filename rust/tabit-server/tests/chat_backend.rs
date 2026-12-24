@@ -314,6 +314,49 @@ fn wake_of_a_tab_that_is_up_does_nothing_and_a_stopped_task_looks_at_once() {
 }
 
 #[test]
+fn a_waiting_line_outlives_a_restart_and_goes_once() {
+    let mut t = T::new("held");
+    t.poll();
+    let cid = t.cid_of("tab-1");
+    let restart = |t: &mut T| {
+        t.chat = ChatService::new(Arc::clone(&t.b), t.base.join("s.sock"), "me@example.com".into());
+        (t.missed, t.rosters, t.init) = Default::default();
+    };
+    let waiting = |t: &T| -> Vec<(String, String)> {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        t.view(&cid)["queued"].as_array().unwrap().iter().filter(|q| q["held"] == true).map(|q| (s(&q["key"]), s(&q["text"]))).collect()
+    };
+    let went = |t: &T| t.bridge.sent.lock().unwrap().iter().filter(|(_, op, _)| op == "send").map(|(_, _, text)| text.clone()).collect::<Vec<_>>();
+    let send = |t: &T, text: &str| assert_eq!(t.chat.handle_chats_api("POST", &[&cid, "send"], &json!({ "text": text })).1["held"], true);
+    // three lines wait for a tab that starts again; one is taken back
+    t.set_status("tab-1", "exited");
+    assert_eq!(t.chat.handle_chats_api("POST", &[&cid, "wake"], &json!({})).0, 200);
+    for text in ["first", "second", "third"] {
+        send(&t, text);
+    }
+    let before = waiting(&t);
+    assert_eq!(t.chat.handle_chats_api("POST", &[&cid, "unqueue"], &json!({ "key": before[1].0 })).0, 200);
+    // tabit starts again: the other two still wait, under the same keys
+    restart(&mut t);
+    assert_eq!(waiting(&t), [before[0].clone(), before[2].clone()]);
+    // not into an AI that has only just started, and nothing is said about it
+    t.set_status("tab-1", "idle");
+    t.poll();
+    assert!(went(&t).is_empty() && t.texts(&cid, "error").is_empty());
+    // a line sent meanwhile goes behind them
+    send(&t, "fourth");
+    t.chat.set_handoff_settle(Duration::ZERO);
+    t.poll();
+    assert_eq!(went(&t), ["first", "third", "fourth"]);
+    // each went once: nothing is left for the next start
+    restart(&mut t);
+    t.chat.set_handoff_settle(Duration::ZERO);
+    t.poll();
+    assert!(waiting(&t).is_empty());
+    assert_eq!(went(&t).len(), 3);
+}
+
+#[test]
 fn grok_still_working_after_ctrl_c_gets_a_note() {
     let mut t = T::new("grok");
     t.bridge.tab_logins.lock().unwrap().insert("tab-1".into(), ("grok".into(), String::new()));
