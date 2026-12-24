@@ -743,6 +743,8 @@ impl TabitServer {
                 while wait_conn(listener.as_raw_fd(), &woken) && !s.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // a Mac hands on the listener's "do not wait"
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                             let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
                             let Ok(out) = stream.try_clone() else {
@@ -782,6 +784,8 @@ impl TabitServer {
                 while wait_conn(listener.as_raw_fd(), &woken) && !s.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // a Mac hands on the listener's "do not wait"
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                             let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
                             let Ok(out) = stream.try_clone() else {

@@ -935,7 +935,7 @@ mod tests {
         // a clone's files carry the day they changed
         sh(&base, "GIT_COMMITTER_DATE='2020-01-02T00:00:00Z' git -C one commit -q --amend --no-edit; git -C one push -qf; git clone -q hub.git three");
         own_times(&r, &base.join("three"));
-        assert_eq!(sh(&base, "stat -c %Y three/a.md"), "1577923200");
+        assert_eq!(sh(&base, if cfg!(target_os = "macos") { "stat -f %m three/a.md" } else { "stat -c %Y three/a.md" }), "1577923200");
         sh(&two, "git pull -q origin \"$(git -C ../one branch --show-current)\"; git branch -q -u \"origin/$(git -C ../one branch --show-current)\" 2>/dev/null || git checkout -q -B \"$(git -C ../one branch --show-current)\" \"origin/$(git -C ../one branch --show-current)\"");
         // only the files named are kept
         fs::write(two.join("b.md"), "b\n").unwrap();

@@ -401,6 +401,12 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             _ => Ok(()),
         };
     }
+    if cfg!(target_os = "macos") {
+        // a Mac does not read desktop entries
+        return Err("this does not work on a Mac yet. You can add tabit yourself in \
+            System Settings > General > Login Items."
+            .into());
+    }
     // the installed tabit; else the one that runs (its name ends in
     // " (deleted)" after an update)
     let installed = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/tabit")).filter(|p| p.is_file());

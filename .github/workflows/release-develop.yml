@@ -22,6 +22,8 @@ permissions:
 jobs:
   build-linux-x86_64:
     runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       # The tag comes in through env, never pasted into the script, and must
       # look like a release version (v3.0.3, v3.0.3.1) or a pre-release one
@@ -144,3 +146,39 @@ jobs:
           else
             gh release upload "$TAG" "$ASSET" "$SUMS" --clobber
           fi
+
+  # After the Linux job, which makes the release: a Mac that fails takes
+  # nothing away from Linux. SHA256SUMS is the Linux updater's, so the Mac's
+  # checksum is in a file of its own.
+  build-macos-arm64:
+    needs: build-linux-x86_64
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.build-linux-x86_64.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install the window parts
+        run: brew install gtk+3 vte3 tmux adwaita-icon-theme librsvg
+
+      - name: Build and pack
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml --workspace
+          bash scripts/package-macos.sh
+
+      - name: Install the pack, open it, remove it
+        run: bash scripts/macos-try-app.sh dist/tabit-macos-arm64.tar.gz
+
+      - name: Upload to the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-linux-x86_64.outputs.tag }}
+        run: |
+          gh release upload "$TAG" dist/tabit-macos-arm64.tar.gz \
+            dist/tabit-macos-arm64.tar.gz.sha256 --clobber

@@ -222,6 +222,10 @@ pub trait Runner: Send + Sync {
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
+    /// A Mac: no apt, no systemd, and its Tailscale belongs to who runs it.
+    fn mac(&self) -> bool {
+        false
+    }
 }
 
 /// Runs the real programs.
@@ -295,6 +299,9 @@ fn reap_or_detach(mut child: Child, killed: bool) -> Option<i32> {
 }
 
 impl Runner for SystemRunner {
+    fn mac(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
     fn run(&self, argv: &[String], env: &[(String, String)], timeout: Duration) -> Result<RunOut, String> {
         let mut cmd = command(argv, env)?;
         let mut child = cmd
@@ -999,6 +1006,9 @@ fn prepare_steps(
         sudo(r, &cmd, wait, None, askpass).map(|_| ()).map_err(SetupErr::NeedsUser)
     };
 
+    if r.mac() && !r.which("tailscale") {
+        return Ok(Some(failed("Tailscale is not installed: run \"brew install tailscale\", or see https://tailscale.com/download/mac", false)));
+    }
     if !r.which("tailscale") {
         let steps = vec![
             "install Tailscale (official script from tailscale.com: adds its apt repository)".to_string(),
@@ -1045,6 +1055,9 @@ fn prepare_steps(
         }
     }
     let (mut st, mut err) = status_json(r)?;
+    if st.is_none() && r.mac() {
+        return Ok(Some(failed(format!("Tailscale is not running: start it, then try again ({})", last_line(&err, "no answer")), true)));
+    }
     if st.is_none() {
         let active = r
             .run(&argv(&["systemctl", "is-active", "tailscaled"]), &[], Duration::from_secs(10))?
@@ -1079,7 +1092,7 @@ fn prepare_steps(
     if user.is_empty() {
         return Ok(Some(failed("cannot determine current username for Tailscale operator", false)));
     }
-    if operator_of(r).as_deref() != Some(user) {
+    if !r.mac() && operator_of(r).as_deref() != Some(user) {
         // unknown counts as no
         if !consent(setup, ui, vec![manage.clone(), login_step.clone()]) {
             return Ok(Some(failed(format!("{user} may not run Tailscale (setup declined)"), false)));

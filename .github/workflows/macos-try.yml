@@ -1,0 +1,81 @@
+# Builds tabit on a Mac and looks at it. Only for the branch the Mac work is
+# on: it makes no release and changes nothing in the repository.
+name: macOS try
+
+on:
+  push:
+    branches: [feat/macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-try
+  cancel-in-progress: true
+
+jobs:
+  try:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      # a socket's path may have 103 letters on a Mac; its own TMPDIR is long
+      TMPDIR: /tmp/t
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: What this Mac has
+        run: |
+          mkdir -p "$TMPDIR" out
+          sw_vers; uname -m; cargo --version
+          for p in tmux setsid sha256sum shasum ldd ibus timeout sqlite3 python3 screen git gh curl open lsof script; do
+            printf '%-10s %s\n' "$p" "$(command -v "$p" || echo -)"
+          done
+          ls -l /bin/true /usr/bin/true /bin/sleep 2>&1 || true
+
+      - name: Install the window parts
+        run: |
+          brew install gtk+3 vte3 tmux adwaita-icon-theme
+          brew list --versions gtk+3 vte3 tmux
+
+      - name: Build
+        working-directory: rust
+        run: cargo build --workspace
+
+      - name: The window test
+        working-directory: rust
+        run: |
+          ./target/debug/tabit --version
+          ./target/debug/tabit --smoke-test-layout
+
+      - name: Install tabit.app and open it
+        if: always()
+        continue-on-error: true
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml --workspace
+          bash scripts/package-macos.sh
+          bash scripts/macos-try-app.sh dist/tabit-macos-arm64.tar.gz
+
+      - name: Open tabit and use it
+        if: always()
+        continue-on-error: true
+        run: bash scripts/macos-try.sh
+
+      - name: All tests (what is still Linux only shows here)
+        if: always()
+        continue-on-error: true
+        working-directory: rust
+        run: |
+          cargo test --workspace --no-fail-fast > ../out/tests.txt 2>&1 || true
+          grep -E "^test result|\.\.\. FAILED" ../out/tests.txt || tail -40 ../out/tests.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: macos-try
+          path: out
+          retention-days: 7

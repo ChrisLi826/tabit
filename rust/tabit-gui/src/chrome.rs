@@ -889,10 +889,7 @@ impl TabitApp {
 
 /// The folder a process is in now (Python `_term_cwd`); None for no PID.
 pub fn live_cwd(pid: i32) -> Option<String> {
-    if pid <= 0 {
-        return None;
-    }
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
+    tabit_core::procs::cwd(pid)
 }
 
 /// The folder of a note file (Python `os.path.dirname`); None when it has none.
@@ -1238,19 +1235,10 @@ pub fn accel_label(app: &TabitApp, action: &str, with_mods: bool) -> String {
 }
 
 fn keys_accel_label(keys: &crate::shortcuts::KeyMap, action: &str, with_mods: bool) -> String {
-    extern "C" {
-        fn gtk_accelerator_get_label(key: libc::c_uint, mods: libc::c_uint) -> *mut libc::c_char;
-        fn g_free(p: *mut c_void);
-    }
     let Some(a) = keys.parsed.get(action) else {
         return String::new();
     };
-    unsafe {
-        let p = gtk_accelerator_get_label(a.keyval, if with_mods { a.mods } else { 0 });
-        let s = ptr_to_string(p);
-        g_free(p as *mut c_void);
-        s
-    }
+    crate::shortcuts::key_label(a.keyval, if with_mods { a.mods } else { 0 })
 }
 
 fn bare_key_label(app: &TabitApp, action: &str) -> String {

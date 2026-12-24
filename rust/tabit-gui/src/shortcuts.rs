@@ -97,6 +97,24 @@ pub fn normalize_event_key(keyval: u32, state: u32) -> (u32, u32) {
 const SUPER_MASK: u32 = 1 << 26;
 const MOD4_MASK: u32 = 1 << 6;
 
+/// The Mac's Command key: GDK's Mod2 (NumLock elsewhere) and Meta.
+const COMMAND: u32 = 1 << 4 | 1 << 28;
+
+/// GTK's label for a key, in the Mac's way there: Command, as it does what
+/// Ctrl does.
+pub fn key_label(keyval: u32, mods: u32) -> String {
+    let s = unsafe {
+        let p = gtk_accelerator_get_label(keyval, mods);
+        let s = ptr_to_string(p);
+        g_free(p as *mut c_void);
+        s
+    };
+    if cfg!(target_os = "macos") && mods & GDK_CONTROL_MASK != 0 {
+        return s.replacen(['\u{2303}', '^'], "\u{2318}", 1);
+    }
+    s
+}
+
 /// The modifiers a shortcut can use from an event's state: Ctrl, Shift,
 /// Alt and Super (Python's capture keeps Super too).
 fn event_mods(state: u32) -> u32 {
@@ -104,7 +122,18 @@ fn event_mods(state: u32) -> u32 {
     if state & (SUPER_MASK | MOD4_MASK) != 0 {
         mods |= SUPER_MASK;
     }
+    if cfg!(target_os = "macos") && state & COMMAND != 0 {
+        mods |= GDK_CONTROL_MASK;
+    }
     mods
+}
+
+/// On a Mac the Command key does what Ctrl, and Ctrl with Shift, do here:
+/// Cmd+T, Cmd+C. The two states to try in turn; None: it is not held.
+#[cfg(any(target_os = "macos", test))]
+pub fn command_as_ctrl(state: u32) -> Option<[u32; 2]> {
+    let ctrl = state & !COMMAND | GDK_CONTROL_MASK;
+    (state & COMMAND != 0).then_some([ctrl, ctrl | GDK_SHIFT_MASK])
 }
 
 /// Parse a GTK accelerator string like `"<Primary><Shift>t"` or `"<Primary>Page_Up"`.
@@ -303,12 +332,7 @@ fn accel_text(name: &str) -> String {
     let Some(a) = parse_accel(name) else {
         return name.to_string();
     };
-    unsafe {
-        let p = gtk_accelerator_get_label(a.keyval, a.mods);
-        let s = ptr_to_string(p);
-        g_free(p as *mut c_void);
-        s
-    }
+    key_label(a.keyval, a.mods)
 }
 
 /// Python `_on_edit_keys`: the shortcuts in two columns of groups; click a
@@ -469,12 +493,7 @@ where
             .iter()
             .filter(|(_, v)| v.len() > 1)
             .map(|(a, v)| {
-                let t = unsafe {
-                    let p = gtk_accelerator_get_label(a.keyval, a.mods);
-                    let s = ptr_to_string(p);
-                    g_free(p as *mut c_void);
-                    s
-                };
+                let t = key_label(a.keyval, a.mods);
                 format!("{t}  \u{2014}  {}", v.join(" / "))
             })
             .collect();
@@ -510,6 +529,19 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_finds_the_keys_of_ctrl() {
+        let keys = KeyMap::from_raw(HashMap::new());
+        let find = |c: char, state: u32| {
+            command_as_ctrl(state)?.iter().find_map(|&s| keys.match_action(c as u32, s)).map(str::to_string)
+        };
+        for (c, act) in [('t', "new_shell"), ('c', "copy"), ('v', "paste"), ('w', "close_session"), ('f', "note_find"), (',', "open_settings")] {
+            assert_eq!(find(c, 1 << 4).as_deref(), Some(act), "{c}");
+        }
+        assert_eq!(find('F', 1 << 4 | 1 << 28 | GDK_SHIFT_MASK).as_deref(), Some("term_find"));
+        assert_eq!((find('k', 1 << 4), find('t', GDK_SHIFT_MASK)), (None, None));
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

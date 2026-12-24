@@ -501,6 +501,8 @@ impl TabitApp {
                 gtk_list_box_select_row(listbox, row);
             }
             gtk_window_present(win);
+            #[cfg(target_os = "macos")]
+            crate::mac::menu_bar();
         }
         app.borrow().sync_chat_button();
         // Python checks for updates once a week at startup. Test launches
@@ -582,6 +584,10 @@ impl TabitApp {
         let a_key = Rc::clone(app);
         connect_event(win, "key-press-event", move |ev| {
             let (kv, state) = event_key(ev);
+            #[cfg(target_os = "macos")]
+            if let Some(states) = crate::shortcuts::command_as_ctrl(state) {
+                return Self::command_key(&a_key, kv, states);
+            }
             Self::dispatch_window_key(&a_key, kv, state)
         });
     }
@@ -826,7 +832,7 @@ impl TabitApp {
         let Some(key) = tabit_server::http::ticket() else { return };
         let port = self.server.as_ref().or(self.kb_server.as_ref()).and_then(|s| s.local_port).unwrap_or(47810);
         let url = format!("http://127.0.0.1:{port}/{page}?key={key}");
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new(crate::ui_util::OPEN).arg(url).spawn();
     }
 
     pub fn restore_sessions(&mut self) {
@@ -2210,6 +2216,31 @@ impl TabitApp {
             }
         });
         unsafe { gtk_widget_show_all(self.cmd_bar) };
+    }
+
+    /// A key with the Mac's Command key. A text box keeps the ones it knows;
+    /// in a terminal none is left over to type its letter there.
+    #[cfg(target_os = "macos")]
+    fn command_key(app: &Rc<RefCell<TabitApp>>, kv: u32, states: [u32; 2]) -> bool {
+        let Ok((win, term)) = app.try_borrow().map(|b| (b.win, b.active_vte().map(|v| v.as_ptr()))) else { return false };
+        let key = char::from_u32(crate::shortcuts::normalize_event_key(kv, 0).0);
+        // the Mac's own three; with Shift too they are tabit's
+        if states[0] & tabit_vte::gtk::GDK_SHIFT_MASK == 0 {
+            match key {
+                Some('q') => unsafe { crate::ui_util::gtk_window_close(win) }, // asks about unsaved notes
+                Some('h') => crate::mac::hide(),
+                Some('m') => unsafe { crate::ui_util::gtk_window_iconify(win) },
+                _ => {}
+            }
+            if matches!(key, Some('q' | 'h' | 'm')) {
+                return true;
+            }
+        }
+        let focus = unsafe { gtk_window_get_focus(win) };
+        if crate::ui_util::is_entry(focus) && matches!(key, Some('a' | 'c' | 'v' | 'x' | 'z')) {
+            return false;
+        }
+        states.iter().any(|&s| Self::dispatch_window_key(app, kv, s)) || term.is_some_and(|t| t == focus)
     }
 
     fn dispatch_window_key(app: &Rc<RefCell<TabitApp>>, kv: u32, state: u32) -> bool {
@@ -5321,6 +5352,10 @@ pub fn restart_self() -> std::io::Error {
             Err(e) => return e,
         }
     };
+    // on a Mac ~/.local/bin/tabit is a link into tabit.app: only by its real
+    // path does the program keep the app's name and picture
+    #[cfg(target_os = "macos")]
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     std::process::Command::new(&exe)
         .args(std::env::args_os().skip(1))
         .env_remove("TMUX")

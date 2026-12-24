@@ -20,6 +20,7 @@ struct Fake {
     lines: Mutex<HashMap<String, (Vec<String>, i32)>>,
     calls: Mutex<Vec<(String, Env)>>,
     installed: Mutex<Vec<bool>>, // which("tailscale") answers, in order; the last one stays
+    mac: bool,
 }
 
 fn out(code: i32, stdout: &str, stderr: &str) -> RunOut {
@@ -82,6 +83,9 @@ impl Runner for Fake {
         if i.len() > 1 { i.remove(0) } else { i[0] }
     }
     fn sleep(&self, _d: Duration) {}
+    fn mac(&self) -> bool {
+        self.mac
+    }
 }
 
 #[derive(Default)]
@@ -518,6 +522,26 @@ fn no_download_says_so_and_a_slow_password_has_time() {
 }
 
 #[test]
+fn a_mac_is_told_what_to_do_and_nothing_is_run_with_sudo() {
+    let go = |f: &Fake| {
+        let mut ui = Ui { answer: true, ..Ui::default() };
+        let got = prepare(f, &mut SetupState::new("chris", false), &mut ui, None, &|| false);
+        assert!(!f.ran().iter().any(|c| c.contains("sudo") || c.contains("systemctl")), "{:?}", f.ran());
+        assert!(ui.consents.is_empty(), "nothing to agree to");
+        got
+    };
+    let f = Fake { mac: true, ..Fake::new() };
+    *f.installed.lock().unwrap() = vec![false];
+    assert!(matches!(go(&f), Outcome::Failed { why, retry: false } if why.contains("brew install tailscale")));
+    let f = Fake { mac: true, ..Fake::new() };
+    f.on("tailscale status --json", out(1, "", "failed to connect to local Tailscale service"));
+    assert!(matches!(go(&f), Outcome::Failed { why, retry: true } if why.contains("start it") && why.contains("failed to connect")));
+    let f = Fake { mac: true, ..Fake::new() };
+    f.on("tailscale status --json", status("Running"));
+    assert!(matches!(go(&f), Outcome::Ready));
+}
+
+#[test]
 fn the_install_script_goes_through_a_file() {
     // real sh, fake curl / wget: only what is on this PATH can run
     let dir = std::env::temp_dir().join(format!("tabit-install-sh-{}", std::process::id()));
@@ -529,7 +553,8 @@ fn the_install_script_goes_through_a_file() {
     };
     std::fs::create_dir_all(&dir).unwrap();
     for t in ["mktemp", "rm", "cat"] {
-        put(t, &format!("exec /usr/bin/{t} \"$@\""));
+        let real = ["/usr/bin", "/bin"].iter().map(|d| format!("{d}/{t}")).find(|p| std::path::Path::new(p).exists()).unwrap();
+        put(t, &format!("exec {real} \"$@\""));
     }
     put("sh", "exec /bin/sh \"$@\"");
     let go = || {

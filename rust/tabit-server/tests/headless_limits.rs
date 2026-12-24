@@ -25,8 +25,7 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 
 fn alive(pid: i32) -> bool {
     // a stopped child stays a zombie until its reader reaps it: read its state
-    fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
+    tabit_core::procs::text(format!("/proc/{pid}/stat").as_ref())
         .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
         .unwrap_or(false)
 }

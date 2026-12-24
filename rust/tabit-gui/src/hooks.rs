@@ -211,11 +211,12 @@ pub fn claude_hooks_json(hook_dir: &Path, statusline: &Path) -> String {
                 r##"k=$(tmux display-message -p -t "$TMUX_PANE" "#S" 2>/dev/null); fi; "##,
                 r#"if [ -z "$k" ]; then exit 0; fi; b=; w=; {state}"#,
                 r#"t=$(printf %s "$p" | sed -n 's/.*"transcript_path":"\([^"]*\)".*/\1/p'); "#,
-                r#"n=$(stat -c %s "$t" 2>/dev/null); "#,
+                r#"n=$({size} "$t" 2>/dev/null); "#,
                 r#"printf "%s\n%s\n%s\n%s\n%s\n" "$s" "$t" "$n" "$b" "$w" >{d}/"$k".tmp 2>/dev/null "#,
                 r#"&& mv -f {d}/"$k".tmp {d}/"$k" 2>/dev/null; exit 0"#,
             ),
             state = state,
+            size = if cfg!(target_os = "macos") { "stat -f %z" } else { "stat -c %s" },
             d = d
         ))
     };
