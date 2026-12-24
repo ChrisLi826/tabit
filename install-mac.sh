@@ -2,7 +2,8 @@
 # Install tabit on a Mac for the current user. install.sh starts this one.
 #   ./install.sh              tabit.app in ~/Applications, and the tabit command
 #   ./install.sh --uninstall  remove them (settings, chats and the planner stay)
-# It needs Homebrew (https://brew.sh), an Apple Silicon Mac and macOS 15.
+# It needs an Apple Silicon Mac, macOS 15 and Homebrew (https://brew.sh),
+# which it offers to install.
 set -eu
 cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo "This one is for a Mac: run ./install.sh" >&2; exit 1; }
@@ -26,11 +27,40 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-# the window parts: ready-made for Apple Silicon only
-command -v brew > /dev/null || PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-if ! command -v brew > /dev/null; then
+# before anything is installed: can tabit run here at all? The window parts
+# are ready-made for Apple Silicon only
+mac=$(sw_vers -productVersion)
+if [ "$(sysctl -n hw.optional.arm64 2> /dev/null)" != 1 ] || [ "${mac%%.*}" -lt 15 ]; then
+    echo "tabit needs a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer." >&2
+    echo "This one: $(sysctl -n machdep.cpu.brand_string), macOS $mac" >&2
+    exit 1
+fi
+
+no_brew() {
     echo "tabit needs Homebrew: see https://brew.sh, then run this again" >&2
     exit 1
+}
+command -v brew > /dev/null || PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+if ! command -v brew > /dev/null; then
+    [ -t 0 ] || no_brew # nobody to ask
+    cat << 'WORDS'
+tabit needs Homebrew, a free tool that installs programs on a Mac
+(https://brew.sh), and this Mac does not have it. Homebrew's own installer
+can put it here now:
+  - it shows what it will do, then waits for the Return key
+  - it asks for your Mac password (nothing shows while you type)
+  - it may add Apple's Command Line Tools too, so it can take a while
+WORDS
+    printf 'Install Homebrew now? [Y/n] '
+    read -r answer || answer=n
+    case "$answer" in "" | [Yy]*) ;; *) no_brew ;; esac
+    # a file, not a pipe: the installer has to ask, so it needs the keyboard
+    get=$(mktemp)
+    if curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$get"; then
+        /bin/bash "$get" || true
+    fi
+    rm -f "$get"
+    command -v brew > /dev/null || no_brew
 fi
 need=
 for p in gtk+3 vte3 adwaita-icon-theme librsvg tmux; do
