@@ -72,6 +72,12 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
    send updating users down a path that fails. Pre-release tags
    (`vX.Y.Z-dev.N`) become pre-releases titled `· Develop Preview`.
 
+   A second job then builds `tabit-macos-arm64.tar.gz` on a Mac, installs and
+   opens it there, and adds it to the release with its checksum in
+   `tabit-macos-arm64.tar.gz.sha256`. It must never touch `SHA256SUMS`, which
+   every Linux update reads. When this job fails the release is still good for
+   Linux: fix it and run the job again.
+
 5. Confirm four places spell the **same** `vX.Y.Z · Name` string:
    - `APP_CODENAME` in `tabit.py`
    - shipped entry in `release-codenames.json`
