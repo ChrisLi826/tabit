@@ -62,6 +62,11 @@ jobs:
           pid=$!
           sleep 15
           screencapture -x ../out/window.png || echo "no picture"
+          # Command+T: the "new terminal" window should open
+          osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" \
+                    -e 'delay 1' -e 'tell application "System Events" to keystroke "t" using command down' || echo "no key sent"
+          sleep 2
+          screencapture -x ../out/command-t.png || true
           ps -o pid,stat,rss,command -p "$pid" || echo "tabit is not running any more"
           ps -axo pid,ppid,command | grep -E "tabit|tty_shim|tmux" | grep -v grep || true
           kill "$pid" || true

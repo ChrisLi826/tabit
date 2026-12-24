@@ -149,6 +149,9 @@ RC="$LOG_DIR/tabit-screenrc"
     echo "autodetach on"
     echo "caption splitonly"
     echo "fit"
+    # a Mac's own screen is from 2006 and has no -Logfile
+    [ "$(uname)" = Darwin ] && echo "logfile $LOG"
 } > "$RC" 2>/dev/null
 
+[ "$(uname)" = Darwin ] && exec screen -c "$RC" -A -S "$SESSION" -L "$DEV" "$BAUD"
 exec screen -c "$RC" -A -S "$SESSION" -L -Logfile "$LOG" "$DEV" "$BAUD"

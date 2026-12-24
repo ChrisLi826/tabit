@@ -107,6 +107,15 @@ fn event_mods(state: u32) -> u32 {
     mods
 }
 
+/// On a Mac the Command key does what Ctrl, and Ctrl with Shift, do here:
+/// Cmd+T, Cmd+C. The two states to try in turn; None: it is not held.
+#[cfg(any(target_os = "macos", test))]
+pub fn command_as_ctrl(state: u32) -> Option<[u32; 2]> {
+    const COMMAND: u32 = 1 << 4 | 1 << 28; // GDK's Mod2 (on a Mac only) and Meta
+    let ctrl = state & !COMMAND | GDK_CONTROL_MASK;
+    (state & COMMAND != 0).then_some([ctrl, ctrl | GDK_SHIFT_MASK])
+}
+
 /// Parse a GTK accelerator string like `"<Primary><Shift>t"` or `"<Primary>Page_Up"`.
 pub fn parse_accel(raw: &str) -> Option<Accel> {
     let mut s = raw.trim();
@@ -510,6 +519,19 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_finds_the_keys_of_ctrl() {
+        let keys = KeyMap::from_raw(HashMap::new());
+        let find = |c: char, state: u32| {
+            command_as_ctrl(state)?.iter().find_map(|&s| keys.match_action(c as u32, s)).map(str::to_string)
+        };
+        for (c, act) in [('t', "new_shell"), ('c', "copy"), ('v', "paste"), ('w', "close_session"), ('f', "note_find"), (',', "open_settings")] {
+            assert_eq!(find(c, 1 << 4).as_deref(), Some(act), "{c}");
+        }
+        assert_eq!(find('F', 1 << 4 | 1 << 28 | GDK_SHIFT_MASK).as_deref(), Some("term_find"));
+        assert_eq!((find('k', 1 << 4), find('t', GDK_SHIFT_MASK)), (None, None));
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

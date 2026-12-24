@@ -582,6 +582,10 @@ impl TabitApp {
         let a_key = Rc::clone(app);
         connect_event(win, "key-press-event", move |ev| {
             let (kv, state) = event_key(ev);
+            #[cfg(target_os = "macos")]
+            if let Some(states) = crate::shortcuts::command_as_ctrl(state) {
+                return Self::command_key(&a_key, kv, states);
+            }
             Self::dispatch_window_key(&a_key, kv, state)
         });
     }
@@ -2210,6 +2214,23 @@ impl TabitApp {
             }
         });
         unsafe { gtk_widget_show_all(self.cmd_bar) };
+    }
+
+    /// A key with the Mac's Command key. A text box keeps the ones it knows;
+    /// in a terminal none is left over to type its letter there.
+    #[cfg(target_os = "macos")]
+    fn command_key(app: &Rc<RefCell<TabitApp>>, kv: u32, states: [u32; 2]) -> bool {
+        let Ok((win, term)) = app.try_borrow().map(|b| (b.win, b.active_vte().map(|v| v.as_ptr()))) else { return false };
+        let key = char::from_u32(crate::shortcuts::normalize_event_key(kv, 0).0);
+        if key == Some('q') {
+            unsafe { crate::ui_util::gtk_window_close(win) }; // asks about unsaved notes
+            return true;
+        }
+        let focus = unsafe { gtk_window_get_focus(win) };
+        if crate::ui_util::is_entry(focus) && matches!(key, Some('a' | 'c' | 'v' | 'x' | 'z')) {
+            return false;
+        }
+        states.iter().any(|&s| Self::dispatch_window_key(app, kv, s)) || term.is_some_and(|t| t == focus)
     }
 
     fn dispatch_window_key(app: &Rc<RefCell<TabitApp>>, kv: u32, state: u32) -> bool {
