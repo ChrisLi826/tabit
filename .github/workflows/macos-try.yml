@@ -52,6 +52,11 @@ jobs:
           ./target/debug/tabit --version
           ./target/debug/tabit --smoke-test-layout
 
+      - name: Install tabit.app and open it
+        if: always()
+        continue-on-error: true
+        run: bash scripts/macos-try-app.sh
+
       - name: Open tabit and use it
         if: always()
         continue-on-error: true

@@ -5342,6 +5342,10 @@ pub fn restart_self() -> std::io::Error {
             Err(e) => return e,
         }
     };
+    // on a Mac ~/.local/bin/tabit is a link into tabit.app: only by its real
+    // path does the program keep the app's name and picture
+    #[cfg(target_os = "macos")]
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     std::process::Command::new(&exe)
         .args(std::env::args_os().skip(1))
         .env_remove("TMUX")
