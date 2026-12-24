@@ -16,7 +16,12 @@ concurrency:
 
 jobs:
   try:
-    runs-on: macos-15
+    # the oldest macOS tabit runs on, and the newest one GitHub has
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -82,6 +87,14 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: macos-try
+          name: macos-try-${{ matrix.os }}
           path: out
+          retention-days: 7
+
+      # what the Release workflow would add, for when it finds no free Mac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pack-${{ matrix.os }}
+          path: dist/tabit-macos-arm64.tar.gz*
           retention-days: 7
