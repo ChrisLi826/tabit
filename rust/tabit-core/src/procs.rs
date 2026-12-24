@@ -278,6 +278,14 @@ mod tests {
         let mut kid = Command::new("sleep").arg("7").current_dir(&dir).stdin(Stdio::null()).stdout(out).spawn().unwrap();
         let (me, pid) = (std::process::id() as i32, kid.id() as i32);
         let root = Path::new("/proc");
+        // spawn() returns a moment too early: its words are still ours, then
+        // none, then its own
+        for _ in 0..500 {
+            if cmdline(pid) == b"sleep\x007\0" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(pids(root).contains(&pid) && pids(root).contains(&me));
         assert_eq!(cwd(pid).as_deref(), dir.to_str());
         assert_eq!(cmdline(pid), b"sleep\x007\0");
