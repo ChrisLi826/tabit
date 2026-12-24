@@ -1,5 +1,7 @@
 //! Native `tabit` ELF desktop binary entry point replacing `tabit.py`.
 
+#[cfg(target_os = "macos")]
+mod mac;
 mod accounts;
 mod ai_dialog;
 mod ai_launch;

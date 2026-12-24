@@ -501,6 +501,8 @@ impl TabitApp {
                 gtk_list_box_select_row(listbox, row);
             }
             gtk_window_present(win);
+            #[cfg(target_os = "macos")]
+            crate::mac::menu_bar();
         }
         app.borrow().sync_chat_button();
         // Python checks for updates once a week at startup. Test launches
@@ -2222,9 +2224,17 @@ impl TabitApp {
     fn command_key(app: &Rc<RefCell<TabitApp>>, kv: u32, states: [u32; 2]) -> bool {
         let Ok((win, term)) = app.try_borrow().map(|b| (b.win, b.active_vte().map(|v| v.as_ptr()))) else { return false };
         let key = char::from_u32(crate::shortcuts::normalize_event_key(kv, 0).0);
-        if key == Some('q') {
-            unsafe { crate::ui_util::gtk_window_close(win) }; // asks about unsaved notes
-            return true;
+        // the Mac's own three; with Shift too they are tabit's
+        if states[0] & tabit_vte::gtk::GDK_SHIFT_MASK == 0 {
+            match key {
+                Some('q') => unsafe { crate::ui_util::gtk_window_close(win) }, // asks about unsaved notes
+                Some('h') => crate::mac::hide(),
+                Some('m') => unsafe { crate::ui_util::gtk_window_iconify(win) },
+                _ => {}
+            }
+            if matches!(key, Some('q' | 'h' | 'm')) {
+                return true;
+            }
         }
         let focus = unsafe { gtk_window_get_focus(win) };
         if crate::ui_util::is_entry(focus) && matches!(key, Some('a' | 'c' | 'v' | 'x' | 'z')) {

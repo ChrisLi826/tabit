@@ -63,8 +63,8 @@ new="$work/tabit.app/Contents"
 mkdir -p "$new/MacOS" "$new/Resources" "$work/tabit.iconset"
 install -m 755 "$from/tabit" "$new/MacOS/tabit"
 for s in 16 32 128 256 512; do
-    rsvg-convert -w $s -h $s tabit-app.svg -o "$work/tabit.iconset/icon_${s}x$s.png"
-    rsvg-convert -w $((s * 2)) -h $((s * 2)) tabit-app.svg -o "$work/tabit.iconset/icon_${s}x$s@2x.png"
+    rsvg-convert -w $s -h $s tabit.svg -o "$work/tabit.iconset/icon_${s}x$s.png"
+    rsvg-convert -w $((s * 2)) -h $((s * 2)) tabit.svg -o "$work/tabit.iconset/icon_${s}x$s@2x.png"
 done
 iconutil -c icns -o "$new/Resources/tabit.icns" "$work/tabit.iconset"
 cat > "$new/Info.plist" << PLIST

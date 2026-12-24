@@ -15,6 +15,7 @@ pub const OPEN: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open"
 #[cfg(target_os = "macos")]
 extern "C" {
     pub fn gtk_window_close(w: *mut c_void);
+    pub fn gtk_window_iconify(w: *mut c_void);
 }
 
 /// Whether a widget is a one-line text box.

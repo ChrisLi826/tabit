@@ -61,9 +61,9 @@ tmux -L tabit capture-pane -p -t "$s" | head -5
 check "Chinese is whole there" screen_has "$s" 中文
 shot ai-tab
 
-press 'keystroke "hello from the keys"'
+press 'keystroke "touch ~/typed"'
 press 'key code 36'
-check "typed letters arrive" screen_has "$s" "got: hello"
+check "typed letters arrive" test -e "$HOME/typed"
 press 'keystroke "t" using command down'
 shot command-t
 press 'key code 53'
@@ -78,6 +78,9 @@ check "the AI tab lived on" tmux -L tabit has-session -t "=$s"
 shot after-restart
 ps -axo pid,ppid,stat,rss,command | grep -E "tabit|tty_shim|tmux" | grep -v grep | cut -c1-150
 
+press 'keystroke "h" using command down'
+hidden() { [ "$(osascript -e "tell application \"System Events\" to get visible of (first process whose unix id is $pid)")" = false ]; }
+check "Command+H hides it" hidden
 press 'keystroke "q" using command down'
 sleep 3
 check "Command+Q ends it" gone "$pid"
