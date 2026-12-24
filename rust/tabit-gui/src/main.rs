@@ -187,7 +187,9 @@ fn run_layout_smoke_test() -> Result<(), String> {
         wrapped.extend(cmd_vec);
         cmd_vec = wrapped;
     }
-    tp_pty.term.spawn_async(Some("/tmp"), &cmd_vec, &[], |_| {});
+    let started = std::rc::Rc::new(std::cell::RefCell::new("no answer yet".to_string()));
+    let tell = std::rc::Rc::clone(&started);
+    tp_pty.term.spawn_async(Some("/tmp"), &cmd_vec, &[], move |r| *tell.borrow_mut() = format!("{r:?}"));
     // a new Mac looks at a program for a while before it starts it the first time
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < end {
@@ -202,7 +204,16 @@ fn run_layout_smoke_test() -> Result<(), String> {
     }
     let pty_txt = tp_pty.term.text_range(0, 0, 5, 80).unwrap_or_default();
     if !pty_txt.contains("│測試│正常│") {
-        return Err(format!("real PTY CJK layout mismatch: {pty_txt:?}"));
+        // did it start, does it still wait to be read, does a real main loop help?
+        let ps = std::process::Command::new("ps").args(["-axo", "pid,ppid,stat,command"]).output().map(|o| o.stdout).unwrap_or_default();
+        let ps: Vec<String> = String::from_utf8_lossy(&ps).lines().filter(|l| l.contains("printf") || l.contains("(sh)") || l.contains("tty_shim")).map(|l| l.chars().take(70).collect()).collect();
+        tabit_vte::events::timeout_add(2000, || {
+            unsafe { tabit_vte::gtk::gtk_main_quit() };
+            false
+        });
+        unsafe { tabit_vte::gtk::gtk_main() };
+        let later = tp_pty.term.text_range(0, 0, 5, 80).unwrap_or_default();
+        return Err(format!("real PTY CJK layout mismatch: {pty_txt:?}; started: {}; programs: {ps:?}; after a real main loop: {later:?}", started.borrow()));
     }
     drop(tp_pty);
     unsafe { gtk_widget_destroy(win_p) };

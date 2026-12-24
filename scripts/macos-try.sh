@@ -61,6 +61,22 @@ tmux -L tabit capture-pane -p -t "$s" | head -5
 check "Chinese is whole there" screen_has "$s" 中文
 shot ai-tab
 
+# plain commands that end at once: what they said has to stay on the screen
+new_id() { sed -E 's/.*"id":"([^"]+)".*/\1/'; }
+ids=
+for i in $(seq 20); do
+    ids="$ids $(post /api/new '{"kind":"command","command":"printf \"the last words\\n\"","cwd":"~","name":"short"}' | new_id)"
+done
+sleep 4
+empty=0
+for i in $ids; do get "/api/tabs/$i/screen" | grep -q "the last words" || empty=$((empty + 1)); done
+echo "commands that end at once: $empty of 20 with an empty screen"
+check "their words stay" test $empty = 0
+shot short-commands
+for i in $ids; do post "/api/tabs/$i/close" '{}' > /dev/null; done
+sleep 1
+osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"
+
 press 'keystroke "touch ~/typed"'
 press 'key code 36'
 check "typed letters arrive" test -e "$HOME/typed"
