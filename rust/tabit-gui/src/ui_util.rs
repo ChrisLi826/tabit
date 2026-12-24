@@ -9,6 +9,9 @@ use tabit_vte::gtk::{
     GTK_RESPONSE_OK, GTK_WIN_POS_CENTER_ON_PARENT,
 };
 
+/// The program that opens an address in the browser.
+pub const OPEN: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+
 /// A dialog's own refresh function, kept where its buttons can reach it.
 pub type Refresh = std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>>>;
 pub type RefreshWeak = std::rc::Weak<std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>>>;

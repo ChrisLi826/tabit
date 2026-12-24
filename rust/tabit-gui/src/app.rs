@@ -826,7 +826,7 @@ impl TabitApp {
         let Some(key) = tabit_server::http::ticket() else { return };
         let port = self.server.as_ref().or(self.kb_server.as_ref()).and_then(|s| s.local_port).unwrap_or(47810);
         let url = format!("http://127.0.0.1:{port}/{page}?key={key}");
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new(crate::ui_util::OPEN).arg(url).spawn();
     }
 
     pub fn restore_sessions(&mut self) {

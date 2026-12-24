@@ -372,6 +372,15 @@ fn user_path(path: &str, home: &Path, nvm_dir: &Path) -> Option<String> {
     Some(out)
 }
 
+/// PATH with Homebrew's folders in front: an app opened from the Finder gets
+/// only the system's own, and tmux and git live in Homebrew's.
+#[cfg(any(target_os = "macos", test))]
+fn with_homebrew(path: &str) -> String {
+    let have: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).collect();
+    let brew = ["/opt/homebrew/bin", "/usr/local/bin"].into_iter().filter(|d| !have.contains(d));
+    brew.chain(have.iter().copied()).collect::<Vec<_>>().join(":")
+}
+
 /// Set PATH from `user_path`. Call it before any thread starts.
 fn ensure_user_path() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -385,6 +394,8 @@ fn ensure_user_path() {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".nvm"));
+    #[cfg(target_os = "macos")]
+    let path = with_homebrew(&path);
     if let Some(p) = user_path(&path, &home, &nvm_dir) {
         std::env::set_var("PATH", p);
     }
@@ -634,7 +645,10 @@ fn show_already_running_dialog() {
 fn main() -> ExitCode {
     // two malloc arenas, not eight a core: what the many short threads
     // free would stay in theirs and never go back to the system
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2)
+    };
     // before anything is spawned: children started later are this run's
     let _ = RUN_START_S.set(uptime_s());
     // first, before anything can spawn and pass them on
@@ -761,6 +775,13 @@ mod tests {
         // no nvm at all
         assert_eq!(user_path("/usr/bin", &home, &home.join("none")), Some(format!("{local}:/usr/bin")));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn homebrew_comes_first_and_once() {
+        assert_eq!(with_homebrew("/usr/bin:/bin"), "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        assert_eq!(with_homebrew("/usr/bin:/opt/homebrew/bin"), "/usr/local/bin:/usr/bin:/opt/homebrew/bin");
+        assert_eq!(with_homebrew(""), "/opt/homebrew/bin:/usr/local/bin");
     }
 
     #[test]

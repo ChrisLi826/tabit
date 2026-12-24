@@ -55,6 +55,10 @@ extern "C" {
     fn gdk_display_get_default_seat(d: *mut c_void) -> *mut c_void;
     fn gdk_seat_get_pointer(s: *mut c_void) -> *mut c_void;
     fn gdk_window_get_device_position(w: *mut c_void, dev: *mut c_void, x: *mut c_int, y: *mut c_int, mask: *mut u32) -> *mut c_void;
+}
+
+#[cfg(not(target_os = "macos"))]
+extern "C" {
     fn gdk_x11_window_get_type() -> usize;
     fn gdk_x11_get_server_time(w: *mut c_void) -> u32;
     fn g_type_check_instance_is_a(inst: *mut c_void, t: usize) -> c_int;
@@ -1003,6 +1007,7 @@ impl TabitApp {
 /// Python `_raise_time`: the X server's own clock, which a window manager
 /// accepts as a timestamp; 0 ("none") would be refused by focus-stealing
 /// prevention, and GNOME would put up "tabit is ready" instead.
+#[cfg(not(target_os = "macos"))]
 fn raise_time(win: *mut c_void) -> u32 {
     unsafe {
         let gw = tabit_vte::gtk::gtk_widget_get_window(win);
@@ -1010,6 +1015,12 @@ fn raise_time(win: *mut c_void) -> u32 {
             return gdk_x11_get_server_time(gw);
         }
     }
+    0
+}
+
+/// A Mac asks for no timestamp.
+#[cfg(target_os = "macos")]
+fn raise_time(_win: *mut c_void) -> u32 {
     0
 }
 

@@ -905,7 +905,10 @@ fn tidy() {
         });
         if done {
             // glibc keeps freed pictures for later; give them back
-            unsafe { libc::malloc_trim(0) };
+            #[cfg(target_env = "gnu")]
+            unsafe {
+                libc::malloc_trim(0)
+            };
             return;
         }
     }

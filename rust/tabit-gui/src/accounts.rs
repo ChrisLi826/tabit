@@ -358,8 +358,8 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
         }
     }
     let (mut m, mut s) = (0, 0);
-    let ws = libc::winsize { ws_row: 50, ws_col: 2000, ws_xpixel: 0, ws_ypixel: 0 };
-    if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws) } != 0 {
+    let mut ws = libc::winsize { ws_row: 50, ws_col: 2000, ws_xpixel: 0, ws_ypixel: 0 };
+    if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) } != 0 {
         return Err("no pty for the login".into());
     }
     let prog = crate::ai_launch::prog_of(run).to_string();

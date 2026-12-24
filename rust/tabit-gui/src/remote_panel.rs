@@ -133,7 +133,7 @@ pub(crate) fn user_name() -> String {
 }
 
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = std::process::Command::new(crate::ui_util::OPEN).arg(url).spawn();
 }
 
 impl Shared {
