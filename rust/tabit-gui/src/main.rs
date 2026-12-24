@@ -175,6 +175,11 @@ fn run_layout_smoke_test() -> Result<(), String> {
         gtk_container_add(win_p, tp_pty.container);
         gtk_widget_realize(win_p);
         gtk_widget_realize(tp_pty.term.as_ptr());
+        if cfg!(target_os = "macos") {
+            // macOS 26 loses the words of a program in a window that was never
+            // shown; tabit's own is
+            tabit_vte::gtk::gtk_widget_show_all(win_p);
+        }
     }
     tp_pty.term.set_size(80, 24);
     let mut cmd_vec = vec![
@@ -190,7 +195,6 @@ fn run_layout_smoke_test() -> Result<(), String> {
     let started = std::rc::Rc::new(std::cell::RefCell::new("no answer yet".to_string()));
     let tell = std::rc::Rc::clone(&started);
     tp_pty.term.spawn_async(Some("/tmp"), &cmd_vec, &[], move |r| *tell.borrow_mut() = format!("{r:?}"));
-    // a new Mac looks at a program for a while before it starts it the first time
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < end {
         settle_vte();
