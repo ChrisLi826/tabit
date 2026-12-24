@@ -45,12 +45,25 @@ pub struct ChromeState {
     pub accel_labels: Vec<(String, String, usize)>,
     /// The Rust-only Chat… button, shown while the web server runs.
     pub chat_btn: usize,
+    /// Knowledge…, shown while the notes can be opened.
+    pub kb_btn: usize,
     /// The terminal find bar's check boxes and status.
     pub find: FindBar,
     /// Tab id -> the folder it was saved in but could not start in (a disk
     /// not mounted): kept as its folder until it moves somewhere other
     /// than home (Python `_cwd_wanted`).
     pub cwd_wanted: std::collections::HashMap<String, String>,
+    /// The tabs closed by hand and their places, the last one last, for
+    /// Reopen closed tab.
+    pub closed: Vec<(usize, crate::session::SavedTab)>,
+}
+
+/// The tab after `at` (round again) that is "blocked", else one that is "ready" (done, not looked at).
+fn next_waiting(tabs: &[(String, String)], at: Option<usize>) -> Option<&str> {
+    let n = tabs.len();
+    let from = at.map_or(0, |i| i + 1);
+    let round = || (0..n).map(move |k| (from + k) % n).filter(move |i| Some(*i) != at);
+    ["blocked", "ready"].iter().find_map(|st| round().find(|i| tabs[*i].1 == *st)).map(|i| tabs[i].0.as_str())
 }
 
 /// How long a tab must stay shown before Ctrl+Tab counts it as the last
@@ -308,7 +321,7 @@ pub fn run_prompt_new_command(app: &Rc<RefCell<TabitApp>>) {
     let Ok(win) = app.try_borrow().map(|b| b.win) else {
         return;
     };
-    let Some(cmd) = crate::ui_util::prompt_placeholder(win, "New command session", "e.g. ssh root@192.168.1.1", "Run") else {
+    let Some(cmd) = crate::ui_util::prompt_placeholder(win, "New command tab", "e.g. ssh root@192.168.1.1", "Run") else {
         return;
     };
     if let Some(saved) = command_tab(&cmd) {
@@ -686,13 +699,17 @@ pub fn dispatch_action(app: &Rc<RefCell<TabitApp>>, act: &str) -> Option<bool> {
             focus_filter(&*app.try_borrow().ok()?);
             Some(true)
         }
-        "group_session" | "ungroup_session" | "move_group_up" | "move_group_down" | "focus_other_pane" => {
+        "group_session" | "ungroup_session" | "move_group_up" | "move_group_down" | "focus_other_pane" | "next_waiting" => {
             let mut m = app.try_borrow_mut().ok()?;
             match act {
                 "group_session" => Some(m.cycle_group_of_focused()),
                 "ungroup_session" => Some(m.ungroup_focused()),
                 "move_group_up" => Some(m.move_focused_group(-1)),
                 "move_group_down" => Some(m.move_focused_group(1)),
+                "next_waiting" => {
+                    m.jump_to_waiting();
+                    Some(true)
+                }
                 // there is no other pane: back to the last tab
                 _ => Some(m.jump_to_last_tab()),
             }
@@ -778,6 +795,17 @@ impl TabitApp {
         self.chrome_tab_shown(&prev);
         self.select_and_show(&prev);
         true
+    }
+
+    /// The next tab, down the list and round again, that asks something;
+    /// with none, the next one that is done and not looked at yet.
+    pub(crate) fn jump_to_waiting(&mut self) {
+        let list: Vec<(String, String)> = self.tabs.iter().map(|t| (t.id.clone(), t.last_status.clone())).collect();
+        let at = self.active_tab.as_deref().and_then(|a| list.iter().position(|(id, _)| id == a));
+        if let Some(id) = next_waiting(&list, at).map(str::to_string) {
+            self.chrome_tab_shown(&id);
+            self.select_and_show(&id);
+        }
     }
 
     /// Python `_cycle_group_color` for a tab: a new free colour; a lone
@@ -1285,10 +1313,11 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
 
     let system = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     unsafe { ffi::gtk_widget_set_margin_top(system, 6) };
-    let sys_items: [(&str, &str, Act); 3] = [
+    let sys_items: [(&str, &str, Act); 4] = [
         ("Settings…", "preferences-system-symbolic", TabitApp::settings_clicked),
         ("Shortcuts…", "input-keyboard-symbolic", shortcuts_clicked),
         ("Chat…", "user-available-symbolic", TabitApp::chat_clicked),
+        ("Knowledge…", "accessories-dictionary-symbolic", TabitApp::kb_clicked),
     ];
     // Rust only: Chat… gets a row of its own, so it never widens the list
     let chat_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
@@ -1299,7 +1328,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
             ffi::gtk_button_set_always_show_image(btn, 1);
             ffi::gtk_widget_set_hexpand(btn, 1);
             ffi::gtk_widget_set_focus_on_click(btn, 0);
-            gtk_box_pack_start(if text == "Chat…" { chat_row } else { system }, btn, 1, 1, 0);
+            gtk_box_pack_start(if matches!(text, "Chat…" | "Knowledge…") { chat_row } else { system }, btn, 1, 1, 0);
         }
         if text == "Chat…" {
             // Rust only: shown while tabit's web server runs (see
@@ -1310,6 +1339,15 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
             }
             if let Ok(mut m) = app.try_borrow_mut() {
                 m.chrome.chat_btn = btn as usize;
+            }
+        }
+        if text == "Knowledge…" {
+            unsafe {
+                gtk_widget_set_tooltip_text(btn, cstr("Your notes, in the browser: links, search, map").as_ptr());
+                tabit_vte::gtk::gtk_widget_set_no_show_all(btn, 1);
+            }
+            if let Ok(mut m) = app.try_borrow_mut() {
+                m.chrome.kb_btn = btn as usize;
             }
         }
         let a = Rc::clone(app);
@@ -1327,7 +1365,17 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
         ffi::gtk_widget_set_margin_top(remote_label, 4);
         gtk_label_set_ellipsize(remote_label, 3); // PANGO_ELLIPSIZE_END
         tabit_vte::gtk::gtk_widget_set_no_show_all(remote_label, 1);
-        gtk_box_pack_start(adders, remote_label, 0, 0, 0);
+        // a click opens the phone window: it says more, and can try again
+        let hit = tabit_vte::gtk::gtk_event_box_new();
+        gtk_container_add(hit, remote_label);
+        tabit_vte::events::connect_event(hit, "button-release-event", |ev| {
+            let left = tabit_vte::gtk::event_button(ev).0 == 1;
+            if left {
+                crate::phone_setup::open();
+            }
+            left
+        });
+        gtk_box_pack_start(adders, hit, 0, 0, 0);
     }
     (adders, remote_label)
 }
@@ -1362,15 +1410,24 @@ impl TabitApp {
     pub(crate) fn refresh_accel_labels(&self) {
         for (action, text, lbl) in &self.chrome.accel_labels {
             let key = bare_key_label(self, action);
-            unsafe { gtk_label_set_text(*lbl as *mut c_void, cstr(&mnemonic_label(text, &key)).as_ptr()) };
+            unsafe {
+                gtk_label_set_text(*lbl as *mut c_void, cstr(&mnemonic_label(text, &key)).as_ptr());
+                // the letter alone does not say which keys go with it
+                let btn = tabit_vte::gtk::gtk_widget_get_parent(tabit_vte::gtk::gtk_widget_get_parent(*lbl as *mut c_void));
+                let full = accel_label(self, action, true);
+                let tip = if full.is_empty() { "No shortcut (Shortcuts\u{2026} sets one)".to_string() } else { full };
+                gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr());
+            }
         }
     }
 
-    /// Chat… shows only while the web server runs.
+    /// Chat… shows only while the web server runs, Knowledge… while the
+    /// notes are on.
     pub(crate) fn sync_chat_button(&self) {
-        let b = self.chrome.chat_btn as *mut c_void;
-        if !b.is_null() {
-            unsafe { tabit_vte::gtk::gtk_widget_set_visible(b, self.server.is_some() as libc::c_int) };
+        for (b, on) in [(self.chrome.chat_btn, self.server.is_some()), (self.chrome.kb_btn, self.kb_port().is_some())] {
+            if b != 0 {
+                unsafe { tabit_vte::gtk::gtk_widget_set_visible(b as *mut c_void, on as libc::c_int) };
+            }
         }
     }
 
@@ -1397,6 +1454,19 @@ impl TabitApp {
 #[cfg(test)]
 mod look_tests {
     use super::*;
+
+    #[test]
+    fn the_jump_goes_to_who_asks_first_then_to_who_is_done() {
+        let t = |v: &[&str]| v.iter().enumerate().map(|(i, s)| (i.to_string(), s.to_string())).collect::<Vec<_>>();
+        let l = t(&["blocked", "ready", "idle", "blocked"]);
+        assert_eq!(next_waiting(&l, Some(0)), Some("3"));
+        assert_eq!(next_waiting(&l, Some(3)), Some("0"), "round again");
+        assert_eq!(next_waiting(&l, None), Some("0"));
+        assert_eq!(next_waiting(&t(&["idle", "ready", "blocked"]), Some(2)), Some("1"), "the shown one is no news");
+        assert_eq!(next_waiting(&t(&["idle", "working"]), Some(0)), None);
+        assert_eq!(next_waiting(&[], None), None);
+    }
+
 
     #[test]
     fn mnemonic_labels_follow_python() {

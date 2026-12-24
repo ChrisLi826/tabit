@@ -14,11 +14,32 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const REMOTE_MAX_STREAMS: usize = 8;
+/// Keys that open the local door once, within two minutes. The browser gets its
+/// address on a command line, which everybody on this computer can read: not
+/// a place for the key that stays.
+static TICKETS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+const TICKET_LIFE: Duration = Duration::from_secs(120);
+
+pub fn ticket() -> Option<String> {
+    let mut b = [0u8; 24];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    TICKETS.lock().unwrap_or_else(PoisonError::into_inner).push((t.clone(), Instant::now()));
+    Some(t)
+}
+
+fn use_ticket(got: &str) -> bool {
+    let mut all = TICKETS.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|(_, t)| t.elapsed() < TICKET_LIFE);
+    let at = all.iter().position(|(t, _)| constant_time_eq(t.as_bytes(), got.as_bytes()));
+    at.map(|i| all.remove(i)).is_some()
+}
+
 const LOCAL_COOKIE: &str = "tabit_key";  // the name Python uses: the browser keeps its login
 const MAX_JSON_BODY: usize = 65536;
 
@@ -421,8 +442,12 @@ fn read_head<R: BufRead>(reader: &mut R) -> Result<HttpRequest, ()> {
 
 /// Err(413) when the body is bigger than this route takes.
 fn read_body<R: BufRead>(reader: &mut R, req: &mut HttpRequest) -> Result<(), u16> {
-    let is_upload = split_target(&req.target).0 == "/api/upload";
-    let max_body = if is_upload { REMOTE_UPLOAD_MAX } else { MAX_JSON_BODY };
+    let max_body = match split_target(&req.target).0.as_str() {
+        "/api/upload" => REMOTE_UPLOAD_MAX,
+        // a whole note; as JSON its line ends and quotes take twice the room
+        "/api/kb/save" | "/api/kb/new" => 2 * crate::kb::MAX_NOTE_BYTES as usize + MAX_JSON_BODY,
+        _ => MAX_JSON_BODY,
+    };
     req.body = if req
         .headers
         .get("transfer-encoding")
@@ -498,6 +523,49 @@ enum AuthMode {
     Local { key: String, port: u16 },
 }
 
+/// Who opened tabit through Tailscale (the addresses Serve passes on, the
+/// latest last): the "Connect your phone" window sees by it that the phone
+/// got in, also with the page open on a laptop beside it.
+static OPENERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+const OPENERS_KEPT: usize = 16;
+
+pub fn openers() -> Vec<String> {
+    OPENERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+fn note_opener(req: &HttpRequest) {
+    let Some(ip) = req.header("X-Forwarded-For").and_then(|v| v.rsplit(',').next()).map(str::trim) else { return };
+    let mut all = OPENERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if all.iter().any(|a| a == ip) || ip.len() > 64 {
+        return;
+    }
+    if all.len() >= OPENERS_KEPT {
+        all.remove(0);
+    }
+    all.push(ip.to_string());
+}
+
+/// The Tailscale door is shut for this visitor: say what to do, in words a
+/// phone can show. Anyone on the tailnet may read it, so it names nobody.
+fn send_shut(writer: &mut StreamWriter, req: &HttpRequest, ready: bool) {
+    let (head, text) = if ready {
+        ("This tabit belongs to another Tailscale account",
+         "Open the Tailscale app on this device and log in with the account the computer uses. On the computer, tabit shows it in Settings > Remote.")
+    } else {
+        ("tabit is not ready for the phone yet", "On the computer, open tabit's Settings > Remote and press Connect a phone.")
+    };
+    if req.header("Accept").is_some_and(|a| a.contains("text/html")) {
+        let page = format!(
+            "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>tabit</title>\
+             <body style=\"font:17px/1.5 system-ui;margin:15vh auto;max-width:26em;padding:0 1.2em;color-scheme:light dark\"><h1 style=\"font-size:1.25em\">{head}</h1><p>{}</p>",
+            text.replace('>', "&gt;")
+        );
+        writer.send_bytes(403, "text/html; charset=utf-8", page.as_bytes());
+    } else {
+        writer.send_bytes(403, "text/plain", format!("{head}. {text}").as_bytes());
+    }
+}
+
 fn handle_connection(
     mut stream_in: impl Read + Send,
     stream_out: Box<dyn Write + Send>,
@@ -521,9 +589,10 @@ fn handle_connection(
     let local_port = match auth {
         AuthMode::Unix { owner } => {
             if owner.is_empty() || req.header("Tailscale-User-Login") != Some(owner.as_str()) {
-                writer.send_bytes(403, "text/plain", b"not your tabit");
+                send_shut(&mut writer, &req, !owner.is_empty());
                 return;
             }
+            note_opener(&req);
             None
         }
         AuthMode::Local { key, port } => {
@@ -550,7 +619,8 @@ fn handle_connection(
                     let (_, query) = split_target(&req.target);
                     let mut q = parse_query(query);
                     let got_key = q.remove("key").unwrap_or_default();
-                    if req.method == "GET" && constant_time_eq(got_key.as_bytes(), key.as_bytes())
+                    if req.method == "GET"
+                        && (constant_time_eq(got_key.as_bytes(), key.as_bytes()) || use_ticket(&got_key))
                     {
                         let safe_path = if path.starts_with('/')
                             && !path.starts_with("//")
@@ -803,6 +873,14 @@ pub fn ping_unix_close(sock: &PathBuf) {
 #[cfg(test)]
 mod limit_tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_opens_the_door_once() {
+        let (a, b) = (ticket().unwrap(), ticket().unwrap());
+        assert!(a.len() == 48 && a != b);
+        assert!(!use_ticket("") && !use_ticket(&a[1..]));
+        assert!(use_ticket(&b) && !use_ticket(&b) && use_ticket(&a));
+    }
     use std::io::Cursor;
 
     #[test]

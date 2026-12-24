@@ -24,6 +24,8 @@ pub const XK_SUPER_L: u32 = 0xffeb;
 /// One input for the screen. x and y are fractions of the screen (0..1).
 #[derive(Clone)]
 pub enum DeskInput {
+    /// `count` 2 is a double click; its first click may have been sent as a
+    /// tap of its own just before.
     Tap { x: f64, y: f64, button: u32, count: u32 },
     Scroll { x: f64, y: f64, dy: i32 },
     /// Typed text can be a password: never log it. `hidden`: the page's eye
@@ -50,6 +52,95 @@ pub struct DeskFrame {
     pub jpeg: Vec<u8>,
     pub screen_w: i32,
     pub screen_h: i32,
+}
+
+/// One changed part of the screen: where it goes (device pixels) and its JPEG.
+pub struct DeskPart {
+    pub rect: Rect,
+    pub jpeg: Vec<u8>,
+}
+
+/// The answer of `/api/desk/live`: the parts to draw over the picture the
+/// page has, or one part that is the whole screen. `id` names the result.
+pub struct DeskLive {
+    pub id: String,
+    pub screen_w: i32,
+    pub screen_h: i32,
+    pub parts: Vec<DeskPart>,
+}
+
+/// x, y, width, height.
+pub type Rect = (i32, i32, i32, i32);
+
+/// The longest a `/api/desk/live` request may wait for a change.
+pub const LIVE_MAX_WAIT_MS: u64 = 15_000;
+/// Changes are looked for in squares of this many pixels.
+const SQUARE: i32 = 64;
+const MAX_PARTS: usize = 24;
+
+/// Where two pictures differ: RGB, 3 bytes a pixel, rows `stride` bytes
+/// apart, both `w` x `h`. Empty: nowhere. When most of the screen changed it
+/// is one part, the whole screen.
+pub fn changed_parts(old: &[u8], new: &[u8], stride: usize, w: i32, h: i32) -> Vec<Rect> {
+    let row = |pic: &'_ [u8], y: i32, x0: i32, x1: i32| -> std::ops::Range<usize> {
+        let at = y as usize * stride;
+        let end = (at + x1 as usize * 3).min(pic.len());
+        (at + x0 as usize * 3).min(end)..end
+    };
+    let mut parts: Vec<Rect> = Vec::new();
+    for top in (0..h).step_by(SQUARE as usize) {
+        let bottom = (top + SQUARE).min(h);
+        let mut dirty = vec![false; ((w + SQUARE - 1) / SQUARE) as usize];
+        for y in top..bottom {
+            if old[row(old, y, 0, w)] == new[row(new, y, 0, w)] {
+                continue;
+            }
+            for (i, d) in dirty.iter_mut().enumerate().filter(|(_, d)| !**d) {
+                let (x0, x1) = (i as i32 * SQUARE, ((i as i32 + 1) * SQUARE).min(w));
+                *d = old[row(old, y, x0, x1)] != new[row(new, y, x0, x1)];
+            }
+        }
+        let mut i = 0;
+        while i < dirty.len() {
+            if !dirty[i] {
+                i += 1;
+                continue;
+            }
+            let from = i;
+            while i < dirty.len() && dirty[i] {
+                i += 1;
+            }
+            let (x, wide) = (from as i32 * SQUARE, (i as i32 * SQUARE).min(w) - from as i32 * SQUARE);
+            // the same columns changed in the row above: one taller part
+            match parts.iter_mut().find(|p| p.0 == x && p.2 == wide && p.1 + p.3 == top) {
+                Some(p) => p.3 += bottom - top,
+                None => parts.push((x, top, wide, bottom - top)),
+            }
+        }
+    }
+    let area = |r: &Rect| i64::from(r.2) * i64::from(r.3);
+    let join = |a: &Rect, b: &Rect| -> Rect {
+        let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+        (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
+    };
+    while parts.len() > MAX_PARTS {
+        // join the two that add the least that did not change
+        let mut best = (i64::MAX, 0, 1);
+        for i in 0..parts.len() {
+            for j in i + 1..parts.len() {
+                let more = area(&join(&parts[i], &parts[j])) - area(&parts[i]) - area(&parts[j]);
+                if more < best.0 {
+                    best = (more, i, j);
+                }
+            }
+        }
+        let b = parts.remove(best.2);
+        parts[best.1] = join(&parts[best.1], &b);
+    }
+    if parts.iter().map(area).sum::<i64>() * 10 > i64::from(w) * i64::from(h) * 6 {
+        return vec![(0, 0, w, h)];
+    }
+    parts
 }
 
 /// The `w` of a frame request: 960 when not given, at least 320 (a page
@@ -98,6 +189,11 @@ pub fn char_keysym(c: char) -> Option<u32> {
         0x00..=0x1f | 0x7f..=0x9f => None,
         _ => Some(0x0100_0000 | cp),
     }
+}
+
+/// The input is the key that switches the input method.
+pub fn is_ime_switch(input: &DeskInput) -> bool {
+    matches!(input, DeskInput::Key { keysym: XK_SPACE, mods } if mods.contains(&XK_SUPER_L))
 }
 
 /// Whether the input method `name` (`ibus engine`) can turn typed letters
@@ -330,6 +426,49 @@ mod tests {
         assert!(!err.contains("hunter2"));
         let shown = format!("{:?}", parse_input("type", &json!({ "text": secret })).unwrap());
         assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    /// A black picture with some pixels painted; the rows have 5 spare bytes.
+    fn pic(w: i32, h: i32, dots: &[(i32, i32)]) -> Vec<u8> {
+        let stride = w as usize * 3 + 5;
+        let mut p = vec![0u8; stride * (h as usize - 1) + w as usize * 3];
+        for (x, y) in dots {
+            p[*y as usize * stride + *x as usize * 3 + 1] = 9;
+        }
+        p
+    }
+    fn diff(w: i32, h: i32, dots: &[(i32, i32)]) -> Vec<Rect> {
+        changed_parts(&pic(w, h, &[]), &pic(w, h, dots), w as usize * 3 + 5, w, h)
+    }
+
+    #[test]
+    fn only_what_changed_is_sent() {
+        assert!(diff(1920, 1080, &[]).is_empty());
+        // one pixel: its square
+        assert_eq!(diff(1920, 1080, &[(70, 130)]), vec![(64, 128, 64, 64)]);
+        // the last pixel: the square is cut at the edge of the screen
+        assert_eq!(diff(1930, 1080, &[(1929, 1079)]), vec![(1920, 1024, 10, 56)]);
+        // side by side and below each other: one part; far apart: two
+        assert_eq!(diff(1920, 1080, &[(0, 0), (64, 0), (0, 64), (100, 100)]), vec![(0, 0, 128, 128)]);
+        assert_eq!(diff(1920, 1080, &[(0, 0), (1900, 1000)]), vec![(0, 0, 64, 64), (1856, 960, 64, 64)]);
+        // the spare bytes at a row's end are not looked at
+        let (old, mut new) = (pic(100, 100, &[]), pic(100, 100, &[]));
+        new[302] = 7;
+        assert!(changed_parts(&old, &new, 305, 100, 100).is_empty());
+    }
+
+    #[test]
+    fn many_changes_become_few_parts_that_cover_them_all() {
+        let dots: Vec<(i32, i32)> = (0..60).map(|i| ((i * 397) % 1920, (i * 211) % 1080)).collect();
+        let parts = diff(1920, 1080, &dots);
+        assert!((1..=MAX_PARTS).contains(&parts.len()));
+        for (x, y) in &dots {
+            assert!(parts.iter().any(|p| (p.0..p.0 + p.2).contains(x) && (p.1..p.1 + p.3).contains(y)), "{x} {y}");
+        }
+        assert!(parts.iter().all(|p| p.0 >= 0 && p.1 >= 0 && p.0 + p.2 <= 1920 && p.1 + p.3 <= 1080));
+        // most of the screen: the whole of it, once
+        let all: Vec<(i32, i32)> = (0..17).flat_map(|r| (0..25).map(move |c| (c * 64, r * 64))).collect();
+        assert_eq!(diff(1920, 1080, &all), vec![(0, 0, 1920, 1080)]);
     }
 
     #[test]

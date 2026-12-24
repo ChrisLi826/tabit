@@ -12,20 +12,32 @@ Back to the [README](../README.md).
 | `+ AI` | Pick AI CLI and working directory. Two separate choices: **Resume session** (off by default, which starts a new session; ticked, it continues the Session ID given, or else, for claude, the newest session in the folder that no AI tab holds), and **Resume when tabit reopens** (what the tab does after a restart; the rename popover changes it later). A tab comes back to its own session, not just the newest one in the folder: claude and the xAI grok start with an id tabit picks (`--session-id`, used only when the CLI's `--help` lists it); codex and agy pick their own, and tabit reads it from the session file the running agent holds open, once the first message has been sent. An optional **Session ID**, shown when Resume session is ticked, resumes that exact session and no other: an id the folder does not have is reported in the tab instead of opening another session. It gets its own tmux session, so a folder with many sessions still opens the one asked for. For claude, the button beside it lists the folder's sessions that no AI tab holds, newest first, with their titles. **Run inside tmux** keeps the agent alive across restarts and lists the ones still running, each marked with the tab holding it where there is one. **Account** (claude, once Settings → AI has an extra Claude account) picks the login the tab uses; several accounts stay logged in at once. Each account is `~/.local/share/tabit/claude-accounts/<name>/bin/claude`, which runs claude with its own `CLAUDE_CONFIG_DIR`. Settings, CLAUDE.md, skills, agents and the session list are shared with `~/.claude`, so a session can go on under another account; the login stays per account. A new account asks once per folder whether to trust it. Codex accounts work the same way (Settings → AI → AI accounts, pick Codex): `~/.local/share/tabit/codex-accounts/<name>/bin/codex` runs codex with its own `CODEX_HOME`, which shares `config.toml`, `AGENTS.md`, skills, plugins, the sessions and Codex's installed program (`packages`) with `~/.codex`; the login (`auth.json`) and Codex's own databases stay per account. Removing a Codex account also stops the background server its codex left running; Settings refuses while a tab still uses that account. A model or thinking effort a chat picked rides in the tab's command (`--model`, claude `--effort`, codex `-c model_reasoning_effort=`), so an `--effort` or `-c model_reasoning_effort=` in your own continue/resume tries is taken as tabit's and dropped. The rename popover switches a Claude or Codex tab's account in place. **Edit list…** manages CLI names and per-CLI continue/resume tries (`~/.config/tabit/ai_clis.json`) |
 | `+ Open` | Blank buffer to type in, or open a file to read. GtkSourceView editor + **Markdown Preview** (WebKit); an image, PDF or HTML page opens rendered, full width; bottom tools: Base64 / JSON Format; wrap in **Settings…**; huge-line guards. The preview toggle is remembered across restarts |
 | `Settings…` | Theme, fonts, terminal line spacing, note wrap, and other prefs (`settings.json`) |
+| `Knowledge…` | Your notes in the browser: links, search, map. Shown once **Settings > Knowledge** is set up ([knowledge.md](knowledge.md)) (tabit 3) |
 | `+ Command` | Run anything (e.g. `ssh root@192.168.1.1`) in a new tab |
 | `+ tmux` | Attach to a running tmux session or create one; rename / kill sessions from the list. A session a tab already holds is marked with that tab's group and name |
 | Click a tab | Switch to that session |
-| Double-click a tab / right-click → Rename… / `F2` | Rename (popover bubble to the right of the tab) |
-| `x` on a tab (shown on hover) | Close that session |
+| Double-click a tab / right-click → Rename… / `Ctrl+Shift+R` | Rename (popover bubble to the right of the tab) (tabit 2: `F2`, which now goes to the program in the terminal). On a group's header `F2` renames the group |
+| `x` on a tab (shown on hover) | Close that tab. tabit asks first when an AI there is still working or waits for your answer, and for the last tab, as tabit quits with it |
 | `Ctrl+Shift+S` / `Ctrl+Shift+T` / `Ctrl+Shift+A` / `Ctrl+Shift+N` | New serial / terminal / AI / open |
-| `Ctrl+Shift+D` / `Ctrl+Shift+M` | New command / tmux |
+| `Ctrl+Shift+D` / `Ctrl+Shift+M` / `Ctrl+Shift+E` | New command / tmux / connect |
+| `Ctrl+comma` | Settings |
 | `Ctrl+S` | Save note (when a note tab is selected) |
 | `Ctrl+Alt+B` / `Ctrl+Alt+Shift+B` | Note Base64 encode / decode |
 | `Ctrl+Alt+J` | Note JSON format (also validates) |
 | `Ctrl+Alt+M` | Note Markdown preview toggle |
-| `Ctrl+Shift+W` | Close current session |
-| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next session |
-| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move current tab up / down |
+| `Ctrl+Alt+Y` | Note YAML browser |
+| `Ctrl+F` / `F3` / `Shift+F3` | Find in a note / next / previous |
+| `Ctrl+Shift+F` | Find in a terminal |
+| `Ctrl+plus` / `Ctrl+minus` / `Ctrl+0` | Text larger / smaller / as in Settings |
+| `Ctrl+Shift+W` | Close the tab (asks like the `x`) |
+| `Ctrl+Shift+O` | Open the tab closed last again, up to ten back: an AI tab goes on with its conversation, a shell starts fresh (tabit 3) |
+| `Ctrl+Shift+J` | Go to the next tab that asks you something; with none, to the next one that is done (tabit 3) |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next tab |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the tab up / down |
+| `Ctrl+Shift+Alt+PageUp` / `Ctrl+Shift+Alt+PageDown` | Move the group up / down |
+| `Ctrl+Shift+Alt+G` / `Ctrl+Shift+G` | Group / ungroup the tab. (tabit 2: `Ctrl+G`, which now goes to the program in the terminal) |
+| `Ctrl+Alt+G` | Fold or open the group |
+| `Ctrl+Alt+F` | Go to the box that filters the tab list |
 | `Ctrl+Alt+R` | Toggle the right content pane (two sessions side by side; tabit 2) |
 | `Ctrl+Alt+P` | Pin the selected session to the right pane (tabit 2) |
 | `Ctrl+Tab` | Move focus between the left and right pane; with no right pane open, jump back to the last tab you stayed on (press again to come back). Tabs you only passed through do not count: a tab is "stayed on" once it has been selected for 0.8s **and** the modifier is released, so holding Ctrl through a run of `Ctrl+PageUp`/`PageDown` is one move however long it pauses |
@@ -33,7 +45,7 @@ Back to the [README](../README.md).
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 | `Ctrl`+click a URL in a terminal | Open it in the browser. Hover underlines the match; right-click a link adds **Open Link** / **Copy Link**. Works on plain `http(s)://` / `ftp://` text and on OSC 8 hyperlinks (tmux hides OSC 8 unless `allow-passthrough` is on; plain URLs still match) |
 | `Ctrl`+click a file path in a terminal | Open it. A text file (decided by reading it, not by its suffix — `Makefile` counts) opens as a note tab; a `path:line` lands on that line; an `.html` page, an image (`.png` `.jpg` `.gif` `.webp` `.bmp` `.ico` `.svg`) or a `.pdf` opens rendered and full width, and so does a `.md`, which is written to be read even though it is also text. `Ctrl+Alt+M` swaps to the source where there is any, and right-click → **Open in Browser** hands a page over. A path an app wrapped onto a second line is put back together, as long as the result is a real file. A text file too big or too long-lined for the editor asks what to do — `$EDITOR` in a tab, or Base64 decode — rather than going to the desktop, which freezes on it just the same. Anything else goes to the desktop's handler. Absolute or `~/` paths only — a relative one would resolve against tabit's directory, not the terminal's. Paths with spaces or non-ASCII characters match up to the first such character, deliberately: a wider pattern underlines half of every JSON dump and serial log. Right-click adds **Open Path** / **Copy Path**, which is what a `.bin` usually wants |
-| `Shortcuts…` (sidebar) | Edit any of the shortcuts above. Each sidebar button marks its own key the way a menu does — `+ (S)erial`, `+ t(M)ux`, and the letter on the end where the word has none — and follows an edit here. The modifiers are the same on all of them, so only the letter is shown |
+| `Shortcuts…` (sidebar) | Edit any of the shortcuts above. Each sidebar button marks its own key the way a menu does — `+ (S)erial`, `+ t(M)ux`, and the letter on the end where the word has none — and follows an edit here. The modifiers are the same on all of them, so only the letter is shown. In the window, `Backspace` turns a shortcut off and `Delete` brings its default back. A key needs Ctrl, Alt or an F key, so a plain letter never leaves the terminal |
 
 The box above the tab list filters it as you type (tabit 3). `Enter` opens the
 first match and `Esc` goes back to the terminal; both empty the box. Hold the

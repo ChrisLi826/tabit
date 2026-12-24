@@ -284,6 +284,11 @@ pub struct TabitApp {
     pub mirror_poller: Option<MirrorPoller>,
     pub chat_service: Option<Arc<ChatService>>,
     pub bridge: Option<Arc<dyn TabitBridge>>,
+    /// The notes page's own small server, only while Remote is off.
+    pub kb_server: Option<TabitServer>,
+    /// "Let Claude add notes by itself", and what it was started with.
+    pub kb_curator: Option<(tabit_server::kb_curator::Curator, PathBuf, tabit_server::kb_curator::Writer)>,
+    pub kb_tidy: Option<(tabit_server::kb_tidy::Tidy, PathBuf, tabit_server::kb_tidy::Who)>,
     /// Remote's Tailscale setup and publish (remote_setup.rs).
     pub remote: crate::remote_setup::RemoteSetup,
     pub update_state: Arc<Mutex<Option<Value>>>,
@@ -435,6 +440,9 @@ impl TabitApp {
             mirror_poller: None,
             chat_service: None,
             bridge: None,
+            kb_server: None,
+            kb_curator: None,
+            kb_tidy: None,
             remote: Default::default(),
             update_state: Arc::new(Mutex::new(None)),
             no_remote,
@@ -582,8 +590,12 @@ impl TabitApp {
     pub(crate) fn settings_clicked(app: &Rc<RefCell<TabitApp>>) {
         let Ok(win_ptr) = app.try_borrow().map(|b| b.win) else { return };
         let a_cb = Rc::clone(app);
+        let turned_on = Rc::new(std::cell::Cell::new(false));
+        let on_now = Rc::clone(&turned_on);
         show_settings_dialog(win_ptr, move |updated| {
             if let Ok(mut app_m) = a_cb.try_borrow_mut() {
+                let was = app_m.setting_on("remote_enabled");
+                on_now.set(!was && updated.get("remote_enabled").and_then(|v| v.as_bool()).unwrap_or(false) && !app_m.no_remote);
                 // Save is a fresh go for Remote's setup: it may ask again
                 app_m.remote_fresh();
                 app_m.apply_settings(updated);
@@ -592,6 +604,10 @@ impl TabitApp {
                 app_m.sync_chat_button();
             }
         });
+        // Save just turned Remote on: show the rest of the way to the phone
+        if turned_on.get() {
+            crate::phone_setup::open();
+        }
     }
 
     /// Chat… (Rust only): Tabit Chat in the browser.
@@ -615,7 +631,96 @@ impl TabitApp {
         }
     }
 
+    /// Knowledge…: the notes page in the browser.
+    pub(crate) fn kb_clicked(app: &Rc<RefCell<TabitApp>>) {
+        if let Ok(b) = app.try_borrow() {
+            b.open_page("kb");
+        }
+    }
+
+    /// The local port the notes page answers on now.
+    pub(crate) fn kb_port(&self) -> Option<u16> {
+        let s = self.server.as_ref().or(self.kb_server.as_ref())?;
+        s.local_port.filter(|_| self.kb_dir().is_some())
+    }
+
+    /// The notes' folder, when the knowledge base is on and it is there.
+    fn kb_dir(&self) -> Option<PathBuf> {
+        let dir = tabit_server::kb::folder(&self.settings);
+        (self.setting_on("kb_on") && !self.no_remote && dir.is_dir() && tabit_server::kb::folder_problem(&dir).is_none()).then_some(dir)
+    }
+
+    /// Remote's server as the settings want it, and the notes' beside it.
     pub fn sync_server(&mut self) {
+        if self.setting_on("remote_enabled") {
+            self.kb_server = None; // the port is Remote's now
+        }
+        self.sync_remote_server();
+        self.sync_kb();
+        self.sync_chat_button();
+    }
+
+    /// The notes' guide is done: nothing of Remote is touched or asked again.
+    pub(crate) fn kb_ready(&mut self) {
+        self.sync_kb();
+        self.sync_chat_button();
+    }
+
+    /// The notes page works without Remote too: then on a door of its own,
+    /// open to this computer only. And the note keeper, when it is on.
+    fn sync_kb(&mut self) {
+        let dir = self.kb_dir();
+        if dir.is_none() || self.server.is_some() {
+            self.kb_server = None;
+        } else if self.kb_server.is_none() {
+            let bridge = self.new_bridge();
+            let chat = ChatService::new(Arc::clone(&bridge), PathBuf::new(), String::new());
+            let router = Arc::new(AppRouter::new(bridge, chat).notes_only());
+            let (local_bind, local_key) = self.local_door();
+            let cfg = ServerConfig { unix_sock: None, owner: String::new(), local_bind, local_key };
+            match TabitServer::start(router, cfg) {
+                Ok(s) => self.kb_server = Some(s),
+                Err(e) => eprintln!("[kb] the notes page did not start: {e}"),
+            }
+        }
+        let tidy = tabit_server::kb_tidy::Who::of(&self.settings);
+        match dir.clone().filter(|d| self.setting_on("kb_tidy") && tabit_server::kb_tidy::has_script(d)) {
+            None => self.kb_tidy = None,
+            Some(d) if self.kb_tidy.as_ref().is_some_and(|(_, at, w)| *at == d && *w == tidy) => {}
+            Some(d) => {
+                self.kb_tidy = None;
+                let t = tabit_server::kb_tidy::Tidy::start(share_dir(), d.clone(), tidy.clone(), Box::new(crate::accounts::tidy_program_of));
+                self.kb_tidy = Some((t, d, tidy));
+            }
+        }
+        let who = tabit_server::kb_curator::Writer::of(&self.settings);
+        match dir.filter(|_| self.setting_on("kb_ai")) {
+            None => self.kb_curator = None,
+            Some(d) if self.kb_curator.as_ref().is_some_and(|(_, at, w)| *at == d && *w == who) => {}
+            Some(d) => {
+                self.kb_curator = None;
+                let c = tabit_server::kb_curator::Curator::start(self.new_bridge(), d.clone(), who.clone(), Box::new(crate::accounts::program_of));
+                self.kb_curator = Some((c, d, who));
+            }
+        }
+        // what is said while either switch is off is not read later
+        if !(self.setting_on("kb_on") && self.setting_on("kb_ai")) && !self.no_remote {
+            tabit_server::kb_curator::forget(&share_dir());
+        }
+    }
+
+    /// Where this computer's own door listens, and its key.
+    fn local_door(&self) -> (Option<String>, String) {
+        // no key: the local door is not opened at all
+        let key = ensure_local_key_file(&self.cfg_dir.join("remote-local-key"));
+        let bind = key.as_ref().map(|_| {
+            let port = std::env::var("TABIT_LOCAL_PORT").unwrap_or_else(|_| "47810".to_string());
+            format!("127.0.0.1:{port}")
+        });
+        (bind, key.unwrap_or_default())
+    }
+
+    fn sync_remote_server(&mut self) {
         let enabled = self
             .settings
             .get("remote_enabled")
@@ -645,15 +750,39 @@ impl TabitApp {
         // refuses every request until then, as Python's does.
         let owner = String::new();
         self.server_owner = owner.clone();
-        let key_path = self.cfg_dir.join("remote-local-key");
-        // no key: the local door is not opened at all
-        let local_key = ensure_local_key_file(&key_path);
-        let local_bind = local_key.as_ref().map(|_| {
-            let port = std::env::var("TABIT_LOCAL_PORT").unwrap_or_else(|_| "47810".to_string());
-            format!("127.0.0.1:{port}")
-        });
+        let (local_bind, local_key) = self.local_door();
+        let bridge = self.new_bridge();
+        let chat = ChatService::new(Arc::clone(&bridge), sock.clone(), owner.clone());
+        let router = Arc::new(AppRouter::new(Arc::clone(&bridge), Arc::clone(&chat)));
+        let started = TabitServer::start(
+            router,
+            ServerConfig {
+                unix_sock: Some(sock.clone()),
+                owner,
+                local_bind,
+                local_key,
+            },
+        );
+        if let Err(e) = &started {
+            // say so: a ticked Remote that does nothing looks like no setup at all
+            eprintln!("[remote] server did not start: {e}");
+            self.remote_show("failed", &format!("the Remote server did not start: {e}"));
+        }
+        if let Ok(srv) = started {
+            self.remote_clear_failure();
+            let mp = MirrorPoller::start(Arc::clone(&bridge), Arc::clone(&chat), Some(hooks_dir()));
+            self.mirror_poller = Some(mp);
+            self.server = Some(srv);
+            self.chat_service = Some(chat);
+            self.bridge = Some(bridge);
+            // get Tailscale ready (asking first) and publish the socket
+            self.remote_on(sock);
+        }
+    }
 
-        let bridge: Arc<dyn TabitBridge> = Arc::new(GtkTabitBridge::new(
+    /// The web server's way to the tabs.
+    fn new_bridge(&self) -> Arc<dyn TabitBridge> {
+        Arc::new(GtkTabitBridge::new(
             share_dir(),
             self.data_dir.clone(),
             self.cfg_dir.clone(),
@@ -685,46 +814,18 @@ impl TabitApp {
                     })
                 })
             }),
-        ));
-        let chat = ChatService::new(Arc::clone(&bridge), sock.clone(), owner.clone());
-        let router = Arc::new(AppRouter::new(Arc::clone(&bridge), Arc::clone(&chat)));
-        let started = TabitServer::start(
-            router,
-            ServerConfig {
-                unix_sock: Some(sock.clone()),
-                owner,
-                local_bind,
-                local_key: local_key.unwrap_or_default(),
-            },
-        );
-        if let Err(e) = &started {
-            // say so: a ticked Remote that does nothing looks like no setup at all
-            eprintln!("[remote] server did not start: {e}");
-            self.remote_show("failed", &format!("the Remote server did not start: {e}"));
-        }
-        if let Ok(srv) = started {
-            self.remote_clear_failure();
-            let mp = MirrorPoller::start(Arc::clone(&bridge), Arc::clone(&chat), Some(hooks_dir()));
-            self.mirror_poller = Some(mp);
-            self.server = Some(srv);
-            self.chat_service = Some(chat);
-            self.bridge = Some(bridge);
-            // get Tailscale ready (asking first) and publish the socket
-            self.remote_on(sock);
-        }
+        ))
     }
 
     fn open_remote_browser(&self) {
-        let key_path = self.cfg_dir.join("remote-local-key");
-        let Some(key) = ensure_local_key_file(&key_path) else {
-            return;
-        };
-        let port = self
-            .server
-            .as_ref()
-            .and_then(|s| s.local_port)
-            .unwrap_or(47810);
-        let url = format!("http://127.0.0.1:{port}/?key={key}");
+        self.open_page("");
+    }
+
+    /// A page of tabit's web server, in the browser: "" or "kb".
+    pub(crate) fn open_page(&self, page: &str) {
+        let Some(key) = tabit_server::http::ticket() else { return };
+        let port = self.server.as_ref().or(self.kb_server.as_ref()).and_then(|s| s.local_port).unwrap_or(47810);
+        let url = format!("http://127.0.0.1:{port}/{page}?key={key}");
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 
@@ -1303,6 +1404,19 @@ impl TabitApp {
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        if kill_tmux {
+            // closed by hand: Reopen closed tab can bring it back
+            let mut saved = self.tabs[pos].saved.clone();
+            saved.set_exited_flag(false);
+            saved.asleep = false;
+            if let Some(argv) = saved.is_ai().then(|| self.resume_argv_of(pos)).flatten() {
+                saved.argv = argv;
+            }
+            self.chrome.closed.push((pos, saved));
+            if self.chrome.closed.len() > CLOSED_KEPT {
+                self.chrome.closed.remove(0);
+            }
+        }
         // read before the row goes (Python `was_selected`)
         let (sel_tab, sel_header) = self.sidebar_selection();
         let was_selected = sel_tab.as_deref() == Some(id);
@@ -2103,7 +2217,7 @@ impl TabitApp {
             let Ok(b) = app.try_borrow() else {
                 return false;
             };
-            b.keys.match_action(kv, state).map(str::to_string)
+            b.keys.match_action(kv, state).map(str::to_string).or_else(|| b.list_key(kv, state).map(str::to_string))
         };
         // a selected group header takes some keys for its group
         if let Some(done) = Self::header_key(app, act.as_deref(), kv, state) {
@@ -2138,6 +2252,16 @@ impl TabitApp {
                     }
                     return false;
                 }
+                "reopen_tab" => {
+                    if let Ok(mut m) = app.try_borrow_mut() {
+                        m.reopen_closed_tab();
+                    }
+                    return true;
+                }
+                "open_settings" => {
+                    Self::settings_clicked(app);
+                    return true;
+                }
                 "rename_session" => {
                     let fid = app.try_borrow().ok().and_then(|b| b.focused_tab_id());
                     if let Some(id) = fid {
@@ -2153,6 +2277,30 @@ impl TabitApp {
             return false;
         };
         m.handle_non_dialog_key(act.as_deref(), kv, state)
+    }
+
+    /// F2 while the tab list has the keyboard (on a group's header): rename,
+    /// as in a file manager. In a terminal it goes to the program there.
+    fn list_key(&self, kv: u32, state: u32) -> Option<&'static str> {
+        let focus = unsafe { gtk_window_get_focus(self.win) };
+        let on_list = !focus.is_null() && (focus == self.listbox || unsafe { gtk_widget_is_ancestor(focus, self.listbox) } != 0);
+        (on_list && crate::shortcuts::normalize_event_key(kv, state) == (GDK_KEY_F2, 0)).then_some("rename_session")
+    }
+
+    /// Open the tab closed last again, in its old place: an AI goes on with
+    /// its conversation, anything else starts its command again.
+    fn reopen_closed_tab(&mut self) {
+        let Some((at, saved)) = self.chrome.closed.pop() else { return };
+        if let Some(c) = &saved.color {
+            self.collapsed_groups.remove(c);
+        }
+        let id = self.add_tab(saved, true);
+        if let Some(t) = self.tabs.pop() {
+            self.tabs.insert(at.min(self.tabs.len()), t);
+        }
+        self.rebuild_sidebar();
+        self.show_new_tab(&id);
+        self.save_state_soon();
     }
 
     /// Python `_handle_shortcut` / `_run_action` with a group header
@@ -2471,17 +2619,21 @@ impl TabitApp {
         // opened from the phone or a chat: the desk keeps the tab it shows
         // (Python `_remote_placing`)
         if join_group {
-            if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
-                unsafe { gtk_list_box_select_row(self.listbox, row) };
-            }
-            self.chrome_tab_shown(&id);
-            self.mount_tab(&id);
+            self.show_new_tab(&id);
         }
         self.save_state_soon();
         id
     }
 
-    /// Python `_on_add_connect`: the "New Cloud Connect session" form of
+    fn show_new_tab(&mut self, id: &str) {
+        if let Some(row) = self.tabs.iter().find(|t| t.id == id).map(|t| t.row) {
+            unsafe { gtk_list_box_select_row(self.listbox, row) };
+        }
+        self.chrome_tab_shown(id);
+        self.mount_tab(id);
+    }
+
+    /// Python `_on_add_connect`: the "New Cloud Connect tab" form of
     /// ssh_tool (one grid, labels on the left), remembered between uses.
     /// Without ssh_tool there is nothing to open (Python hides the button).
     pub(crate) fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
@@ -2507,7 +2659,7 @@ impl TabitApp {
         let b = |k: &str, d: bool| last.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
-            gtk_window_set_title(dlg, cstr("New Cloud Connect session").as_ptr());
+            gtk_window_set_title(dlg, cstr("New Cloud Connect tab").as_ptr());
             gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
@@ -2680,9 +2832,10 @@ impl TabitApp {
     }
 
     /// Close a tab from the GUI. A note with unsaved changes asks first:
-    /// Save / Discard / Cancel (Python `_confirm_close_row`).
+    /// Save / Discard / Cancel (Python `_confirm_close_row`). So do an AI in
+    /// the middle of its work, and the last tab (tabit quits with it).
     fn close_tab_confirmed(app: &Rc<RefCell<TabitApp>>, id: &str) {
-        let (win, note) = {
+        let (win, note, ask) = {
             let Ok(b) = app.try_borrow() else {
                 return;
             };
@@ -2690,8 +2843,16 @@ impl TabitApp {
                 Some(TabContent::Note(np)) => Some((Rc::clone(np), t.saved.label.clone())),
                 _ => None,
             });
-            (b.win, note)
+            let ask = b.tabs.iter().find(|t| t.id == id).and_then(|t| {
+                close_question(&t.saved.label, t.saved.is_ai() && !t.exited, &t.last_status, b.tabs.len() == 1, b.server.is_some())
+            });
+            (b.win, note, ask)
         };
+        if let Some((text, ok)) = ask {
+            if !crate::ui_util::confirm(win, "Close tab", &text, ok) {
+                return;
+            }
+        }
         if let Some((np, name)) = note {
             if np.is_modified() && !confirm_note_close(win, &np, &name) {
                 return;
@@ -2897,6 +3058,7 @@ impl TabitApp {
         if let Some(srv) = self.server.take() {
             srv.stop();
         }
+        (self.kb_server, self.kb_curator, self.kb_tidy) = (None, None, None);
         // Keep the Tailscale mapping for the next start, like Python: a
         // newer Tailscale refuses to set it up again for a non-root user.
     }
@@ -3937,6 +4099,19 @@ impl TabitApp {
                 "new" | "close" | "rename" | "account" => {
                     self.handle_bridge_cmd(GuiCommand::Manage { op, target, body })
                 }
+                // the notes page (the server checked the path): the note as a tab
+                "open_note" => {
+                    let Some(path) = body.get("path").and_then(|v| v.as_str()) else {
+                        return (400, json!({ "error": "which note?" }));
+                    };
+                    let open = self.tabs.iter().find(|t| t.saved.note_path().as_deref() == Some(path)).map(|t| t.id.clone());
+                    match open {
+                        Some(id) => self.select_tab(&id),
+                        None => glue::open_note_file(path.to_string()),
+                    }
+                    crate::present_main_window();
+                    (200, json!({ "ok": true }))
+                }
                 "tmux_session" => {
                     let Some(id) = target else {
                         return (404, json!({ "error": "no such tab" }));
@@ -4089,6 +4264,12 @@ impl TabitApp {
                                 "ai_use_tmux": self.settings.get("ai_use_tmux").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "ai_claude_bypass": self.settings.get("ai_claude_bypass").and_then(|v| v.as_bool()).unwrap_or(false),
                                 "ai_fresh_on_restore": self.settings.get("ai_fresh_on_restore").and_then(|v| v.as_bool()).unwrap_or(false),
+                                "ai_notify": self.settings.get("ai_notify").and_then(|v| v.as_bool()).unwrap_or(true),
+                                "ai_notify_urgency": crate::settings_extra::urgency_name(self.settings.get("ai_notify_urgency")),
+                                "ai_sleep_on_pressure": self.settings.get("ai_sleep_on_pressure").and_then(|v| v.as_bool()).unwrap_or(true),
+                                "update_check": self.settings.get("update_check").and_then(|v| v.as_bool()).unwrap_or(true),
+                                "remote_files": self.setting_on("remote_files"),
+                                "remote_desk": self.setting_on("remote_desk"),
                             },
                             "uploads": {
                                 "files": files,
@@ -4110,7 +4291,7 @@ impl TabitApp {
                         return (
                             400,
                             json!({
-                                "error": "only the AI defaults (true or false), release channel (stable, develop or python), and upload cleaning (1..3650 days)"
+                                "error": "this setting cannot be changed from here, or not to that"
                             }),
                         );
                     }
@@ -4722,6 +4903,12 @@ fn remote_arrow_keyval(name: &str) -> Option<u32> {
 /// The keys a phone can press (Python `_REMOTE_KEYS`): enough to answer a
 /// prompt or drive a shell.
 fn remote_key_bytes(name: &str) -> Option<&'static [u8]> {
+    // Ctrl with a letter, as in any terminal: ctrl-a is 1 ... ctrl-z is 26
+    const CTRL: &[u8; 26] = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a";
+    if let Some([c @ b'a'..=b'z']) = name.strip_prefix("ctrl-").map(str::as_bytes) {
+        let i = usize::from(c - b'a');
+        return Some(&CTRL[i..=i]);
+    }
     Some(match name {
         "enter" => b"\r",
         "esc" => b"\x1b",
@@ -4736,11 +4923,7 @@ fn remote_key_bytes(name: &str) -> Option<&'static [u8]> {
         "tab" => b"\t",
         "backspace" => b"\x7f",
         "space" => b" ",
-        "ctrl-c" => b"\x03",
-        "ctrl-d" => b"\x04",
-        "ctrl-z" => b"\x1a",
-        "ctrl-l" => b"\x0c",
-        "ctrl-u" => b"\x15",
+        "backtab" => b"\x1b[Z",
         "1" => b"1",
         "2" => b"2",
         "3" => b"3",
@@ -4975,11 +5158,23 @@ impl TabitApp {
     }
 }
 
+/// The name of an account or a model: nothing a command line could trip over.
+fn plain_name(s: &str) -> bool {
+    s.len() <= 80 && !s.starts_with('-') && s.chars().all(|c| c.is_alphanumeric() || " ._-()[]/".contains(c))
+}
+
 fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
     m.iter().all(|(k, v)| match k.as_str() {
-        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" => {
-            v.is_boolean()
-        }
+        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" | "ai_notify" | "ai_sleep_on_pressure" | "update_check"
+        | "kb_on" | "kb_ai" | "kb_tidy" => v.is_boolean(),
+        // the server lets these two in only from this computer (`HERE_ONLY`)
+        "remote_files" | "remote_desk" => v.is_boolean(),
+        "ai_notify_urgency" => v.as_str().is_some_and(|s| ["low", "normal", "critical"].contains(&s)),
+        "kb_ai_account" | "kb_tidy_account" => v.as_str().is_some_and(|s| {
+            let (cli, name) = s.split_once(':').unwrap_or((s, ""));
+            ["claude", "codex", "agy"].contains(&cli) && plain_name(name) && s.contains(':') != name.is_empty()
+        }),
+        "kb_ai_model" | "kb_tidy_model" | "kb_tidy_big" => v.as_str().is_some_and(|s| !s.is_empty() && plain_name(s)),
         "update_channel" => v
             .as_str()
             .is_some_and(|s| s == "stable" || s == "develop" || s == "python"),
@@ -5240,6 +5435,29 @@ fn shown_tab_name(name: &str, dirty: bool) -> String {
         format!("{name} *")
     } else {
         name.to_string()
+    }
+}
+
+/// How many closed tabs Reopen closed tab can go back.
+const CLOSED_KEPT: usize = 10;
+
+const GDK_KEY_F2: u32 = 0xffbf;
+
+/// What to ask before a tab closes, and the button that does it. None:
+/// nothing would be lost.
+fn close_question(name: &str, live_ai: bool, status: &str, last: bool, served: bool) -> Option<(String, &'static str)> {
+    let busy = match status {
+        "working" if live_ai => Some("is still working"),
+        "blocked" if live_ai => Some("waits for your answer"),
+        "background" if live_ai => Some("still has work in the background"),
+        _ => None,
+    };
+    let quits = if served { "This is the last tab: tabit quits too, and the phone loses its page." } else { "This is the last tab: tabit quits too." };
+    match (busy, last) {
+        (Some(b), false) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept."), "Close tab")),
+        (Some(b), true) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept.\n\n{quits}"), "Close and quit")),
+        (None, true) => Some((format!("Close \u{201c}{name}\u{201d} and quit tabit?\n{quits}"), "Close and quit")),
+        (None, false) => None,
     }
 }
 
@@ -5576,9 +5794,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_settings_cannot_turn_on_the_desktop_view() {
-        // the desktop view's switch is the Settings dialog's alone: alone or
-        // next to a good key, the phone's `set` is refused (400) whole
+    fn remote_settings_cannot_lock_chat_out() {
         let patch = |pairs: &[(&str, Value)]| {
             let mut m = Map::new();
             for (k, v) in pairs {
@@ -5588,10 +5804,21 @@ mod tests {
         };
         assert!(patch(&[("ai_use_tmux", json!(true))]));
         for v in [json!(true), json!(false), json!("true"), json!(1)] {
-            assert!(!patch(&[("remote_desk", v.clone())]), "{v}");
-            assert!(!patch(&[("ai_use_tmux", json!(true)), ("remote_desk", v)]));
+            assert!(!patch(&[("remote_send", v.clone())]), "{v}");
+            assert!(!patch(&[("ai_use_tmux", json!(true)), ("remote_enabled", v)]));
         }
-        assert!(!patch(&[("remote_send", json!(true))]));
+        assert!(patch(&[("kb_on", json!(true)), ("kb_tidy", json!(false)), ("ai_notify_urgency", json!("low"))]));
+        for who in ["claude", "claude:work", "codex:my account", "agy"] {
+            assert!(patch(&[("kb_ai_account", json!(who)), ("kb_tidy_account", json!(who))]), "{who}");
+        }
+        for bad in ["", "sh", "claude:", "claude:a;b", "codex:$(x)", "claude:-x", "claude:a\nb"] {
+            assert!(!patch(&[("kb_ai_account", json!(bad))]), "{bad}");
+        }
+        assert!(patch(&[("kb_tidy_big", json!("opus")), ("kb_tidy_model", json!("gpt-6-luna"))]));
+        for bad in ["", "-c x", "a'b", "a\"b"] {
+            assert!(!patch(&[("kb_tidy_big", json!(bad))]), "{bad}");
+        }
+        assert!(!patch(&[("kb_dir", json!("/etc"))]));
     }
 
     #[test]
@@ -5734,6 +5961,21 @@ mod tests {
     }
 
     #[test]
+    fn closing_asks_only_when_something_would_be_lost() {
+        assert_eq!(close_question("sh", false, "", false, true), None);
+        assert_eq!(close_question("ai", true, "idle", false, true), None);
+        // an exited AI tab's old status does not ask
+        assert_eq!(close_question("ai", false, "working", false, true), None);
+        for (st, say) in [("working", "is still working"), ("blocked", "waits for your answer"), ("background", "in the background")] {
+            let (t, ok) = close_question("ai", true, st, false, true).unwrap();
+            assert!(t.contains(say) && t.contains("conversation is kept") && !t.contains("last tab") && ok == "Close tab", "{t}");
+        }
+        let (t, ok) = close_question("sh", false, "", true, true).unwrap();
+        assert!(t.contains("phone loses its page") && ok == "Close and quit");
+        assert!(!close_question("sh", false, "", true, false).unwrap().0.contains("phone"));
+    }
+
+    #[test]
     fn a_selected_header_takes_its_keys_like_python() {
         use tabit_vte::gtk::GDK_MOD1_MASK;
         let a = |act, kv, state, list| header_action(act, kv, state, list);
@@ -5810,7 +6052,11 @@ mod phone_tests {
         for k in ["1", "5", "9", "y", "n"] {
             assert_eq!(remote_key_bytes(k), Some(k.as_bytes()));
         }
-        for k in ["0", "x", "Y", "", "q", "\x1b", "ctrl-x"] {
+        for (k, b) in [("ctrl-a", 1), ("ctrl-c", 3), ("ctrl-d", 4), ("ctrl-l", 12), ("ctrl-r", 18), ("ctrl-u", 21), ("ctrl-z", 26)] {
+            assert_eq!(remote_key_bytes(k), Some(&[b][..]), "{k}");
+        }
+        assert_eq!(remote_key_bytes("backtab"), Some(&b"\x1b[Z"[..]));
+        for k in ["0", "x", "Y", "", "q", "\x1b", "ctrl-", "ctrl-1", "ctrl-X", "ctrl-ab"] {
             assert_eq!(remote_key_bytes(k), None, "{k:?}");
         }
     }

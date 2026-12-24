@@ -1,17 +1,32 @@
-/* tabit's Settings sheet: AI defaults, Claude and Codex accounts, update, restart.
+/* tabit's Settings sheet: notes, AI defaults, Claude and Codex accounts, what
+   this computer does, update, restart.
    The terminal view (remote.html) and Tabit Chat (chat.html) both load it and
    call openTabitSettings(sheet, close) with their own way to show and close a
    sheet; each page styles the markup.
-   Only with typing from the phone on; Remote's own switches stay at the
-   computer, so the phone can neither open more to itself nor lock itself out. */
+   Only with typing from the phone on. Two of Remote's switches show here too,
+   but change only on the computer itself, and the ones that would cut this page
+   off are not here: the phone can neither open more to itself nor lock itself out. */
 "use strict";
 (() => {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const SET_LABELS = {
   ai_use_tmux: "New AI tabs run in tmux",
-  ai_claude_bypass: "Claude starts in bypass (--dangerously-skip-permissions)",
-  ai_fresh_on_restore: "New AI tabs start fresh after tabit reopens",
+  ai_claude_bypass: "New Claude tabs skip every permission question (bypass)",
+  ai_fresh_on_restore: "New AI tabs do not resume when tabit reopens",
+};
+const HOST_LABELS = {
+  ai_notify: "Show a message on the computer when an agent finishes or needs you",
+  ai_sleep_on_pressure: "Memory low: put idle AI tabs to sleep, longest idle first",
+  update_check: "Look for a new version once a week",
+};
+const HERE_LABELS = {
+  remote_files: "Files and notes can be opened from the phone",
+  remote_desk: "The desktop can be seen and used from the phone",
+};
+const ago = (at) => {
+  const m = Math.max(0, Math.round((Date.now() / 1000 - at) / 60));
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 };
 let setTimer = 0;
 const fmtSize = (b) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB`
@@ -20,6 +35,30 @@ const fmtSize = (b) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed
 // fonts by --fs (not the terminal screen, which fits its own columns)
 const TEXT_SIZES = [["S", 0.875], ["M", 1], ["L", 1.15], ["XL", 1.3], ["XXL", 1.5]];
 const textSize = () => { try { return +localStorage.getItem("textsize") || 1; } catch (e) { return 1; } };
+const options = (rows, now) => (rows.some(([id]) => id === now) ? rows : [...rows, [now, now]])
+  .map(([id, name]) => `<option value="${esc(id)}"${id === now ? " selected" : ""}>${esc(name)}</option>`).join("");
+/** The notes: shown or not, the AI that writes them, the daily tidy-up. */
+function notesRows(kb) {
+  if (!kb.ready) return `<div class="dim">Not set up yet. On the computer: tabit's Settings › Knowledge › Set up…</div>`;
+  const tick = (k, text, off) => `<label class="check"><input type="checkbox" data-k="${k}" data-again="1"${kb[k] ? " checked" : ""}${off ? " disabled" : ""}> <span>${text}</span></label>`;
+  const pick = (k, rows, what) => `<select data-k="${k}" data-again="1" aria-label="${what}" style="flex:1 1 120px;min-width:0;width:auto">${options(rows, kb[k])}</select>`;
+  const line = (label, rest) => `<div class="pathline" style="flex-wrap:wrap"><span style="flex:none;white-space:nowrap;min-width:76px">${label}</span>${rest}</div>`;
+  const of = (id) => kb.who.find((w) => w.id === id) || { write: [], tidy: [] };
+  const who = kb.who.map((w) => [w.id, w.name]);
+  const did = (l, bad) => l ? `<div class="${bad ? "err" : "dim"}">${esc(ago(l.at))}, ${esc(l.by)}: ${esc(l.said)}</div>` : "";
+  let rows = tick("kb_on", `Show my notes in tabit <i class="dim">${esc(kb.dir)}</i>`) +
+    tick("kb_ai", "An AI adds notes when a conversation rests (at most 12 a day; uses tokens)", !kb.kb_on);
+  if (kb.kb_on && kb.kb_ai) rows += line("Written by", pick("kb_ai_account", who, "who writes the notes") + pick("kb_ai_model", of(kb.kb_ai_account).write, "model")) + did(kb.wrote);
+  if (kb.tidy.has) {
+    rows += tick("kb_tidy", "An AI tidies them every day at 06:00, longer on Sunday (runs setup/kb_organize.sh in your notes with full access; uses tokens)", !kb.kb_on);
+    if (kb.kb_on && kb.kb_tidy) {
+      const models = of(kb.kb_tidy_account).tidy;
+      rows += line("Tidied by", pick("kb_tidy_account", who, "who tidies the notes") + pick("kb_tidy_model", models, "model on weekdays")) +
+        line("on Sunday", pick("kb_tidy_big", models, "model on Sunday") + `<button id="stidy"${kb.tidy.runs ? " disabled" : ""}>${kb.tidy.runs ? "Tidying…" : "Tidy now"}</button>`) + did(kb.tidy.last, kb.tidy.last && !kb.tidy.last.ok);
+    }
+  }
+  return rows;
+}
 const setTextSize = (v) => {
   document.documentElement.style.setProperty("--fs", String(v));
   try { if (v === 1) localStorage.removeItem("textsize"); else localStorage.setItem("textsize", String(v)); } catch (e) {}
@@ -63,6 +102,12 @@ async function drawSettings() {
       settingsMsg("The tabit running now is older than this page. Restart tabit at the computer first.", true);
       return;
     }
+    // typing is off: this will not change by asking again
+    if (res.status === 403) {
+      $("sbody").textContent = "";
+      settingsMsg("The other settings need typing, which is off. On the computer: tabit's Settings › Remote › “Allow typing into tabs”.");
+      return;
+    }
     st = await res.json();
     if (!res.ok) throw new Error(st.error || `HTTP ${res.status}`);
   } catch (e) { settingsMsg(e.message || String(e), true); setTimer = setTimeout(drawSettings, 3000); return; }
@@ -70,6 +115,8 @@ async function drawSettings() {
   const lg = st.login, up = st.update;
   const busy = (lg && (lg.state === "starting" || lg.state === "waiting")) || (up && up.state === "running");
   const again = () => { if (busy) setTimer = setTimeout(drawSettings, 2000); };
+  // a list that is open now would shut: a little later
+  if (busy && document.activeElement?.tagName === "SELECT" && $("sbody").contains(document.activeElement)) { again(); return; }
   // a code half typed in survives the refresh: only the line under it moves
   const code = $("scode");
   if (code && lg && lg.state === "waiting" && (code.value || document.activeElement === code)) {
@@ -105,7 +152,7 @@ async function drawSettings() {
     login = `<div class="err">Login stopped: ${esc(lg.msg || "")}</div>`;
   }
   const ch = ["develop", "python"].includes(st.update_channel) ? st.update_channel : "stable";
-  let upd = `<div class="pathline"><label for="supchan">Channel</label><select id="supchan">
+  let upd = `<div class="pathline"><label for="supchan">Release channel</label><select id="supchan">
       <option value="stable"${ch === "stable" ? " selected" : ""}>Stable (official releases)</option>
       <option value="develop"${ch === "develop" ? " selected" : ""}>Develop (includes pre-releases)</option>
       <option value="python"${ch === "python" ? " selected" : ""}>Python (tabit 2, the previous version)</option>
@@ -121,25 +168,37 @@ async function drawSettings() {
   $("sbody").className = "";
   const adding = `<div class="pathline">${progs.length > 1 ? `<select id="snewcli">${progs.map((p) => `<option value="${p}">${PROG[p] || p}</option>`).join("")}</select>` : ""}<input id="snewacct" placeholder="new account name, e.g. work" autocapitalize="off"
       autocorrect="off" spellcheck="false"><button id="saddacct">Add</button></div>`;
-  $("sbody").innerHTML = group("AI defaults (new tabs)", Object.keys(SET_LABELS).map((k) => `<label class="check"><input type="checkbox" data-k="${k}"${
-      st.settings[k] ? " checked" : ""}> ${esc(SET_LABELS[k])}</label>`).join("")) +
+  const checks = (labels, off) => Object.keys(labels).filter((k) => k in st.settings).map((k) => `<label class="check"><input type="checkbox" data-k="${k}"${
+    st.settings[k] ? " checked" : ""}${off ? " disabled" : ""}> ${esc(labels[k])}</label>`).join("");
+  const host = checks(HOST_LABELS) + (st.settings.ai_notify_urgency ? `<div class="pathline"><label for="surg">How loud that message is</label><select id="surg" data-k="ai_notify_urgency">${
+    options([["critical", "Stays until you close it"], ["normal", "Normal"], ["low", "Quiet"]], st.settings.ai_notify_urgency)}</select></div>` : "");
+  $("sbody").innerHTML = (st.kb ? group("Notes", notesRows(st.kb)) : "") + group("AI defaults (new tabs)", checks(SET_LABELS)) +
     progs.map((p) => group(`${PROG[p] || p} accounts`, st.accounts.filter((a) => (a.cli || "claude") === p).map(acctRow).join(""))).join("") +
     login + group("Add an account", adding) +
     (st.uploads ? group("Uploads (photos and files sent from the pages, and Nearby)",
-      `<div class="dim">${fmtSize(st.uploads.bytes)} in ${st.uploads.files} files, ${st.uploads.days} days · ~/.local/share/tabit/uploads</div>
+      `<div class="dim">${fmtSize(st.uploads.bytes)} in ${st.uploads.files} files · ~/.local/share/tabit/uploads</div>
       <div class="pathline"><label for="supauto">Every hour, delete files older than</label>
         <input id="supdays" type="number" min="1" max="3650" inputmode="numeric" aria-label="days" value="${st.uploads.keep_days}" style="flex:none;width:4.4em"><span>days</span>
         <label class="check"><input type="checkbox" id="supauto"${st.uploads.auto ? " checked" : ""}></label></div>
       <div class="row"><button id="supclean">Delete them now</button></div>`) : "") +
+    (host ? group("On the computer", host) : "") +
+    ("remote_files" in st.settings ? group(`What the phone may do${st.here ? "" : " (change it on the computer)"}`, checks(HERE_LABELS, !st.here)) : "") +
     group(`tabit ${esc(st.version)}`, upd) + `<div class="row"><button id="srestart">Restart tabit</button></div>`;
   const run = async (fn) => {
     try { await fn(); settingsMsg(""); } catch (e) { settingsMsg(e.message || String(e), true); }
     drawSettings();
   };
-  for (const c of $("sbody").querySelectorAll("input[data-k]")) c.onchange = async () => {
-    try { await admin("set", { [c.dataset.k]: c.checked }); settingsMsg("saved"); }
-    catch (e) { c.checked = !c.checked; settingsMsg(e.message || String(e), true); }
+  for (const c of $("sbody").querySelectorAll("[data-k]")) c.onchange = async () => {
+    const tick = c.type === "checkbox";
+    try { await admin("set", { [c.dataset.k]: tick ? c.checked : c.value }); settingsMsg("saved"); }
+    catch (e) { if (tick) c.checked = !c.checked; settingsMsg(e.message || String(e), true); if (!tick) drawSettings(); }
+    c.blur();
+    if (c.dataset.again) drawSettings();       // what it opens or closes below it
   };
+  if ($("stidy")) $("stidy").onclick = () => run(async () => {
+    const res = await fetch("api/kb/tidy", { method: "POST", headers: { "Content-Type": "application/json", "X-Tabit": "1" }, body: "{}" });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  });
   if ($("supauto")) {
     const days = () => { const n = +$("supdays").value; return Number.isInteger(n) && n >= 1 && n <= 3650 ? n : 0; };
     const kept = st.uploads.keep_days;
@@ -205,5 +264,15 @@ async function drawSettings() {
     catch (e) { settingsMsg(e.message || String(e), true); }
   };
   again();
+  if (!busy && st.kb && st.kb.tidy.runs) setTimer = setTimeout(tidyEnds, 5000);
+}
+/** Until the tidy-up ends, ask only for that: a redraw would take away what is being typed. */
+async function tidyEnds() {
+  if (!$("stidy") || !$("stidy").offsetParent) return;
+  const r = await fetch("api/kb/state").catch(() => null);
+  if (r && r.status === 403) { settingsMsg("Tidying… Open Settings again later for the result."); return; }   // this phone may not open files
+  const st = r && r.ok ? await r.json().catch(() => null) : null;
+  const f = document.activeElement, typing = f && $("sbody").contains(f) && /^(INPUT|SELECT)$/.test(f.tagName) && f.type !== "checkbox";
+  if (st && st.tidy && !st.tidy.runs && !typing) drawSettings(); else setTimer = setTimeout(tidyEnds, 5000);
 }
 })();

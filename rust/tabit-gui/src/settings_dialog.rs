@@ -24,7 +24,8 @@ use tabit_vte::gtk::{
     gtk_toggle_button_get_active, gtk_widget_destroy, gtk_widget_set_sensitive, gtk_widget_set_tooltip_text,
     gtk_widget_show_all, gtk_window_set_modal, gtk_window_set_position, gtk_window_set_title,
     gtk_window_set_transient_for, ptr_to_string, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
-    GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_WIN_POS_CENTER_ON_PARENT,
+    GTK_RESPONSE_ACCEPT, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK,
+    GTK_RESPONSE_REJECT, GTK_WIN_POS_CENTER_ON_PARENT,
 };
 
 pub fn machine_arch() -> String {
@@ -705,18 +706,18 @@ where
     // Python's "center" (between its split panes) shows as Left here, and
     // is kept on save unless the user picks another side
     let side_saved = crate::settings_extra::sidebar_position(cur.get("sidebar_position"));
-    let side = combo(&[("left", "Left"), ("right", "Right")], crate::chrome::layout_for(side_saved), "Where the session list sits.");
+    let side = combo(&[("left", "Left"), ("right", "Right")], crate::chrome::layout_for(side_saved), "Where the tab list sits.");
 
     // ---- Sessions
     let chk_wrap = check("Word wrap notes (recommended)", "When off, very long lines may lag. Default is on.", flag("note_wrap", true));
     let inherit = check(
-        "New terminal / AI opens in the current tab's path",
+        "New terminal / AI tab opens in the current tab's path",
         "+ Terminal (Ctrl+Shift+T) and + AI start in the focused tab's working directory instead of home. Default is off.",
         flag("shell_inherit_cwd", false),
     );
     // ---- AI
     let ai_fresh = check(
-        "New +AI tabs: start fresh after tabit reopens",
+        "New +AI tabs do not resume when tabit reopens",
         "Default for \u{201c}Resume when tabit reopens\u{201d} in the +AI dialog (ticked here = unticked there). Each tab \
          keeps its own choice; change one from its rename popover. Default is off (they continue).",
         flag("ai_fresh_on_restore", false),
@@ -751,8 +752,9 @@ where
         flag("ai_sleep_on_pressure", true),
     );
     let ai_bypass = check(
-        "Claude +AI: --dangerously-skip-permissions (bypass)",
-        "Pre-ticks the +AI bypass checkbox so new Claude tabs start in bypass instead of auto. Uncheck in +AI for one session.",
+        "New Claude tabs skip every permission question (bypass)",
+        "Claude then starts with --dangerously-skip-permissions: it runs commands and changes files without asking. Holds for \
+         +AI (unticked there for one tab), for tabs made from the phone, and when Switch AI turns a tab into Claude.",
         flag("ai_claude_bypass", false),
     );
     // Claude and Codex accounts: add, log in, remove (accounts.rs)
@@ -762,11 +764,11 @@ where
     let chk_rem = check(
         "Show tabit in a browser: this computer and my Tailscale devices",
         "A read-only status page (groups, tabs, AI status) for your phone or another computer. Tailscale Serve \
-         publishes it to your own tailnet only; nothing goes through any cloud.",
+         publishes it to your own tailnet only; nothing goes through any cloud. Starts after Save; Connect a phone\u{2026} starts it at once.",
         flag("remote_enabled", false),
     );
     let chk_send = check(
-        "Allow typing into tabs from that page",
+        "Allow typing into tabs from that page (Tabit Chat needs this)",
         "The page can then show any terminal tab's screen and type into it: text, a keyboard mode and keys (Enter, Esc, \
          Tab, arrows, Ctrl+C ...). For a shell or a serial console that is a remote shell from your phone. Off by default.",
         flag("remote_send", false),
@@ -795,26 +797,27 @@ where
             gtk_widget_set_sensitive(w, gtk_toggle_button_get_active(chk_rem));
         });
     }
+    // the desktop view works only with typing: grey without it (this handler
+    // runs after the one above)
+    let desk_follows = move || unsafe {
+        let on = gtk_toggle_button_get_active(chk_rem) != 0 && gtk_toggle_button_get_active(chk_send) != 0;
+        gtk_widget_set_sensitive(chk_desk, i32::from(on));
+    };
+    desk_follows();
+    connect_void(chk_rem, "toggled", desk_follows);
+    connect_void(chk_send, "toggled", desk_follows);
     let remote_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
-    // Tailscale status and account rows, its link (remote_panel.rs)
-    let sock = crate::chrome::app_rc()
-        .and_then(|a| a.try_borrow().ok().and_then(|b| b.server.as_ref().and_then(|s| s.unix_sock.clone())))
-        .unwrap_or_default();
-    let ts_alive = crate::remote_panel::build(remote_box, dlg, sock, chk_rem);
+    // the phone button, Tailscale's status and account rows, its link; the
+    // note says how Remote's setup goes, live (remote_panel.rs)
+    let remote_note = crate::ui_util::hint_label("");
+    let ts_alive = crate::remote_panel::build(remote_box, dlg, chk_rem, chk_send, remote_note);
     let local_link = crate::settings_extra::local_link_row();
-    // as the dialog opens (it does not follow later changes), like Python
-    let (rem_url, rem_pending, rem_detail) = crate::chrome::app_rc()
-        .and_then(|a| a.try_borrow().ok().map(|b| b.remote.for_settings()))
-        .unwrap_or_default();
-    let pending_link = rem_pending
-        .as_ref()
-        .filter(|_| rem_url.is_empty())
-        .map(|(what, page)| crate::settings_extra::pending_link_row(what, page));
-    let remote_note = crate::ui_util::hint_label(&crate::remote_setup::settings_note(
-        &rem_detail,
-        tabit_server::tailscale::installed(&tabit_server::tailscale::SystemRunner),
-        !rem_url.is_empty() || pending_link.is_some(),
-    ));
+    let chk_login = check(
+        "Start tabit when I log in to this computer",
+        "So the phone finds it again after a restart. It starts with your desktop: a computer that waits at its login \
+         screen has no tabit yet. Off by default.",
+        crate::settings_extra::autostart_on(),
+    );
     unsafe {
         uf::gtk_widget_set_margin_start(remote_note, 22);
         uf::gtk_label_set_line_wrap(remote_note, 1);
@@ -971,6 +974,11 @@ where
         "Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
     );
     unsafe { uf::gtk_label_set_line_wrap(ch_hint, 1) };
+    let chk_weekly = check(
+        "Look for a new version once a week",
+        "When tabit starts, at most once a week, it asks GitHub for the newest release. It never installs by itself. Default is on.",
+        flag("update_check", true),
+    );
     let ver_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8) };
     unsafe {
         for w in [ver_lbl, check_btn, notes_btn, status_lbl] {
@@ -986,7 +994,8 @@ where
 
     // Python's pages, each a box with spacing 8 and margin 10 (its
     // Telegram page is gone from the Rust build)
-    let pages: [(&str, Vec<*mut c_void>); 5] = [
+    let (kb_page, kb_w) = crate::kb_setup::panel(&cur);
+    let pages: [(&str, Vec<*mut c_void>); 6] = [
         (
             "Appearance",
             vec![
@@ -999,30 +1008,38 @@ where
                 hrow("Tab list position:", side, true),
             ],
         ),
-        ("Sessions", vec![chk_wrap, inherit]),
+        ("Tabs", vec![chk_wrap, inherit]),
         (
             "AI",
             vec![ai_fresh, chk_tmux, chk_notify, hrow("Notification urgency:", urgency, true), chk_psi, ai_bypass, acct_box],
         ),
         ("Remote", {
             let mut v = vec![chk_rem, chk_send, chk_files, chk_desk, remote_box];
-            v.extend(pending_link);
             v.extend(local_link);
-            v.extend([remote_note, uploads.lbl, uploads.row]);
+            v.extend([remote_note, chk_login, uploads.lbl, uploads.row]);
             v
         }),
-        ("About", vec![ver_box, ch_box, ch_hint]),
+        ("Knowledge", kb_page),
+        ("About", vec![ver_box, ch_box, ch_hint, chk_weekly]),
     ];
+    // a small screen: the page scrolls, and Save stays in sight
+    let room = (crate::settings_extra::screen_room(parent_win) - 230).max(240);
     for (name, widgets) in pages {
         let page = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
         crate::ui_util::set_margin(page, 10);
         for w in widgets {
             unsafe { gtk_box_pack_start(page, w, 0, 0, 0) };
         }
-        unsafe { gtk_notebook_append_page(nb, page, gtk_label_new(cstr(name).as_ptr())) };
+        unsafe {
+            gtk_notebook_append_page(nb, crate::ui_util::scrolled(page, room), gtk_label_new(cstr(name).as_ptr()));
+        }
     }
-    let foot = crate::ui_util::hint_label("Stored in ~/.config/tabit/settings.json");
+    let foot = crate::ui_util::hint_label(
+        "Changes count after Save. The release channel, accounts, Tailscale buttons, Connect a phone (with the typing tick) and the notes\u{2019} setup work at once. Stored in ~/.config/tabit/settings.json",
+    );
     unsafe {
+        uf::gtk_label_set_line_wrap(foot, 1);
+        uf::gtk_label_set_max_width_chars(foot, 80);
         gtk_box_pack_start(area, nb, 1, 1, 0);
         gtk_box_pack_start(area, foot, 0, 0, 0);
     }
@@ -1059,8 +1076,8 @@ where
         }
     }
     ui.refresh_buttons();
-    let resp = unsafe { gtk_dialog_run(dlg) };
-    if resp == GTK_RESPONSE_OK {
+    // what the pages say now
+    let collect = || {
         let mut patch = Map::new();
         let t_id = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_theme)) };
         if !t_id.is_empty() {
@@ -1092,12 +1109,58 @@ where
         patch.insert("remote_send".into(), json!(on(chk_send)));
         patch.insert("remote_files".into(), json!(on(chk_files)));
         patch.insert("remote_desk".into(), json!(on(chk_desk)));
+        patch.insert("kb_on".into(), json!(on(kb_w.show)));
+        patch.insert("kb_ai".into(), json!(on(kb_w.ai)));
+        let (who, model) = kb_w.writer.picked();
+        patch.insert("kb_ai_account".into(), json!(who));
+        patch.insert("kb_ai_model".into(), json!(model));
+        patch.insert("kb_tidy".into(), json!(on(kb_w.tidy)));
+        let (who, model) = kb_w.tidier.picked();
+        patch.insert("kb_tidy_account".into(), json!(who));
+        patch.insert("kb_tidy_model".into(), json!(model));
+        patch.insert("kb_tidy_big".into(), json!(kb_w.tidier.picked_big()));
+        patch.insert("update_check".into(), json!(on(chk_weekly)));
         let ch = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
         if !ch.is_empty() {
             patch.insert("update_channel".into(), json!(ch));
         }
         uploads.collect(&mut patch);
-        let _ = save_settings(&cfg_path, &patch);
+        patch
+    };
+    let start_wanted = || unsafe { gtk_toggle_button_get_active(chk_login) != 0 };
+    let (resp, save) = loop {
+        let resp = unsafe { gtk_dialog_run(dlg) };
+        let mut save = resp == GTK_RESPONSE_OK;
+        // Cancel says it; Esc, the window's X and Restart do not
+        if !save && resp != GTK_RESPONSE_CANCEL {
+            let same = !crate::settings_extra::settings_differ(&load_settings(&cfg_path), &collect())
+                && start_wanted() == crate::settings_extra::autostart_on();
+            if !same {
+                match crate::ui_util::question(
+                    dlg,
+                    "Save your changes?",
+                    "You changed something here that is not saved yet.",
+                    &[("Go back", GTK_RESPONSE_CANCEL), ("Don't save", GTK_RESPONSE_REJECT), ("Save", GTK_RESPONSE_ACCEPT)],
+                    GTK_RESPONSE_ACCEPT,
+                ) {
+                    GTK_RESPONSE_ACCEPT => save = true,
+                    GTK_RESPONSE_REJECT => {}
+                    _ => continue,
+                }
+            }
+        }
+        if save && !crate::settings_extra::ok_to_clean(dlg, &load_settings(&cfg_path), &collect()) {
+            continue;
+        }
+        break (resp, save);
+    };
+    if save {
+        let _ = save_settings(&cfg_path, &collect());
+        if start_wanted() != crate::settings_extra::autostart_on() {
+            if let Err(e) = crate::settings_extra::set_autostart(start_wanted()) {
+                crate::ui_util::message(dlg, "Start at login", &format!("Could not change it: {e}"));
+            }
+        }
         let merged = load_settings(&cfg_path);
         on_save(&merged);
         crate::settings_extra::after_save();
@@ -1120,6 +1183,7 @@ where
     crate::remote_panel::close(&ts_alive);
     // late worker results must not draw on destroyed widgets
     ui.alive.store(false, Ordering::Release);
+    crate::kb_setup::close_panel();
     unsafe { gtk_widget_destroy(dlg) };
     if resp == RESP_RESTART {
         crate::app::confirm_and_restart();
@@ -1176,6 +1240,24 @@ pub fn ensure_local_key_file(path: &PathBuf) -> Option<String> {
         let _ = fs::write(path, format!("{key}\n"));
     }
     Some(key)
+}
+
+/// (files, bytes) that `uploads_clean` would delete now.
+pub fn uploads_old(upload_dir: &Path, keep_days: u64) -> (u64, u64) {
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(keep_days.saturating_mul(86400)))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let (mut files, mut bytes) = (0, 0);
+    for day in fs::read_dir(upload_dir).into_iter().flatten().flatten() {
+        for f in fs::read_dir(day.path()).into_iter().flatten().flatten() {
+            let Ok(md) = f.path().metadata() else { continue };
+            if md.is_file() && md.modified().is_ok_and(|mt| mt < cutoff) {
+                files += 1;
+                bytes += md.len();
+            }
+        }
+    }
+    (files, bytes)
 }
 
 /// Remove uploaded files older than `keep_days` and prune empty daily folders.

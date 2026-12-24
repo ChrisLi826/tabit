@@ -283,6 +283,93 @@ fn an_orphaned_ask_before_a_later_turn_does_not_block_the_screen_menu() {
 }
 
 #[test]
+fn a_command_card_says_what_it_is_for() {
+    let mut t = T::new("about");
+    let screen: &[&str] = &[" │ cd /tmp/x; rm -f", " │  old/*", "╌╌╌╌╌╌╌╌", " │ Dangerous rm operation on 'old/*'", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", ""];
+    t.set("blocked", screen);
+    t.poll();
+    // the transcript is behind: the card is there, with what the screen says
+    let cards = t.pending();
+    assert_eq!((cards.len(), &cards[0]["about"]["cmd"], &cards[0]["about"]["why"]), (1, &json!(""), &json!("Dangerous rm operation on 'old/*'")));
+    t.write(&[json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "b1", "name": "Bash",
+        "input": { "command": "cd /tmp/x; rm -f old/*", "description": "Clean the old files" } }] } })]);
+    t.poll();
+    let now = t.pending();
+    assert_eq!((now.len(), &now[0]["rid"]), (1, &cards[0]["rid"]));
+    let about = &now[0]["about"];
+    assert_eq!((&about["for"], &about["cmd"], &about["lines"]), (&json!("Clean the old files"), &json!("cd /tmp/x; rm -f old/*"), &json!(1)));
+    assert_eq!((&about["look"], &about["helper"]), (&json!(["cd /tmp/x", "rm -f old/*"]), &json!(false)));
+    // sent once more, not at every look
+    t.poll();
+    assert_eq!(t.events("ask").len(), 2);
+    assert_eq!(t.answer(json!({ "rid": now[0]["rid"], "allow": true, "answers": { "Do you want to proceed?": "Yes" } })).0, 200);
+
+    // another menu keeps its own card
+    let mut t = T::new("about2");
+    t.set("blocked", PERMISSION_SCREEN);
+    t.poll();
+    assert!(t.pending()[0].get("about").is_none());
+}
+
+/// Two commands that look the same on the screen (their tops are cut).
+fn two_alike(label: &str) -> (T, Value) {
+    let mut t = T::new(label);
+    let run = |id: &str, cmd: &str, what: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id,
+        "name": "Bash", "input": { "command": cmd, "description": what } }] } });
+    t.write(&[run("a", "rm -rf /tmp/scratch\necho done", "Empty the scratch folder")]);
+    t.set("blocked", &[" │ echo done", "╌╌╌╌╌╌╌╌", " │ Dangerous rm operation", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", ""]);
+    t.poll();
+    let card = t.pending()[0].clone();
+    assert_eq!(card["about"]["for"], json!("Empty the scratch folder"));
+    // answered at the desk; the next one asks, and nobody has looked since
+    t.write(&[json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "a", "content": "ok" }] } }),
+        run("b", "rm -rf /home/x/data\necho done", "Drop the data")]);
+    (t, card)
+}
+
+#[test]
+fn a_yes_is_only_for_the_command_on_the_card() {
+    let yes = |card: &Value| json!({ "rid": card["rid"], "allow": true, "key": card["about"]["key"], "answers": { "Do you want to proceed?": "Yes" } });
+    let (mut t, card) = two_alike("alike");
+    // a page that sends no key is stopped too
+    let mut old = yes(&card);
+    old.as_object_mut().unwrap().remove("key");
+    for body in [yes(&card), old] {
+        let (code, out) = t.answer(body);
+        assert_eq!((code, t.keys().len()), (409, 0), "{out}");
+        assert!(out["error"].as_str().unwrap().contains("another command"), "{out}");
+    }
+    // the same card now says what it is about, and takes the answer
+    t.poll();
+    let now = t.pending();
+    assert_eq!((now.len(), &now[0]["rid"], &now[0]["about"]["for"]), (1, &card["rid"], &json!("Drop the data")));
+    assert_eq!(t.answer(yes(&card)).0, 409);
+    assert_eq!(t.answer(yes(&now[0])).0, 200);
+    assert_eq!(t.keys(), ["1"]);
+
+    // the tab's transcript is known a moment after the card is made
+    let mut t = T::new("late");
+    let path = t.tx.to_string_lossy().into_owned();
+    t.write(&[json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "a", "name": "Bash",
+        "input": { "command": "rm -rf x\necho done", "description": "Tidy" } }] } })]);
+    let set = |t: &T, p: &str| t.bridge.tabs.lock().unwrap().get_mut("tab-1").unwrap().transcript = p.to_string();
+    set(&t, "");
+    t.set("blocked", &[" │ echo done", "╌╌╌╌╌╌╌╌", " │ Dangerous rm operation", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", ""]);
+    t.poll();
+    set(&t, &path);
+    t.poll();
+    let card = t.pending().pop().unwrap();
+    assert_eq!(card["about"]["for"], json!("Tidy"));
+    assert_eq!(t.answer(yes(&card)).0, 200);
+
+    // a look alone is enough to change the card
+    let (mut t, card) = two_alike("alike2");
+    t.poll();
+    assert_eq!(t.pending()[0]["about"]["for"], json!("Drop the data"));
+    assert_eq!((t.answer(yes(&card)).0, t.keys().len()), (409, 0));
+}
+
+#[test]
 fn typing_waits_while_the_card_is_open() {
     let t = T::asking("typing", &questions(), "tu9");
     let (code, out) = t.chat.handle_chats_api("POST", &[&t.cid, "send"], &json!({ "text": "hello" }));

@@ -16,25 +16,22 @@
 //! - The socket lets in only the login Remote published under.
 
 use crate::app::TabitApp;
-use libc::{c_char, c_int, c_void};
+use libc::{c_char, c_void};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tabit_core::config::{load_settings, save_settings};
 use tabit_server::tailscale::{self, Outcome, Runner, SetupState, SetupUi, SystemRunner};
-use tabit_vte::events::{connect_int, idle_add, timeout_add};
-use tabit_vte::gtk::{
-    cstr, gtk_message_dialog_format_secondary_text, gtk_message_dialog_new, gtk_widget_destroy, gtk_widget_hide,
-    gtk_widget_set_tooltip_text, gtk_widget_show, gtk_widget_show_all, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
-    GTK_RESPONSE_YES,
-};
+use tabit_vte::events::{idle_add, timeout_add};
+use tabit_vte::gtk::{cstr, gtk_widget_hide, gtk_widget_set_tooltip_text, gtk_widget_show};
 
 extern "C" {
     fn gtk_label_set_markup(label: *mut c_void, markup: *const c_char);
 }
 
-const GTK_BUTTONS_YES_NO: c_int = 4;
+/// How often a published Remote is looked at: did Tailscale stop?
+const WATCH_MS: u32 = 60_000;
 
 static TS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -82,6 +79,10 @@ pub struct RemoteSetup {
     url: String,
     /// The detail last shown on the sidebar label (Python `_remote_detail`).
     detail: Mutex<String>,
+    /// The state last shown: online, connecting, failed, off ("" at first).
+    shown: Mutex<&'static str>,
+    /// It was published, but Tailscale stopped since.
+    lost: bool,
     sock: PathBuf,
     /// The sidebar label (Python `_remote_label`).
     pub label: usize,
@@ -123,7 +124,7 @@ pub fn retry_delay(fails: u32) -> u32 {
     }
 }
 
-/// The consent dialog's title and text (Python `_tailscale_prepare.consent`).
+/// The setup question's title and text (Python `_tailscale_prepare.consent`).
 pub fn consent_text(steps: &[String]) -> (&'static str, String) {
     let list: Vec<String> = steps.iter().map(|s| format!("  \u{2022} {s}")).collect();
     (
@@ -166,7 +167,11 @@ pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(Stri
         "off" => "Remote off".to_string(),
         "connecting" if !detail.is_empty() && detail.chars().count() < 60 => format!("Remote: {detail}"),
         "connecting" => "Remote starting".to_string(),
-        _ => "Remote failed".to_string(),
+        // why, not only that: the line is cut to fit, the tooltip has it all
+        _ => match detail.strip_prefix("Tailscale setup: ").unwrap_or(detail) {
+            "" => "Remote failed".to_string(),
+            why => format!("Remote: {why}"),
+        },
     };
     let pending = pending.filter(|_| state != "online");
     if let Some((what, _)) = pending {
@@ -187,46 +192,31 @@ pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(Stri
     (markup, tip)
 }
 
-/// The Settings note under the Remote rows (Python `remote_note`). With a
-/// link shown above it, only the fixed part; else the last detail, or how
-/// turning Remote on sets Tailscale up when it is not installed.
-pub fn settings_note(detail: &str, installed: bool, link_shown: bool) -> String {
-    let first = if link_shown {
+/// The Settings note under the Remote rows (Python `remote_note`). Not
+/// online yet: first the last detail, or how turning Remote on sets
+/// Tailscale up when it is not installed.
+pub fn settings_note(detail: &str, installed: bool, online: bool) -> String {
+    let first = if online {
         String::new()
     } else if !detail.is_empty() {
         format!("{detail}\n")
     } else if !installed {
-        "Turning this on sets Tailscale up here (it asks first: install, start, log in) if it is not ready. \
-         The phone needs the Tailscale app on the same account.\n"
-            .to_string()
+        "Turning this on sets Tailscale up here (it asks first: install, start, log in) if it is not ready.\n".to_string()
     } else {
-        "Needs Tailscale on the phone too, logged in to the same account.\n".to_string()
+        String::new()
     };
     format!(
-        "{first}Only your own login can open it. tabit takes over Tailscale Serve on port 443 of this host. \
-         The link for this computer works without Tailscale."
+        "{first}The phone needs the Tailscale app, logged in to the same account. Only your own login can open the page. \
+         tabit takes over Tailscale Serve on port 443 of this host. The link for this computer works without Tailscale."
     )
 }
 
-impl RemoteSetup {
-    /// For Settings, as it opens: the published link, the step the setup
-    /// waits for (what, page) and the last detail.
-    pub fn for_settings(&self) -> (String, Option<(String, String)>, String) {
-        (self.url.clone(), lock(&self.pending).clone(), lock(&self.detail).clone())
-    }
+/// The socket Serve passes the phone on to; empty until the server ran.
+pub fn sock_now() -> PathBuf {
+    lock(&SOCK).clone()
 }
 
-/// Settings' "Install Tailscale…": Remote on now, saved, with a fresh
-/// setup, so it asks and then installs (what ticking Remote and Save do).
-pub fn remote_on_from_settings() {
-    on_app(|app| {
-        app.remote_save_setting("remote_enabled", true);
-        app.remote_fresh();
-        if !app.no_remote {
-            app.sync_server();
-        }
-    });
-}
+static SOCK: Mutex<PathBuf> = Mutex::new(PathBuf::new());
 
 /// Run `f` with the app on the GTK thread; while the app is borrowed (a
 /// dialog of its own runs), try again a little later instead of dropping it.
@@ -263,6 +253,8 @@ struct GtkUi {
     gen: Arc<AtomicU64>,
     my: u64,
     pending: Arc<Mutex<Option<(String, String)>>>,
+    /// This job said itself what is pending (or that nothing is).
+    said: bool,
     /// This job's hold on `TS_LOCK`, let go while the consent dialog waits.
     ts: Option<MutexGuard<'static, ()>>,
 }
@@ -278,62 +270,21 @@ impl SetupUi for GtkUi {
         if self.stale() {
             return false; // turned off meanwhile; this job's news is dropped anyway
         }
-        let (title, body) = consent_text(steps);
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
-        // the open dialog (0: none or gone), so a stale job can close it
-        let shown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let shown2 = Arc::clone(&shown);
-        // Python `_remote_ask`: the dialog on the GTK thread, no nested
-        // main loop; the worker waits for the answer
-        idle_add(move || unsafe {
-            let shown = shown2;
-            let parent = crate::app::main_window().unwrap_or(std::ptr::null_mut());
-            let fmt = cstr("%s");
-            let dlg = gtk_message_dialog_new(
-                parent,
-                GTK_DIALOG_MODAL,
-                GTK_MESSAGE_QUESTION,
-                GTK_BUTTONS_YES_NO,
-                fmt.as_ptr(),
-                cstr(title).as_ptr(),
-            );
-            if dlg.is_null() {
-                let _ = tx.send(false);
-                return;
-            }
-            gtk_message_dialog_format_secondary_text(dlg, fmt.as_ptr(), cstr(&body).as_ptr());
-            let mut tx = Some(tx);
-            shown.store(dlg as usize, Ordering::Release);
-            let shown_r = Arc::clone(&shown);
-            connect_int(dlg, "response", move |resp| {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(resp == GTK_RESPONSE_YES);
-                    // here, not later: Escape or the close button has GTK
-                    // destroy it right after this response
-                    let addr = shown_r.swap(0, Ordering::AcqRel);
-                    if addr != 0 {
-                        gtk_widget_destroy(addr as *mut c_void);
-                    }
-                }
-            });
-            gtk_widget_show_all(dlg);
-        });
+        let (job, list) = (self.my, steps.to_vec());
+        // Python `_remote_ask`: the question on the GTK thread, here in the
+        // "Connect your phone" window; the worker waits for the answer
+        idle_add(move || crate::phone_setup::ask(job, list, tx));
         // Settings' Tailscale buttons and an unpublish run while the
-        // question waits; a job that went stale meanwhile closes its dialog
-        let (gen, my) = (Arc::clone(&self.gen), self.my);
+        // question waits; a job that went stale meanwhile takes it back
+        let gen = Arc::clone(&self.gen);
         let yes = wait_unlocked(&TS_LOCK, &mut self.ts, || loop {
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                 Ok(v) => break v,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gen.load(Ordering::Acquire) != my => {
-                    // queued after the dialog's own idle, so it runs after it
-                    let shown = Arc::clone(&shown);
-                    idle_add(move || {
-                        let addr = shown.swap(0, Ordering::AcqRel);
-                        if addr != 0 {
-                            unsafe { gtk_widget_destroy(addr as *mut c_void) };
-                        }
-                    });
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gen.load(Ordering::Acquire) != job => {
+                    // queued after the question's own idle, so it runs after it
+                    idle_add(move || crate::phone_setup::drop_ask(job));
                     break false;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -349,6 +300,7 @@ impl SetupUi for GtkUi {
     }
 
     fn pending(&mut self, what: Option<(&str, &str)>) {
+        self.said = true;
         *lock(&self.pending) = what.map(|(a, b)| (a.to_string(), b.to_string()));
     }
 
@@ -367,7 +319,43 @@ impl TabitApp {
         !self.no_remote && std::env::var_os("TABIT_NO_TAILSCALE").is_none()
     }
 
-    fn remote_save_setting(&mut self, key: &str, v: bool) {
+    pub(crate) fn setting_on(&self, key: &str) -> bool {
+        self.settings.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    /// What the "Connect your phone" window shows of Remote.
+    pub(crate) fn phone_view(&self) -> crate::phone_setup::View {
+        crate::phone_setup::View {
+            look: None,
+            state: lock(&self.remote.shown).to_string(),
+            detail: lock(&self.remote.detail).clone(),
+            url: if self.remote.lost { String::new() } else { self.remote.url.clone() },
+            pending: lock(&self.remote.pending).clone(),
+            on: self.setting_on("remote_enabled"),
+            blocked: !self.remote_publish_allowed(),
+            openers: tabit_server::http::openers(),
+        }
+    }
+
+    /// That window's "Turn on" / "Try again": Remote on now, saved, with a
+    /// fresh setup. Pressed by hand, so a Tailscale turned off in Settings
+    /// is turned on again too.
+    pub(crate) fn remote_try_again(&mut self) {
+        if !self.remote_publish_allowed() {
+            return;
+        }
+        self.remote_save_setting("tailscale_off", false);
+        self.remote_save_setting("remote_enabled", true);
+        crate::remote_panel::tick_remote(true);
+        self.remote.lost = false;
+        if self.server.is_some() && self.remote.want.load(Ordering::Acquire) {
+            self.remote_restart();
+        } else {
+            self.sync_server();
+        }
+    }
+
+    pub(crate) fn remote_save_setting(&mut self, key: &str, v: bool) {
         self.settings.insert(key.into(), json!(v));
         let mut m = Map::new();
         m.insert(key.into(), Value::Bool(v));
@@ -385,12 +373,16 @@ impl TabitApp {
         let mut s = lock(&self.remote.setup);
         *s = (s.0 + 1, SetupState::new(&crate::remote_panel::user_name(), off));
         drop(s);
-        *lock(&self.remote.pending) = None;
+        // a setup that runs still waits for its page: Save must not hide it
+        if !self.remote.running {
+            *lock(&self.remote.pending) = None;
+        }
     }
 
     /// The server is up with its socket at `sock`: get Tailscale ready and
     /// publish it (Python `_remote_sync` -> `_remote_start`).
     pub(crate) fn remote_on(&mut self, sock: PathBuf) {
+        *lock(&SOCK) = sock.clone();
         self.remote.sock = sock;
         self.remote.want.store(true, Ordering::Release);
         self.remote_fresh();
@@ -423,7 +415,9 @@ impl TabitApp {
     pub(crate) fn remote_off(&mut self) {
         self.remote.want.store(false, Ordering::Release);
         self.remote_fresh();
+        *lock(&self.remote.pending) = None;
         lock(&self.remote.detail).clear(); // no stale "asking Tailscale..." in Settings
+        *lock(&self.remote.shown) = "off";
         let should_unpublish = std::mem::take(&mut self.remote.published)
             || std::mem::take(&mut self.remote.tried);
         self.remote.tried = false;
@@ -452,6 +446,7 @@ impl TabitApp {
         self.remote.gen.fetch_add(1, Ordering::AcqRel);
         self.remote.running = false;
         self.remote.url.clear();
+        self.remote.lost = false;
         if unpublish {
             let want = Arc::clone(&self.remote.want);
             let sock = self.remote.sock.clone();
@@ -491,16 +486,21 @@ impl TabitApp {
             if gen.load(Ordering::Acquire) != my {
                 return; // turned off while queued
             }
-            // what the user must still do, found again on each try
-            *lock(&pending) = None;
+            // what the user must still do is found again on each try; the
+            // Serve page stays to be clicked while this one runs
+            let before = lock(&pending).take_if(|p| !p.0.starts_with("turn on Serve"));
+            drop(before);
             let (epoch, mut st) = lock(&setup).clone();
             // `ui` holds the Tailscale lock until the memory is written back
-            let mut ui = GtkUi { gen: Arc::clone(&gen), my, pending, ts: Some(g) };
+            let mut ui = GtkUi { gen: Arc::clone(&gen), my, pending, said: false, ts: Some(g) };
             let g2 = Arc::clone(&gen);
             let cancel = move || g2.load(Ordering::Acquire) != my;
             let askpass = tailscale::askpass_path();
             let out = run_setup(&SystemRunner, &sock, &mut st, &mut ui, askpass.as_deref(), &cancel);
             let declined = st.agreed == Some(false);
+            if !ui.said && !cancel() {
+                *lock(&ui.pending) = None;
+            }
             {
                 let mut s = lock(&setup);
                 if s.0 == epoch {
@@ -543,6 +543,8 @@ impl TabitApp {
             if let Outcome::Failed { why, .. } = out {
                 *lock(&self.remote.detail) = why;
             }
+            idle_add(crate::phone_setup::refresh);
+            idle_add(crate::remote_panel::refresh_note);
             return;
         }
         match out {
@@ -553,6 +555,7 @@ impl TabitApp {
                 self.remote.url = url.clone();
                 self.remote_set_owner(&owner);
                 self.remote_show("online", &format!("{url}\nonly {owner}"));
+                self.remote_watch(my);
             }
             Outcome::Failed { why, retry } => {
                 // not published: nobody gets in (Python closes the socket)
@@ -563,6 +566,46 @@ impl TabitApp {
                 self.remote_set_owner("");
                 self.remote_fail("Tailscale setup did not finish", true);
             }
+        }
+    }
+
+    /// Published: look once a minute whether Tailscale still runs here, and
+    /// say so when it does not. It only asks: someone who turned Tailscale
+    /// off does not get it turned on again behind their back.
+    fn remote_watch(&self, my: u64) {
+        timeout_add(WATCH_MS, move || {
+            let Some(rc) = crate::chrome::app_rc() else { return false };
+            let Ok(app) = rc.try_borrow() else { return true };
+            if app.remote.gen.load(Ordering::Acquire) != my || app.remote.url.is_empty() {
+                return false; // off, or started again: that one has its own watch
+            }
+            std::thread::spawn(move || {
+                if let Some(news) = tailscale::still_up(&SystemRunner) {
+                    on_app(move |app| app.remote_watched(my, news));
+                }
+            });
+            true
+        });
+    }
+
+    fn remote_watched(&mut self, my: u64, news: Result<String, String>) {
+        if self.remote.gen.load(Ordering::Acquire) != my || self.remote.url.is_empty() {
+            return;
+        }
+        match news {
+            Err(why) if !self.remote.lost => {
+                eprintln!("[remote] lost: {why}");
+                self.remote.lost = true;
+                self.remote_show("failed", &why);
+            }
+            // another account now: the door must follow it
+            Ok(login) if login != self.server_owner => self.remote_restart(),
+            Ok(login) if self.remote.lost => {
+                self.remote.lost = false;
+                let url = self.remote.url.clone();
+                self.remote_show("online", &format!("{url}\nonly {login}"));
+            }
+            _ => {}
         }
     }
 
@@ -592,12 +635,16 @@ impl TabitApp {
         });
     }
 
-    pub(crate) fn remote_show(&self, state: &str, detail: &str) {
+    pub(crate) fn remote_show(&self, state: &'static str, detail: &str) {
+        *lock(&self.remote.detail) = detail.to_string();
+        *lock(&self.remote.shown) = state;
+        // the phone window and Settings, when open (later: the app is in use here)
+        idle_add(crate::phone_setup::refresh);
+        idle_add(crate::remote_panel::refresh_note);
         let label = self.remote.label as *mut c_void;
         if label.is_null() {
             return;
         }
-        *lock(&self.remote.detail) = detail.to_string();
         let pending = lock(&self.remote.pending).clone();
         let (markup, tip) = label_markup(state, detail, &self.remote.url, pending.as_ref());
         unsafe {
@@ -703,7 +750,9 @@ mod tests {
         assert!(!r.ran().iter().any(|c| c.starts_with("tailscale serve --bg")));
     }
 
-    const SCRIPT: &str = "sudo -A sh -c curl -fsSL https://tailscale.com/install.sh | sh";
+    fn script() -> String {
+        format!("sudo -A sh -c {}", tailscale::INSTALL_SH)
+    }
     const APT: &str = "sudo -A apt-get install -y tailscale";
 
     fn failed(stderr: &str) -> RunOut {
@@ -717,7 +766,7 @@ mod tests {
         let sock = Path::new("/s");
         let mut r = Fake::ready(sock);
         r.installed = false;
-        r.answers.insert(SCRIPT.into(), failed("E: The repository 'https://ppa.x/y jammy Release' does not have a Release file."));
+        r.answers.insert(script(), failed("E: The repository 'https://ppa.x/y jammy Release' does not have a Release file."));
         r.answers.insert(APT.into(), ok(""));
         r.installs = Some(APT.into());
         let mut st = SetupState::new("me", false);
@@ -726,7 +775,7 @@ mod tests {
         assert_eq!(out, Outcome::Online { url: "https://box.tail1.ts.net/".into(), owner: "me@x".into() });
         let ran = r.ran();
         let at = |c: &str| ran.iter().position(|x| x == c);
-        assert!(at(SCRIPT) < at(APT) && at(APT).is_some(), "the script first, then apt: {ran:?}");
+        assert!(at(&script()) < at(APT) && at(APT).is_some(), "the script first, then apt: {ran:?}");
     }
 
     #[test]
@@ -735,7 +784,7 @@ mod tests {
         let mut r = Fake::ready(sock);
         r.installed = false;
         let e = "E: The repository 'http://deb.x all InRelease' is not signed.";
-        r.answers.insert(SCRIPT.into(), failed(e));
+        r.answers.insert(script(), failed(e));
         r.answers.insert(APT.into(), failed("E: Unable to locate package tailscale"));
         let mut st = SetupState::new("me", false);
         let mut ui = Ui { answer: true, ..Ui::default() };
@@ -835,6 +884,10 @@ mod tests {
              <a href=\"https://login.tailscale.com/f?a=1&amp;b=2\">open</a>"
         );
         assert_eq!(tip, "Enable Serve\nhttps://login.tailscale.com/f?a=1&b=2");
+        // stopped: the line says why, not only "failed"
+        let (m, tip) = label_markup("failed", "Tailscale setup: sudo: no password was provided", "", None);
+        assert!(m.ends_with("Remote: sudo: no password was provided") && tip.starts_with("Tailscale setup: "));
+        assert!(label_markup("failed", "", "", None).0.ends_with("Remote failed"));
         // online: a stale page is not shown
         let (m, _) = label_markup("online", "", "", Some(&p));
         assert!(!m.contains("open"));
@@ -844,14 +897,16 @@ mod tests {
 
     #[test]
     fn settings_note_follows_python_remote_note() {
-        let tail = "Only your own login can open it. tabit takes over Tailscale Serve on port 443 of this host. \
+        // the phone's app is named in every state, also once it works
+        let tail = "The phone needs the Tailscale app, logged in to the same account. Only your own login can open the page. \
+                    tabit takes over Tailscale Serve on port 443 of this host. \
                     The link for this computer works without Tailscale.";
         // not installed: says that turning Remote on sets it up
         let n = settings_note("", false, false);
         assert!(n.starts_with("Turning this on sets Tailscale up here (it asks first: install, start, log in)"));
         assert!(n.ends_with(tail));
-        assert_eq!(settings_note("", true, false), format!("Needs Tailscale on the phone too, logged in to the same account.\n{tail}"));
-        // the last detail wins over both; a link above leaves only the tail
+        assert_eq!(settings_note("", true, false), tail);
+        // the last detail wins over both; online leaves only the tail
         assert_eq!(settings_note("Tailscale is not installed (setup declined)", false, false),
                    format!("Tailscale is not installed (setup declined)\n{tail}"));
         assert_eq!(settings_note("anything", false, true), tail);

@@ -30,6 +30,10 @@ Native GTK + VTE. No Electron, no pip. One install script.
   Windows Phone's Metro: every chat is a coloured tile that shows its state
   and its latest line, and a chat's bubbles take its tile's colour. The
   classic look is one tap away (⊞).
+- **Knowledge.** Your Markdown notes as a small wiki: links both ways, search,
+  a map, and sync with a private GitHub repository. A guided window sets it
+  up. An AI can add notes by itself, if you turn that on: you pick which Claude,
+  Codex or Antigravity account does it.
 - **Planner sub-items**: tick off the steps of a card one by one.
 - Left out on purpose: the two-pane split view, and Telegram (Tabit Chat over
   Tailscale does that job better).
@@ -71,10 +75,13 @@ Then every tab works the same way:
 
 ## Remote: your AI tabs on your phone
 
-Turn it on in **Settings… → Remote**. tabit sets up Tailscale for you, then
-serves a page to your own devices only. On a phone, add it to the home screen.
+**Settings… → Remote → Connect a phone…** shows every step and a code to scan.
+tabit sets up [Tailscale](https://tailscale.com) (free) on this computer, then
+serves a page to your own devices only. The phone needs the Tailscale app too,
+logged in to the same account. Then add the page to its home screen.
 
-**Tabit Chat** is what the address opens, once typing is allowed: talk to
+**Tabit Chat** is what the address opens, once **Let the phone type into tabs**
+is ticked in that window: talk to
 the AI agents on this computer (Claude, Codex, Grok or Antigravity) in chat bubbles, not
 in a terminal.
 
@@ -192,6 +199,7 @@ to install it when you turn Remote on.
 - [AI agent status](docs/ai-status.md): the popup and the count row
 - [Remote](docs/remote.md): setup, the four switches, what the page can do
 - [Tabit Chat](docs/chat.md): talk to Claude, Codex, Grok or Antigravity on this computer in chat bubbles, from any device
+- [Knowledge](docs/knowledge.md) (tabit 3): your notes as a small wiki, on GitHub or on this computer only
 - [Telegram](docs/telegram.md) (tabit 2 only): pushes to your phone, and tasks sent back to an agent
 - [Releasing](docs/releasing.md): versions and codenames (for maintainers)
 

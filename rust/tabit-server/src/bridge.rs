@@ -1,11 +1,12 @@
 //! Decoupled bridge interface between `tabit-server` (HTTP / Chat / SSE)
 //! and the desktop GUI or headless test harness.
 
-use crate::desk::{DeskFrame, DeskInput};
+use crate::desk::{DeskFrame, DeskInput, DeskLive};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub trait TabitBridge: Send + Sync {
     /// Snapshot for `GET /api/status` and `/api/events` SSE loop.
@@ -75,6 +76,13 @@ pub trait TabitBridge: Send + Sync {
         Err((403, crate::desk::NOT_HERE.to_string()))
     }
 
+    /// What changed on the screen since the picture named `have`, waiting up
+    /// to `wait` for a change; the whole screen when `have` is not known (any
+    /// more). None: nothing changed.
+    fn desk_live(&self, _have: &str, _wait: Duration) -> Result<Option<DeskLive>, (u16, String)> {
+        Err((403, crate::desk::NOT_HERE.to_string()))
+    }
+
     /// Send a tap, scroll, text or key to the screen. Ok: the typed chars
     /// the keyboard layout has no key for. Err: (status, reason), never the
     /// typed text.
@@ -85,6 +93,7 @@ pub trait TabitBridge: Send + Sync {
 
 pub mod mock {
     use super::*;
+    use crate::desk::DeskPart;
 
     #[derive(Debug, Clone)]
     pub struct MockTab {
@@ -136,6 +145,8 @@ pub mod mock {
         pub desk_jpeg: Mutex<Vec<u8>>,
         /// Every frame width asked.
         pub desk_frames: Mutex<Vec<i32>>,
+        /// Every `desk_live` asked: what the page has, and the wait in ms.
+        pub desk_lives: Mutex<Vec<(String, u64)>>,
         /// Every input sent.
         pub desk_inputs: Mutex<Vec<DeskInput>>,
     }
@@ -196,6 +207,7 @@ pub mod mock {
                 desk_why: Mutex::new(Some("the desktop view is off (Settings > Remote)".to_string())),
                 desk_jpeg: Mutex::new(vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]),
                 desk_frames: Mutex::new(Vec::new()),
+                desk_lives: Mutex::new(Vec::new()),
                 desk_inputs: Mutex::new(Vec::new()),
             })
         }
@@ -517,6 +529,14 @@ pub mod mock {
         fn desk_frame(&self, width: i32) -> Result<DeskFrame, (u16, String)> {
             self.desk_frames.lock().unwrap().push(crate::desk::clamp_width(width, 1920));
             Ok(DeskFrame { jpeg: self.desk_jpeg.lock().unwrap().clone(), screen_w: 1920, screen_h: 1080 })
+        }
+
+        /// The page that has "p1" has everything; any other gets two parts.
+        fn desk_live(&self, have: &str, wait: Duration) -> Result<Option<DeskLive>, (u16, String)> {
+            self.desk_lives.lock().unwrap().push((have.to_string(), wait.as_millis() as u64));
+            let jpeg = self.desk_jpeg.lock().unwrap().clone();
+            let part = |rect| DeskPart { rect, jpeg: jpeg.clone() };
+            Ok((have != "p1").then(|| DeskLive { id: "p1".into(), screen_w: 1920, screen_h: 1080, parts: vec![part((0, 0, 64, 64)), part((128, 64, 640, 64))] }))
         }
 
         /// Typing misses what is past Latin-1, as a US layout would.

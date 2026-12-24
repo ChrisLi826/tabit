@@ -262,6 +262,9 @@ pub fn check(owner: Owner, channel: String, manual: bool) {
 pub fn weekly_check() {
     let path = config_dir().join("settings.json");
     let s = load_settings(&path);
+    if s.get("update_check").and_then(|v| v.as_bool()) == Some(false) {
+        return; // turned off in Settings > About
+    }
     let last = s.get("last_update_check_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     if !weekly_due(last, now) {

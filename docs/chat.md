@@ -63,8 +63,9 @@ Screen** makes it an app of its own.
 - **The bell** tells you when the AI is done while you are not looking at the page
   (another window or app in front counts). Crossed out means it is off; tap to turn it on.
 - **The gear** (on the list) opens tabit's Settings, the same sheet as in
-  the terminal view: **Text size** for this browser, the AI defaults for new tabs, the Claude accounts (add
-  one, log in), Check for updates and Restart tabit.
+  the terminal view: **Text size** for this browser, your notes (show
+  them, who writes and tidies them, [knowledge.md](knowledge.md)), the AI defaults for new tabs, the accounts (add
+  one, log in), what happens on the computer (notifications, sleep on low memory, the weekly look for updates), Check for updates and Restart tabit.
 - **History.** Chats and their history stay on this computer in
   `~/.local/share/tabit/chats/`. Close the page, come back later, and it goes
   on. Each chat is a normal Claude session, so you can also `claude --resume`
@@ -333,7 +334,11 @@ same as a menu in a Claude tab: a tap presses that option's number in the tab.
 - **Menus on the tab's screen.** A tab that waits on a menu (the trust
   question for a folder, a permission question with numbered choices) shows
   as a card too, with the whole prompt above the menu (a long command in
-  full; a prompt taller than the screen says its top is cut). Tap a choice
+  full; a prompt taller than the screen says its top is cut). When Claude
+  Code asks before it runs a command, the card says first what the command is
+  for (Claude's own words), why you are asked, and which lines of it delete
+  files, with the lines their names come from; the whole command is one tap
+  away. tabit reads this in the tab's transcript, so no AI is asked. Tap a choice
   and **Answer**, and tabit presses the number, or the arrow keys and Enter,
   in the tab. Before every key it reads the menu again, and stops if it has
   gone. Antigravity's question form ("Question 1/2: …") shows one card per
@@ -461,7 +466,8 @@ right and the list of chats stays on the left. The address is `#p`.
   An item may end with a date, or a date and a time. `[x]` is done, and
   `✓<day>` after it says the day it was done; `[-]` is on hold. Lines
   indented by two spaces under an item belong to it:
-  `> <day> <time> <name>: <text>` is a comment, `Assigned: @tab, @other-tab`
+  `> <day> <time> <name>: <text>` is a comment (the time may be left out; more
+  lines of it follow as `> <text>`), `Assigned: @tab, @other-tab`
   names the AI tabs working on it, `Priority: urgent` (or `important`,
   `medium`, `low`, as in Microsoft Planner; with none it is medium) says how
   much it matters, and any other is its description. One Assigned and one
@@ -483,7 +489,9 @@ right and the list of chats stays on the left. The address is `#p`.
   outside it, ✕ or Esc closes it; a tap inside it does not; the list waits
   while it is open): change its words, date,
   time, priority and description, pick the AI tabs it is assigned to, put
-  it on hold, read and write comments, or delete it with all its lines. The
+  it on hold, read and write comments (Enter sends, Shift+Enter makes a new
+  line; the pencil and the bin on a comment change or delete it, and tell no
+  AI), or delete it with all its lines. The
   round ＋ left of 💬 opens a box like the chat's (it turns into ✕ to
   close it; so does Esc), with the card's fields, for a new one: what, date, time,
   priority (Medium first), the AI tabs it is assigned to and a

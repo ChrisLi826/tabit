@@ -6,7 +6,7 @@
 
 use libc::c_void;
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tabit_core::config::{config_dir, load_settings, share_dir};
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
@@ -333,31 +333,137 @@ pub fn local_link_row() -> Option<*mut c_void> {
         gtk_widget_set_tooltip_text(l, cstr("Works without Tailscale. The link carries a key; the browser keeps it after the first open.").as_ptr());
         gtk_box_pack_start(row, l, 0, 0, 0);
     }
+    // the browser gets a key for one use: its command line is no secret
+    tabit_vte::events::connect_event(l, "activate-link", |_| {
+        crate::remote_setup::on_app(|app| app.open_page(""));
+        true
+    });
     let copy = crate::ui_util::copy_name_button(&url);
     unsafe { gtk_box_pack_start(row, copy, 0, 0, 0) };
     Some(row)
 }
 
-/// "Setup waits for you: <what> at <page>", with Copy (Python
-/// `remote_link` while `_remote_pending` is set and Remote is not online).
-pub fn pending_link_row(what: &str, page: &str) -> *mut c_void {
-    let row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
-    crate::ui_util::set_margin(row, 0);
-    unsafe { crate::ui_util::ffi::gtk_widget_set_margin_start(row, 22) };
-    let l = crate::ui_util::label_left("");
-    let esc = crate::remote_setup::markup_escape;
-    unsafe {
-        crate::ui_util::ffi::gtk_label_set_markup(
-            l,
-            cstr(&format!("Setup waits for you: {} at <a href=\"{}\">{}</a>", esc(what), esc(page), esc(page))).as_ptr(),
-        );
-        gtk_label_set_line_wrap(l, 1);
-        crate::ui_util::ffi::gtk_label_set_max_width_chars(l, 52);
-        gtk_box_pack_start(row, l, 0, 0, 0);
+/// Whether `now` (what the dialog says) changes anything in `saved`.
+/// 12 and 12.0 are the same number.
+pub fn settings_differ(saved: &Map<String, Value>, now: &Map<String, Value>) -> bool {
+    now.iter().any(|(k, v)| match (saved.get(k), v) {
+        (Some(a), b) if a.is_number() && b.is_number() => a.as_f64() != b.as_f64(),
+        (Some(a), b) => a != b,
+        // no such key and no default: "off" is no change
+        (None, b) => *b != Value::Bool(false),
+    })
+}
+
+/// Before a Save that turns the hourly clean on, or makes it keep less: it
+/// starts at once, so say what goes. True: go on.
+pub fn ok_to_clean(dlg: *mut c_void, saved: &Map<String, Value>, now: &Map<String, Value>) -> bool {
+    let on = |m: &Map<String, Value>| m.get("uploads_auto_clean").and_then(|v| v.as_bool()) == Some(true);
+    let days = keep_days(now);
+    if !on(now) || (on(saved) && days >= keep_days(saved)) {
+        return true;
     }
-    let copy = crate::ui_util::copy_name_button(page);
-    unsafe { gtk_box_pack_start(row, copy, 0, 0, 0) };
-    row
+    let (files, bytes) = crate::settings_dialog::uploads_old(&share_dir().join("uploads"), days);
+    files == 0
+        || crate::ui_util::confirm(
+            dlg,
+            "Delete uploads",
+            &format!(
+                "Delete {files} files ({}) now?\nThey are older than {days} days. From then on tabit deletes such files every hour. \
+                 Chats that show them can no longer open them.",
+                size_label(bytes)
+            ),
+            "Delete them",
+        )
+}
+
+/// "Start tabit when I log in": a desktop entry of its own name, as
+/// install.sh deletes `autostart/tabit.desktop` (left by tabit 1). The file
+/// is the setting: the desktop's own tool can switch it off too.
+fn autostart_file() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    base.unwrap_or_else(|| home.join(".config")).join("autostart/tabit-login.desktop")
+}
+
+pub fn autostart_on() -> bool {
+    std::fs::read_to_string(autostart_file()).is_ok_and(|s| autostart_says_on(&s))
+}
+
+fn autostart_says_on(entry: &str) -> bool {
+    !entry.lines().any(|l| matches!(l.trim(), "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let file = autostart_file();
+    if !on {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    // the installed tabit; else the one that runs (its name ends in
+    // " (deleted)" after an update)
+    let installed = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/tabit")).filter(|p| p.is_file());
+    let exe = match installed {
+        Some(p) => p,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let entry = autostart_entry(exe.to_string_lossy().trim_end_matches(" (deleted)"));
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, entry).map_err(|e| e.to_string())
+}
+
+fn autostart_entry(exe: &str) -> String {
+    // the entry's own quoting: a path with a space or a sign stays one word
+    let mut quoted = String::new();
+    for c in exe.chars() {
+        match c {
+            // the quoting's backslash, itself escaped for the key file
+            '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    format!(
+        "[Desktop Entry]\nType=Application\nName=tabit\nComment=Start tabit at login (tabit Settings > Remote)\n\
+         Exec=\"{quoted}\"\nIcon=tabit\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// The height of the screen `win` is on, without the panels.
+pub fn screen_room(win: *mut c_void) -> i32 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    }
+    extern "C" {
+        fn gdk_display_get_default() -> *mut c_void;
+        fn gdk_display_get_monitor_at_window(d: *mut c_void, w: *mut c_void) -> *mut c_void;
+        fn gdk_monitor_get_workarea(m: *mut c_void, r: *mut Rect);
+        fn gtk_widget_get_window(w: *mut c_void) -> *mut c_void;
+    }
+    let mut r = Rect::default();
+    unsafe {
+        let gw = if win.is_null() { win } else { gtk_widget_get_window(win) };
+        if !gw.is_null() {
+            let m = gdk_display_get_monitor_at_window(gdk_display_get_default(), gw);
+            if !m.is_null() {
+                gdk_monitor_get_workarea(m, &mut r);
+            }
+        }
+    }
+    if r.h > 0 {
+        r.h
+    } else {
+        768
+    }
 }
 
 /// The uploads part of the Remote page (Python `up_lbl` / `up_row`): the
@@ -517,6 +623,30 @@ pub fn after_save() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_real_change_is_a_change() {
+        let m = |v: Value| v.as_object().unwrap().clone();
+        let saved = m(json!({"term_font_size": 12.0, "theme": "nord", "remote_send": true}));
+        let same = m(json!({"term_font_size": 12, "theme": "nord", "remote_send": true, "never_saved": false}));
+        assert!(!settings_differ(&saved, &same));
+        for v in [json!({"term_font_size": 13}), json!({"theme": "x"}), json!({"remote_send": false}), json!({"never_saved": true})] {
+            assert!(settings_differ(&saved, &m(v.clone())), "{v}");
+        }
+    }
+
+    #[test]
+    fn the_login_entry_quotes_its_path_and_can_be_switched_off() {
+        let e = autostart_entry("/home/a b/50%/$x/tabit");
+        assert!(e.contains("Exec=\"/home/a b/50%%/\\\\$x/tabit\"\n"), "{e}");
+        // read back by GLib: \\\\ in the file is one backslash of the path
+        assert!(autostart_entry("/a\\b").contains("Exec=\"/a\\\\\\\\b\"\n"));
+        assert!(autostart_says_on(&e));
+        // GNOME Tweaks and others switch an entry off in the file
+        assert!(!autostart_says_on(&e.replace("enabled=true", "enabled=false")));
+        assert!(!autostart_says_on(&format!("{e}Hidden=true\n")));
+    }
+
 
     #[test]
     fn labels_and_choices_follow_python() {

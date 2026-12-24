@@ -43,6 +43,7 @@
   #state { font-size: calc(13px * var(--fs, 1)); color: var(--dim); margin-bottom: 10px; }
   #state.err { color: var(--red); }
   .dot-live { color: var(--green); } .dot-wait { color: var(--yellow); } .dot-err { color: var(--red); }
+  .note { color: var(--dim); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin-bottom: 14px; font-size: calc(13px * var(--fs, 1)); }
   .counts { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
   .count { background: var(--panel); border-radius: 8px; padding: 6px 10px; font-size: calc(13px * var(--fs, 1)); }
   h2 { font-size: calc(13px * var(--fs, 1)); text-transform: uppercase; letter-spacing: .05em; color: var(--dim);
@@ -400,6 +401,8 @@ function render(snap) {
   let html = `<div class="counts">${Object.keys(counts).sort((a, b) => (ORDER[a] ?? 9) - (ORDER[b] ?? 9))
     .map((s) => `<span class="count"><span class="badge s-${esc(s)}">${esc(s)}</span> ${counts[s]}</span>`).join("")
     || '<span class="count">No AI tabs</span>'}</div>`;
+  if (!snap.send) html = `<div class="note">You can look, not type. For Tabit Chat and typing: on the computer, tabit's Settings › Remote ›
+    “Allow typing into tabs”.</div>` + html;
   if (attn.length) html += `<h2>Needs you</h2><details open class="attn"><summary style="display:none"></summary>${attn.map((t) => tabRow(t, true)).join("")}</details>`;
   html += "<h2>Tabs</h2>";
   for (const g of snap.groups) {
@@ -1419,10 +1422,19 @@ function setKbd(on, remember = true) {
 // iOS can also make the page itself shorter, now or a moment later: measure from
 // where the view really ends (innerHeight can lag, and the keyboard was taken off twice).
 const vv = window.visualViewport;
+const pageFull = {};            // the tallest this view has been, by its width
+// The same iPhone fault as in chat.html (seenHeight): in a home screen app the keyboard is
+// sometimes taken off twice. Then almost nothing is left to see: take it off the full page once.
+function seenHeight(page) {
+  const h = vv.height, full = pageFull[page.width] = Math.max(pageFull[page.width] || 0, page.height);
+  if (!navigator.standalone || Math.min(screen.width, screen.height) > 500 || h >= full * (full > page.width ? .45 : .2)) return h;
+  const gone = full - page.height, hid = page.height - h;
+  return Math.min(page.height, full - (gone > 100 ? Math.max(gone, hid) : hid / 2));
+}
 function fitKbd() {
   const s = $("detail").style, r = $("detail").getBoundingClientRect();
   const kb = vv && kbdOn && Math.abs(vv.scale - 1) < 0.01
-    ? r.bottom - vv.height - vv.offsetTop : 0;
+    ? r.bottom - seenHeight(r) - vv.offsetTop : 0;
   if (kb < 50) { s.paddingTop = s.paddingBottom = ""; return; }   // no keyboard up
   s.paddingTop = `calc(${Math.max(0, vv.offsetTop - r.top)}px + env(safe-area-inset-top))`;
   s.paddingBottom = `${kb + 2}px`;
@@ -1463,6 +1475,14 @@ $("kbdbtn").onclick = () => setKbd(!kbdOn);
 const KEYMAP = { Enter: "enter", Escape: "esc", Tab: "tab", Backspace: "backspace",
                  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
                  PageUp: "pgup", PageDown: "pgdn", Home: "home", End: "end" };
+// The tab's key for this press, or undefined. Ctrl with any letter goes to the tab as in a
+// terminal (the browser keeps a few for itself, Ctrl+W, T and N, unless the page is installed
+// as an app); Ctrl+Shift and Ctrl+Alt (AltGr) stay the browser's.
+function tabKey(ev) {
+  if (ev.key === "Tab" && ev.shiftKey) return "backtab";
+  if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && /^[a-z]$/i.test(ev.key)) return "ctrl-" + ev.key.toLowerCase();
+  return KEYMAP[ev.key];
+}
 // ⌨ mode copies and pastes like a terminal: Ctrl+Shift+C / Ctrl+Shift+V
 // (Cmd+C / Cmd+V on a Mac), so Ctrl+C is always ^C for the tab
 function copyShortcut(ev) {
@@ -1481,8 +1501,7 @@ $("kbd").addEventListener("paste", (ev) => {
 $("kbd").addEventListener("keydown", (ev) => {
   if (ev.isComposing) return;                     // an input method is choosing a word
   if (copyShortcut(ev) || isPasteKey(ev)) return; // a paste comes as a paste event
-  let key = KEYMAP[ev.key];
-  if (ev.ctrlKey && /^[cdzl]$/i.test(ev.key)) key = "ctrl-" + ev.key.toLowerCase();
+  const key = tabKey(ev);
   if (!key) return;
   ev.preventDefault();
   keyNow(key);
@@ -1528,8 +1547,7 @@ document.addEventListener("keydown", (ev) => {
     $("kbd").focus({ preventScroll: true });
     return;
   }
-  let key = KEYMAP[ev.key];
-  if (ev.ctrlKey && /^[cdzl]$/i.test(ev.key)) key = "ctrl-" + ev.key.toLowerCase();
+  const key = tabKey(ev);
   if (key) { ev.preventDefault(); keyNow(key); }
   else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); queueTyped(ev.key); }
   else return;

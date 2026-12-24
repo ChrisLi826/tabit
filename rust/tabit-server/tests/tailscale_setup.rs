@@ -9,6 +9,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tabit_server::tailscale::*;
 
+/// A `stream` that ran past its time.
+const KILLED: i32 = -99;
+
 type Env = Vec<(String, String)>;
 
 #[derive(Default)]
@@ -68,9 +71,12 @@ impl Runner for Fake {
         for l in lines {
             on_line(&l);
         }
-        Ok(Some(code))
+        Ok((code != KILLED).then_some(code))
     }
     fn which(&self, prog: &str) -> bool {
+        if prog == "apt-get" {
+            return true;
+        }
         assert_eq!(prog, "tailscale");
         let mut i = self.installed.lock().unwrap();
         if i.len() > 1 { i.remove(0) } else { i[0] }
@@ -181,7 +187,7 @@ fn a_new_user_is_made_operator_and_logged_in_after_one_yes() {
         ui.consents[0],
         ["let chris run Tailscale and its Serve without sudo", "open a Tailscale login page in your browser if needed"]
     );
-    assert_eq!(f.env_of("sudo -A tailscale set --operator=chris"), [("SUDO_ASKPASS".to_string(), ASKPASS.to_string())]);
+    assert_eq!(f.env_of("sudo -A tailscale set --operator=chris"), [("LC_ALL".to_string(), "C".to_string()), ("SUDO_ASKPASS".to_string(), ASKPASS.to_string())]);
     assert_eq!(ui.opened, ["https://login.tailscale.com/a/abc123"]);
     assert_eq!(ui.pending.first(), Some(&Some(("log in to Tailscale".into(), "https://login.tailscale.com/a/abc123".into()))));
     assert_eq!(ui.pending.last(), Some(&None));
@@ -208,7 +214,7 @@ fn a_no_stops_setup_for_good_and_runs_nothing() {
 fn install_runs_the_official_script_once() {
     let f = Fake::new();
     *f.installed.lock().unwrap() = vec![false, false];
-    f.on("sudo -A sh -c curl -fsSL https://tailscale.com/install.sh | sh", out(0, "", ""));
+    f.on(&format!("sudo -A sh -c {INSTALL_SH}"), out(0, "", ""));
     let mut setup = SetupState::new("chris", false);
     let mut ui = Ui { answer: true, ..Ui::default() };
     let got = prepare(&f, &mut setup, &mut ui, None, &|| false);
@@ -469,4 +475,120 @@ fn empty_username_never_runs_operator_clear() {
     let got = prepare(&f, &mut SetupState::new("", false), &mut ui, None, &|| false);
     assert!(matches!(got, Outcome::Failed { retry: false, .. }), "{got:?}");
     assert!(!f.ran().iter().any(|c| c.contains("--operator=")), "{:?}", f.ran());
+}
+
+#[test]
+fn a_refused_password_is_not_asked_for_twice() {
+    for (code, said, want) in [
+        (Some(1), "sudo: no password was provided\nsudo: a password is required", "sudo: a password is required"),
+        (Some(1), "sudo: 3 incorrect password attempts", "sudo: 3 incorrect password attempts"),
+        (Some(1), "chris is not in the sudoers file.  This incident will be reported.", "not in the sudoers file"),
+        (None, "", "no answer in 15 minutes"),
+    ] {
+        let f = Fake::new();
+        *f.installed.lock().unwrap() = vec![false];
+        f.on(&format!("sudo -A sh -c {INSTALL_SH}"), RunOut { code, stdout: String::new(), stderr: said.into() });
+        let mut ui = Ui { answer: true, ..Ui::default() };
+        let got = prepare(&f, &mut SetupState::new("chris", false), &mut ui, None, &|| false);
+        let Outcome::Failed { why, retry: false } = got else { panic!("{got:?}") };
+        assert!(why.contains(want) && !why.contains("apt"), "{why}");
+        assert_eq!(f.ran().iter().filter(|c| c.starts_with("sudo")).count(), 1, "{:?}", f.ran());
+    }
+}
+
+#[test]
+fn no_download_says_so_and_a_slow_password_has_time() {
+    let f = Fake::new();
+    *f.installed.lock().unwrap() = vec![false];
+    let why = "could not download https://tailscale.com/install.sh: is this computer online?";
+    f.on(&format!("sudo -A sh -c {INSTALL_SH}"), out(91, "", &format!("curl: (6) Could not resolve host\n{why}\n")))
+        .on("sudo -A apt-get install -y tailscale", out(100, "", "E: Unable to locate package tailscale"));
+    let mut ui = Ui { answer: true, ..Ui::default() };
+    let got = prepare(&f, &mut SetupState::new("chris", false), &mut ui, None, &|| false);
+    let Outcome::Failed { why: said, retry: false } = got else { panic!("{got:?}") };
+    assert!(said.ends_with(why), "the real reason, not apt's: {said}");
+    assert!(PASSWORD_WAIT >= Duration::from_secs(300));
+    // the window left open: said in words, not "tailscale set ... timed out"
+    let f = Fake::new();
+    f.on("tailscale status --json", status("Running"))
+        .on("tailscale debug prefs", out(0, "{}", ""))
+        .on("sudo -A tailscale set --operator=chris", RunOut { code: None, ..Default::default() });
+    let got = prepare(&f, &mut SetupState::new("chris", false), &mut ui, None, &|| false);
+    assert!(matches!(&got, Outcome::Failed { why, .. } if why.contains("no answer in 5 minutes")), "{got:?}");
+}
+
+#[test]
+fn the_install_script_goes_through_a_file() {
+    // real sh, fake curl / wget: only what is on this PATH can run
+    let dir = std::env::temp_dir().join(format!("tabit-install-sh-{}", std::process::id()));
+    let put = |name: &str, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for t in ["mktemp", "rm", "cat"] {
+        put(t, &format!("exec /usr/bin/{t} \"$@\""));
+    }
+    put("sh", "exec /bin/sh \"$@\"");
+    let go = || {
+        let o = std::process::Command::new("/bin/sh").args(["-c", INSTALL_SH]).env_clear().env("PATH", &dir).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (code, _, err) = go();
+    assert!(code == Some(90) && err.starts_with("needs curl or wget"), "{code:?} {err}");
+    put("wget", "echo 'echo by-wget' > \"$2\"");
+    assert_eq!(go().1, "by-wget\n");
+    put("curl", "echo 'curl: (6) no host' >&2; exit 6");
+    let (code, _, err) = go();
+    assert!(code == Some(91) && err.trim().lines().last().unwrap().starts_with("could not download"), "{code:?} {err}");
+    put("curl", "echo 'echo by-curl; exit 7' > \"$4\"");
+    let (code, said, _) = go();
+    assert_eq!((code, said.as_str()), (Some(7), "by-curl\n"), "the script's own result counts");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_login_page_left_open_offers_a_new_one() {
+    let f = Fake::new();
+    f.on("tailscale status --json", status("NeedsLogin"))
+        .on("tailscale debug prefs", out(0, r#"{"OperatorUser":"chris"}"#, ""))
+        .on_stream("tailscale up", &["To authenticate, visit:", "", "\thttps://login.tailscale.com/a/x1"], KILLED);
+    let mut ui = Ui { answer: true, ..Ui::default() };
+    let got = prepare(&f, &mut SetupState::new("chris", false), &mut ui, None, &|| false);
+    assert!(matches!(&got, Outcome::Failed { why, retry: false } if why.contains("within 10 minutes") && !why.contains("login.tailscale.com")), "{got:?}");
+    assert_eq!(ui.pending.last(), Some(&None), "the dead page is not offered");
+}
+
+#[test]
+fn own_phones_are_found_and_others_are_not() {
+    let st = json!({"BackendState": "Running", "Self": {"UserID": 1, "DNSName": "box.t.ts.net.", "Online": true}, "User": {"1": {"LoginName": "me@x"}}, "Peer": {
+        "a": {"UserID": 1, "OS": "android", "HostName": "Pixel", "DNSName": "pixel.t.ts.net.", "Online": false, "TailscaleIPs": ["100.1.1.1"]},
+        "b": {"UserID": 1, "OS": "iOS", "HostName": "localhost", "DNSName": "iphone.t.ts.net.", "Online": true, "TailscaleIPs": ["100.1.1.2", "fd7a::2"]},
+        "c": {"UserID": 2, "OS": "iOS", "DNSName": "other.t.ts.net.", "Online": true},
+        "d": {"UserID": 1, "OS": "macOS", "DNSName": "mac.t.ts.net.", "Online": true},
+    }});
+    let got = phones(&st);
+    assert_eq!(got.iter().map(|p| (p.name.as_str(), p.online)).collect::<Vec<_>>(), [("iphone", true), ("pixel", false)]);
+    assert_eq!(got[0].ips, ["100.1.1.2", "fd7a::2"]);
+    assert!(phones(&json!({"BackendState": "NeedsLogin", "Peer": null})).is_empty());
+}
+
+#[test]
+fn a_published_remote_is_watched_without_changing_anything() {
+    let q = "tailscale status --json --peers=false";
+    let ask = |o: RunOut| {
+        let f = Fake::new();
+        f.on(q, o);
+        let got = still_up(&f);
+        assert_eq!(f.ran(), [q], "only asks");
+        got
+    };
+    assert_eq!(ask(status("Running")), Some(Ok("me@example.com".into())));
+    assert_eq!(ask(status("Starting")), None);
+    assert_eq!(ask(RunOut::default()), None, "timed out: no clear answer");
+    assert!(matches!(ask(status("Stopped")), Some(Err(w)) if w.contains("turned off")));
+    assert!(matches!(ask(status("NeedsLogin")), Some(Err(w)) if w.contains("logged out")));
+    assert!(matches!(ask(out(1, "", "failed to connect to local tailscaled")), Some(Err(_))));
 }

@@ -14,7 +14,8 @@ if [ "$1" = "--uninstall" ]; then
     rm -f "$HOME/.local/bin/tabit" "$HOME/.local/bin/tabit.bin" \
           "$HOME/.local/share/applications/tabit.desktop" \
           "$HOME/.local/share/icons/hicolor/scalable/apps/tabit.svg" \
-          "$HOME/.config/autostart/tabit.desktop"
+          "$HOME/.config/autostart/tabit.desktop" \
+          "$HOME/.config/autostart/tabit-login.desktop"
     rm -rf "$HOME/.local/share/tabit"
     echo "tabit removed"
     exit 0
@@ -191,6 +192,9 @@ install -m 644 remote.html "$HOME/.local/share/tabit/remote.html"
 # Tabit Chat: the chat page and the code behind it
 install -m 644 chat.html "$HOME/.local/share/tabit/chat.html"
 install -m 644 settings.js "$HOME/.local/share/tabit/settings.js"
+# Knowledge: the notes page
+install -m 644 kb.html "$HOME/.local/share/tabit/kb.html"
+install -m 644 kb.js "$HOME/.local/share/tabit/kb.js"
 install -m 644 tabit_chat.py "$HOME/.local/share/tabit/tabit_chat.py"
 if [ "$HAS_NATIVE_GUI" = "1" ] && is_elf "$NATIVE_DIR/tabit-tabs"; then
     install -m 755 "$NATIVE_DIR/tabit-tabs" "$HOME/.local/bin/tabit-tabs"
