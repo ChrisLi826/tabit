@@ -9,7 +9,7 @@
 #   ./install.sh --uninstall  remove tabit
 set -e
 cd "$(dirname "$0")"
-[ "$(uname)" = Darwin ] && exec ./install-mac.sh "$@"
+[ "$(uname)" = Darwin ] && exec bash ./install-mac.sh "$@"
 
 if [ "$1" = "--uninstall" ]; then
     rm -f "$HOME/.local/bin/tabit" "$HOME/.local/bin/tabit.bin" \

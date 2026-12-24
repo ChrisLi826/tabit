@@ -54,6 +54,11 @@ if ! file ./tabit 2> /dev/null | grep -q Mach-O; then
         cargo build --release --manifest-path rust/Cargo.toml --workspace
     fi
 fi
+if [ $from = . ]; then
+    # a browser marks what it saves, and a Mac does not start a marked
+    # program that has no paid Apple signature: you ran this to install it
+    xattr -d com.apple.quarantine tabit tty_shim tabit-tabs grok_status_hook sudo_askpass 2> /dev/null || true
+fi
 version=$("$from/tabit" --version | sed -n 's/^tabit v\([0-9.]*\).*/\1/p')
 
 mkdir -p "$bin" "$share" "$HOME/Applications"
@@ -84,6 +89,7 @@ cat > "$new/Info.plist" << PLIST
 </dict>
 </plist>
 PLIST
+xattr -cr "$work/tabit.app"
 codesign --force --sign - "$work/tabit.app"
 rm -rf "$app"
 mv "$work/tabit.app" "$app"

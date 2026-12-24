@@ -55,7 +55,10 @@ jobs:
       - name: Install tabit.app and open it
         if: always()
         continue-on-error: true
-        run: bash scripts/macos-try-app.sh
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml --workspace
+          bash scripts/package-macos.sh
+          bash scripts/macos-try-app.sh dist/tabit-macos-arm64.tar.gz
 
       - name: Open tabit and use it
         if: always()

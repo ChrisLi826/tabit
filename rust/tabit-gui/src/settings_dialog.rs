@@ -61,8 +61,10 @@ pub fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
 
 pub fn check_latest_for_channel(channel_str: &str) -> Result<Option<(ReleaseInfo, Option<String>)>, String> {
     if cfg!(target_os = "macos") {
-        // the releases hold a Linux program only: never offer it here
-        return Err("tabit cannot update itself on a Mac yet.".into());
+        // the steps after this one install the Linux program
+        return Err("tabit cannot update itself on a Mac yet. Get the new version from \
+            https://github.com/ChrisLi826/tabit/releases and run its install.sh."
+            .into());
     }
     let releases = fetch_github_releases()?;
     let ch = normalize_update_channel(channel_str);
