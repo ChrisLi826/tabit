@@ -7,6 +7,7 @@
 //! every indent count here works on chars, not bytes.
 
 use regex::Regex;
+use tabit_core::agent_status::is_box_top;
 use serde_json::{json, Map, Value};
 
 /// A static regex, built once.
@@ -437,9 +438,7 @@ pub fn screen_dialog_open(lines: &[String]) -> bool {
     if !end.iter().any(|l| !strip(l).is_empty()) {
         return false;
     }
-    // the line above the box may carry the conversation's name: ──── name ─
-    !end.windows(2)
-        .any(|w| re!(r"^\s*─{10,}").is_match(&w[0]) && re!(r"^\s*❯").is_match(&w[1]))
+    !(0..end.len()).any(|i| is_box_top(end, i))
 }
 
 /// True when the box of a Grok tab (its screen's last lines) has text in
@@ -469,7 +468,7 @@ pub fn screen_suggestion(ansi: &str) -> String {
     let plain: Vec<String> = lines.iter().map(|l| sgr.replace_all(l, "").into_owned()).collect();
     let Some(at) = (1..plain.len())
         .rev()
-        .find(|&i| plain[i].starts_with("❯\u{a0}") && plain[i - 1].contains("──"))
+        .find(|&i| plain[i].starts_with("❯\u{a0}") && (plain[i - 1].contains("──") || is_box_top(&plain, i - 1)))
     else {
         return String::new();
     };
@@ -1525,6 +1524,18 @@ mod tests {
         draft.extend(s(&["  a", "  b"]));
         assert!(!screen_dialog_open(&draft)); // a long draft in the box
         assert!(!screen_dialog_open(&[]));
+        // a long name leaves one ─ at each end of the line above the box
+        let long = s(&["  the last reply", "─ Hi, a laptop of mine has its BIOS locked, … ─", "❯\u{a0}", &line40, "  Opus"]);
+        assert!(!screen_dialog_open(&long));
+        // the same line over a list to pick from, with no line under it, is no box
+        assert!(screen_dialog_open(&s(&["─ Pick a model ─", "❯ 1. Opus", "  2. Sonnet", "  Esc to cancel"])));
+    }
+
+    #[test]
+    fn a_guess_is_read_under_a_long_name() {
+        let rule = "─".repeat(40);
+        let ansi = format!("─ a long name … ─\n❯\u{a0}\x1b[2mrun the tests\x1b[0m\n{rule}\n  Opus");
+        assert_eq!(screen_suggestion(&ansi), "run the tests");
     }
 
     // ---- GrokMirrorTest: the screen of test_stop_presses_ctrl_c_once_while_grok_works ----
