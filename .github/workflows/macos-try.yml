@@ -51,7 +51,19 @@ jobs:
         working-directory: rust
         run: cargo build --workspace
 
+      - name: The last words of a program
+        if: always()
+        continue-on-error: true
+        run: |
+          echo "== the released one"
+          curl -fsSL https://github.com/ChrisLi826/tabit/releases/download/v3.1.1.4/tabit-macos-arm64.tar.gz | tar xz -C "$TMPDIR"
+          python3 scripts/macos-try-pty.py "$TMPDIR/tabit-macos-arm64/tty_shim" || true
+          echo "== the new one"
+          python3 scripts/macos-try-pty.py rust/target/debug/tty_shim
+
       - name: The window test
+        if: always()
+        continue-on-error: true
         working-directory: rust
         run: |
           ./target/debug/tabit --version
@@ -63,6 +75,13 @@ jobs:
             echo "  $i: $(($(date +%s) - s)) s"
           done
           echo "window test: $bad of 20 failed"
+          # and without tty_shim, as a tab with a plain command
+          mkdir -p "$TMPDIR/alone" && cp target/debug/tabit "$TMPDIR/alone/"
+          alone=0
+          for i in $(seq 20); do
+            HOME="$TMPDIR/alone" "$TMPDIR/alone/tabit" --smoke-test-layout > /dev/null || alone=$((alone + 1))
+          done
+          echo "window test without tty_shim: $alone of 20 failed"
           [ $bad = 0 ]
 
       - name: Install tabit.app and open it
