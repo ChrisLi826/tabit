@@ -175,11 +175,6 @@ fn run_layout_smoke_test() -> Result<(), String> {
         gtk_container_add(win_p, tp_pty.container);
         gtk_widget_realize(win_p);
         gtk_widget_realize(tp_pty.term.as_ptr());
-        if cfg!(target_os = "macos") {
-            // macOS 26 loses the words of a program in a window that was never
-            // shown; tabit's own is
-            tabit_vte::gtk::gtk_widget_show_all(win_p);
-        }
     }
     tp_pty.term.set_size(80, 24);
     let mut cmd_vec = vec![
@@ -195,9 +190,18 @@ fn run_layout_smoke_test() -> Result<(), String> {
     let started = std::rc::Rc::new(std::cell::RefCell::new("no answer yet".to_string()));
     let tell = std::rc::Rc::clone(&started);
     tp_pty.term.spawn_async(Some("/tmp"), &cmd_vec, &[], move |r| *tell.borrow_mut() = format!("{r:?}"));
+    // the real main loop, as in tabit: stepping through it by hand loses the
+    // words of a short program on a Mac now and then
+    let loop_for = |ms: u32| unsafe {
+        tabit_vte::events::timeout_add(ms, || {
+            tabit_vte::gtk::gtk_main_quit();
+            false
+        });
+        tabit_vte::gtk::gtk_main();
+    };
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < end {
-        settle_vte();
+        loop_for(50);
         if tp_pty
             .term
             .text_range(0, 0, 5, 80)
@@ -208,16 +212,10 @@ fn run_layout_smoke_test() -> Result<(), String> {
     }
     let pty_txt = tp_pty.term.text_range(0, 0, 5, 80).unwrap_or_default();
     if !pty_txt.contains("│測試│正常│") {
-        // did it start, does it still wait to be read, does a real main loop help?
+        // did it start, does it still wait to be read?
         let ps = std::process::Command::new("ps").args(["-axo", "pid,ppid,stat,command"]).output().map(|o| o.stdout).unwrap_or_default();
         let ps: Vec<String> = String::from_utf8_lossy(&ps).lines().filter(|l| l.contains("printf") || l.contains("(sh)") || l.contains("tty_shim")).map(|l| l.chars().take(70).collect()).collect();
-        tabit_vte::events::timeout_add(2000, || {
-            unsafe { tabit_vte::gtk::gtk_main_quit() };
-            false
-        });
-        unsafe { tabit_vte::gtk::gtk_main() };
-        let later = tp_pty.term.text_range(0, 0, 5, 80).unwrap_or_default();
-        return Err(format!("real PTY CJK layout mismatch: {pty_txt:?}; started: {}; programs: {ps:?}; after a real main loop: {later:?}", started.borrow()));
+        return Err(format!("real PTY CJK layout mismatch: {pty_txt:?}; started: {}; programs: {ps:?}", started.borrow()));
     }
     drop(tp_pty);
     unsafe { gtk_widget_destroy(win_p) };

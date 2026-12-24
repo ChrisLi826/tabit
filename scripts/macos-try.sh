@@ -63,17 +63,23 @@ shot ai-tab
 
 # plain commands that end at once: what they said has to stay on the screen
 new_id() { sed -E 's/.*"id":"([^"]+)".*/\1/'; }
-ids=
-for i in $(seq 20); do
-    ids="$ids $(post /api/new '{"kind":"command","command":"printf \"the last words\\n\"","cwd":"~","name":"short"}' | new_id)"
-done
-sleep 4
 empty=0
-for i in $ids; do get "/api/tabs/$i/screen" | grep -q "the last words" || empty=$((empty + 1)); done
-echo "commands that end at once: $empty of 20 with an empty screen"
+opened=0
+for round in $(seq 10); do
+    ids=
+    for i in $(seq 20); do
+        ids="$ids $(post /api/new '{"kind":"command","command":"printf \"the last words\\n\"","cwd":"~","name":"short"}' | new_id)"
+    done
+    sleep 2
+    for i in $ids; do
+        opened=$((opened + 1))
+        get "/api/tabs/$i/screen" | grep -q "the last words" || empty=$((empty + 1))
+    done
+    [ "$round" = 1 ] && shot short-commands
+    for i in $ids; do post "/api/tabs/$i/close" '{}' > /dev/null; done
+done
+echo "commands that end at once: $empty of $opened with an empty screen"
 check "their words stay" test $empty = 0
-shot short-commands
-for i in $ids; do post "/api/tabs/$i/close" '{}' > /dev/null; done
 sleep 1
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"
 
