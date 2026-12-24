@@ -55,7 +55,15 @@ jobs:
         working-directory: rust
         run: |
           ./target/debug/tabit --version
-          ./target/debug/tabit --smoke-test-layout
+          # often: a Mac may lose what a program wrote just before it ended
+          bad=0
+          for i in $(seq 20); do
+            s=$(date +%s)
+            ./target/debug/tabit --smoke-test-layout || bad=$((bad + 1))
+            echo "  $i: $(($(date +%s) - s)) s"
+          done
+          echo "window test: $bad of 20 failed"
+          [ $bad = 0 ]
 
       - name: Install tabit.app and open it
         if: always()

@@ -188,7 +188,9 @@ fn run_layout_smoke_test() -> Result<(), String> {
         cmd_vec = wrapped;
     }
     tp_pty.term.spawn_async(Some("/tmp"), &cmd_vec, &[], |_| {});
-    for _ in 0..8 {
+    // a new Mac looks at a program for a while before it starts it the first time
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < end {
         settle_vte();
         if tp_pty
             .term
