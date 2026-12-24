@@ -164,22 +164,14 @@ pub fn account_remove(d: &AccountDirs, prog: &str, name: &str) {
 }
 
 fn kill_app_servers_under(own: &str) {
-    let me = std::process::id();
-    let Ok(rd) = fs::read_dir("/proc") else { return };
-    for ent in rd.flatten() {
-        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else { continue };
-        if pid == me {
-            continue;
-        }
-        let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-        if !cmd.windows(10).any(|w| w == b"app-server") {
-            continue;
-        }
-        let holds = fs::read_dir(format!("/proc/{pid}/fd"))
-            .map(|fds| fds.flatten().any(|f| fs::read_link(f.path()).is_ok_and(|l| l.to_string_lossy().starts_with(own))))
-            .unwrap_or(false);
-        if holds {
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    use tabit_core::procs;
+    let (me, root) = (std::process::id() as i32, Path::new("/proc"));
+    for pid in procs::pids(root) {
+        if pid != me
+            && procs::cmdline(pid).windows(10).any(|w| w == b"app-server")
+            && procs::fds(root, pid).iter().any(|f| f.target.starts_with(own))
+        {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
 }
@@ -358,8 +350,8 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
         }
     }
     let (mut m, mut s) = (0, 0);
-    let ws = libc::winsize { ws_row: 50, ws_col: 2000, ws_xpixel: 0, ws_ypixel: 0 };
-    if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws) } != 0 {
+    let mut ws = libc::winsize { ws_row: 50, ws_col: 2000, ws_xpixel: 0, ws_ypixel: 0 };
+    if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) } != 0 {
         return Err("no pty for the login".into());
     }
     let prog = crate::ai_launch::prog_of(run).to_string();

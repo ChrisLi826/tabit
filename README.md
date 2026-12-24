@@ -11,9 +11,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
-tabit is a Linux GTK terminal. Shells, serial consoles, SSH, AI agents, tmux
-sessions, notes and files all live in one tab list down the left of one
-window. Tabs sit in colour groups, and every AI tab shows its status.
+tabit is a GTK terminal for Linux, with a trial version for macOS. Shells,
+serial consoles, SSH, AI agents, tmux sessions, notes and files all live in
+one tab list down the left of one window. Tabs sit in colour groups, and every
+AI tab shows its status.
 
 **Remote** lets you talk to your AI tabs from your phone or laptop, as a
 chat, over Tailscale. The same tab list is there too, live, and you can type
@@ -179,7 +180,35 @@ the Python tabit from a checkout.
 
 May ask for your sudo password for apt.
 
+### macOS (trial)
+
+tabit runs on a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer.
+It is new and was tried on a test machine only, so expect rough edges, and
+please [open an issue](https://github.com/ChrisLi826/tabit/issues) when you
+meet one. It needs [Homebrew](https://brew.sh). In Terminal:
+
+```sh
+curl -fL https://github.com/ChrisLi826/tabit/releases/latest/download/tabit-macos-arm64.tar.gz | tar xz
+cd tabit-macos-arm64
+./install.sh      # brew packages + ~/Applications/tabit.app + ~/.local/bin/tabit
+```
+
+Then open **tabit** in the Applications folder of your home folder. The
+Command key does what Ctrl does in tabit's shortcuts.
+
+- To update, run the same lines again: tabit cannot update itself there yet.
+- To remove it: `./install.sh --uninstall`. Your chats and settings stay.
+- The app has no paid Apple signature. If you download the file with a
+  browser, start the installer with `bash install.sh`; it takes the
+  browser's "downloaded" mark off tabit's own programs, so that macOS lets
+  them start.
+- Not on a Mac yet: the Desktop view, the daily tidy of the notes, and
+  starting tabit when you log in.
+- Not tried yet: real AI programs, Remote over Tailscale, serial cables.
+
 ## Requirements
+
+These are for Linux; for a Mac see above.
 
 - Linux with GTK3 + VTE + GtkSourceView 4 (X11 or Wayland). Ready-made
   builds are x86_64 for Ubuntu 22.04 or newer; other machines build with

@@ -12,16 +12,31 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 // ESC [ > 4 ; 2 m (modifyOtherKeys) must pass through untouched.
 const QUERIES: [&[u8]; 4] = [b"\x1b[>0c", b"\x1b[>0q", b"\x1b[>c", b"\x1b[>q"];
 
+/// The numbers that differ from system to system.
+#[cfg(not(target_os = "macos"))]
+mod sys {
+    use super::{c_int, c_ulong};
+    pub const O_NOCTTY: c_int = 0o400;
+    pub const O_NONBLOCK: c_int = 0o4000;
+    pub const TIOCSCTTY: c_ulong = 0x540e;
+    pub const TIOCGWINSZ: c_ulong = 0x5413;
+    pub const TIOCSWINSZ: c_ulong = 0x5414;
+}
+#[cfg(target_os = "macos")]
+mod sys {
+    use super::{c_int, c_ulong};
+    pub const O_NOCTTY: c_int = 0x20000;
+    pub const O_NONBLOCK: c_int = 4;
+    pub const TIOCSCTTY: c_ulong = 0x2000_7461;
+    pub const TIOCGWINSZ: c_ulong = 0x4008_7468;
+    pub const TIOCSWINSZ: c_ulong = 0x8008_7467;
+}
+use sys::*;
+
 const O_RDWR: c_int = 2;
-const O_NOCTTY: c_int = 0o400;
-const O_NONBLOCK: c_int = 0o4000;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
-
 const TCSANOW: c_int = 0;
-const TIOCSCTTY: c_ulong = 0x540e;
-const TIOCGWINSZ: c_ulong = 0x5413;
-const TIOCSWINSZ: c_ulong = 0x5414;
 
 const SIGHUP: c_int = 1;
 const SIGPIPE: c_int = 13;
@@ -46,7 +61,8 @@ struct WinSize {
     ws_ypixel: u16,
 }
 
-#[repr(C)]
+/// Room for the system's own (60 bytes on Linux, 72 on a Mac), aligned for both.
+#[repr(C, align(8))]
 struct Termios([u32; 32]);
 
 #[repr(C)]
@@ -82,6 +98,7 @@ extern "C" {
     fn waitpid(pid: c_int, wstatus: *mut c_int, options: c_int) -> c_int;
     fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
     fn signal(signum: c_int, handler: usize) -> usize;
+    #[cfg_attr(target_os = "macos", link_name = "__error")]
     fn __errno_location() -> *mut c_int;
 }
 

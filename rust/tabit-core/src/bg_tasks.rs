@@ -7,6 +7,7 @@
 //! tests never touch the real ones.
 
 use regex::Regex;
+use crate::procs::{self, pids};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -33,7 +34,8 @@ impl BgEnv {
     pub fn system(uid: u32) -> Self {
         Self {
             proc_root: PathBuf::from("/proc"),
-            claude_tmp: PathBuf::from(format!("/tmp/claude-{uid}")),
+            // on a Mac /tmp is a link, and an open file is told by its real path
+            claude_tmp: PathBuf::from(format!("{}/claude-{uid}", if cfg!(target_os = "macos") { "/private/tmp" } else { "/tmp" })),
         }
     }
 }
@@ -100,7 +102,7 @@ pub fn parse_tcp_listen(text: &str, out: &mut HashMap<String, u16>) {
 pub fn tcp_listen_ports(proc_root: &Path) -> HashMap<String, u16> {
     let mut out = HashMap::new();
     for f in ["net/tcp", "net/tcp6"] {
-        if let Ok(t) = fs::read_to_string(proc_root.join(f)) {
+        if let Some(t) = procs::text(&proc_root.join(f)) {
             parse_tcp_listen(&t, &mut out);
         }
     }
@@ -109,7 +111,7 @@ pub fn tcp_listen_ports(proc_root: &Path) -> HashMap<String, u16> {
 
 /// Parent PID from /proc/<pid>/stat.
 pub fn proc_ppid(proc_root: &Path, pid: i32) -> Option<i32> {
-    let stat = fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
+    let stat = procs::text(&proc_root.join(pid.to_string()).join("stat"))?;
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(1)?.parse().ok()
 }
@@ -129,15 +131,6 @@ pub fn is_descendant(proc_root: &Path, pid: i32, root: i32) -> bool {
     false
 }
 
-fn pids(proc_root: &Path) -> Vec<i32> {
-    let Ok(rd) = fs::read_dir(proc_root) else {
-        return Vec::new();
-    };
-    rd.flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse().ok()))
-        .collect()
-}
-
 /// One /proc scan: live task output files -> holder PIDs, and output files
 /// -> TCP ports their holders (or a child up to 5 levels down) listen on.
 #[derive(Debug, Default)]
@@ -153,15 +146,7 @@ pub fn scan(env: &BgEnv) -> BgScan {
     let mut outs_by_pid: HashMap<i32, HashSet<String>> = HashMap::new();
     let mut sock_holders: Vec<(i32, u16)> = Vec::new();
     for pid in pids(&env.proc_root) {
-        let d = env.proc_root.join(pid.to_string()).join("fd");
-        let Ok(fds) = fs::read_dir(&d) else {
-            continue;
-        };
-        for fd in fds.flatten() {
-            let Ok(t) = fs::read_link(fd.path()) else {
-                continue;
-            };
-            let t = t.to_string_lossy();
+        for procs::Fd { target: t, .. } in procs::fds(&env.proc_root, pid) {
             if t.starts_with(&pre) && t.ends_with(".output") {
                 pids_by_out.entry(t.to_string()).or_default().insert(pid);
                 outs_by_pid.entry(pid).or_default().insert(t.to_string());
@@ -383,17 +368,13 @@ pub fn output_writer_pids(proc_root: &Path, out_path: &str, exclude: i32) -> Has
             continue;
         }
         let base = proc_root.join(pid.to_string());
-        let Ok(fds) = fs::read_dir(base.join("fd")) else {
-            continue;
-        };
         let mut matched = false;
-        for fd in fds.flatten() {
-            if fs::read_link(fd.path()).map(|t| t.to_string_lossy() != out_path).unwrap_or(true) {
+        for procs::Fd { name, target } in procs::fds(proc_root, pid) {
+            if target != out_path {
                 continue;
             }
-            let name = fd.file_name().to_string_lossy().into_owned();
             let mut writer = name == "1" || name == "2";
-            if let Ok(info) = fs::read_to_string(base.join("fdinfo").join(&name)) {
+            if let Some(info) = procs::text(&base.join("fdinfo").join(&name)) {
                 if let Some(v) = info.lines().find_map(|l| l.strip_prefix("flags:")) {
                     if let Ok(f) = u32::from_str_radix(v.trim(), 8) {
                         writer = f & 3 != 0;
@@ -408,7 +389,7 @@ pub fn output_writer_pids(proc_root: &Path, out_path: &str, exclude: i32) -> Has
         if !matched {
             continue;
         }
-        if let Ok(comm) = fs::read_to_string(base.join("comm")) {
+        if let Some(comm) = procs::text(&base.join("comm")) {
             let c = comm.trim().split(':').next().unwrap_or("");
             if PROTECTED_COMMS.contains(&c) {
                 continue;

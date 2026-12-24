@@ -1,5 +1,7 @@
 //! Native `tabit` ELF desktop binary entry point replacing `tabit.py`.
 
+#[cfg(target_os = "macos")]
+mod mac;
 mod accounts;
 mod ai_dialog;
 mod ai_launch;
@@ -372,6 +374,15 @@ fn user_path(path: &str, home: &Path, nvm_dir: &Path) -> Option<String> {
     Some(out)
 }
 
+/// PATH with Homebrew's folders in front: an app opened from the Finder gets
+/// only the system's own, and tmux and git live in Homebrew's.
+#[cfg(any(target_os = "macos", test))]
+fn with_homebrew(path: &str) -> String {
+    let have: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).collect();
+    let brew = ["/opt/homebrew/bin", "/usr/local/bin"].into_iter().filter(|d| !have.contains(d));
+    brew.chain(have.iter().copied()).collect::<Vec<_>>().join(":")
+}
+
 /// Set PATH from `user_path`. Call it before any thread starts.
 fn ensure_user_path() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -385,6 +396,15 @@ fn ensure_user_path() {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".nvm"));
+    #[cfg(target_os = "macos")]
+    let path = {
+        // an app opened from the Finder has no language: tmux and the AIs
+        // would show Chinese as question marks
+        if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|v| std::env::var_os(v).is_none_or(|s| s.is_empty())) {
+            std::env::set_var("LANG", "en_US.UTF-8");
+        }
+        with_homebrew(&path)
+    };
     if let Some(p) = user_path(&path, &home, &nvm_dir) {
         std::env::set_var("PATH", p);
     }
@@ -440,12 +460,9 @@ fn ensure_tmux_path() {
     });
 }
 
-/// Seconds since boot, the clock /proc gives a process's start in.
+/// The clock a process's start is given in.
 fn uptime_s() -> f64 {
-    fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
-        .unwrap_or(0.0)
+    tabit_core::procs::clock()
 }
 
 /// When this tabit (not the pid: a restart execs in place) started. Set on
@@ -454,6 +471,16 @@ static RUN_START_S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
 /// Pids of this process's children, from every thread.
 fn child_pids() -> Vec<i32> {
+    #[cfg(target_os = "macos")]
+    return tabit_core::procs::text(Path::new(&format!("/proc/{0}/task/{0}/children", std::process::id())))
+        .map(|c| c.split_whitespace().filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    child_pids_of_threads()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn child_pids_of_threads() -> Vec<i32> {
     let mut pids = std::collections::BTreeSet::new();
     let Ok(tasks) = fs::read_dir("/proc/self/task") else {
         return Vec::new();
@@ -475,7 +502,7 @@ fn parse_state_start(stat: &str, clk_tck: f64) -> Option<(char, f64)> {
 }
 
 fn proc_state_start(pid: i32) -> Option<(char, f64)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = tabit_core::procs::text(Path::new(&format!("/proc/{pid}/stat")))?;
     let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     parse_state_start(&stat, if tck > 0.0 { tck } else { 100.0 })
 }
@@ -634,7 +661,10 @@ fn show_already_running_dialog() {
 fn main() -> ExitCode {
     // two malloc arenas, not eight a core: what the many short threads
     // free would stay in theirs and never go back to the system
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2)
+    };
     // before anything is spawned: children started later are this run's
     let _ = RUN_START_S.set(uptime_s());
     // first, before anything can spawn and pass them on
@@ -764,6 +794,13 @@ mod tests {
     }
 
     #[test]
+    fn homebrew_comes_first_and_once() {
+        assert_eq!(with_homebrew("/usr/bin:/bin"), "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        assert_eq!(with_homebrew("/usr/bin:/opt/homebrew/bin"), "/usr/local/bin:/usr/bin:/opt/homebrew/bin");
+        assert_eq!(with_homebrew(""), "/opt/homebrew/bin:/usr/local/bin");
+    }
+
+    #[test]
     fn tmux_path_merges_into_running_servers_only() {
         assert_eq!(merged_tmux_path("/usr/bin:/bin", "/h/.local/bin:/usr/bin"), Some("/h/.local/bin:/usr/bin:/bin".into()));
         assert_eq!(merged_tmux_path("/a:/b", "/b::/a"), None);
@@ -810,7 +847,7 @@ mod tests {
     /// A child that has exited and that nothing waits for, like one an
     /// earlier tabit spawned.
     fn zombie() -> std::process::Child {
-        let child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let child = std::process::Command::new("true").spawn().unwrap();
         for _ in 0..200 {
             if proc_state_start(child.id() as i32).is_some_and(|(st, _)| st == 'Z') {
                 return child;

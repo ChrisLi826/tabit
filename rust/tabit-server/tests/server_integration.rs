@@ -547,7 +547,7 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
             .env("TABIT_OWNER", &owner)
             .output()
             .unwrap();
-        assert!(out_list.status.success());
+        assert!(out_list.status.success(), "{}", String::from_utf8_lossy(&out_list.stderr));
         let list_s = String::from_utf8_lossy(&out_list.stdout);
         assert!(list_s.contains("tab-1\tidle\tclaude"));
 
@@ -1251,4 +1251,42 @@ fn a_page_or_poll_that_did_not_change_is_not_sent_again() {
     let t = std::time::Instant::now();
     server.stop();
     assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+}
+
+/// A phone on a slow line: the request comes some time after the connection.
+#[test]
+fn a_client_that_is_slow_to_speak_is_waited_for() {
+    let base = std::env::temp_dir().join(format!("tabit-slow-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let sock = base.join("s.sock");
+    let bridge = MockBridge::new(base.clone());
+    let chat = ChatService::new(bridge.clone(), sock.clone(), "chris".into());
+    let router = Arc::new(AppRouter::new(bridge, chat));
+    let cfg = ServerConfig {
+        unix_sock: Some(sock.clone()),
+        owner: "chris".into(),
+        local_bind: Some("127.0.0.1:0".into()),
+        local_key: "k".into(),
+    };
+    let srv = TabitServer::start(router, cfg).unwrap();
+    let port = srv.local_port.unwrap();
+    let pause = || std::thread::sleep(Duration::from_millis(300));
+    let mut said = String::new();
+    let mut c = UnixStream::connect(&sock).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    pause();
+    c.write_all(b"GET /api/status HTTP/1.1\r\nHost: tabit\r\n").unwrap();
+    pause();
+    c.write_all(b"Tailscale-User-Login: chris\r\nConnection: close\r\n\r\n").unwrap();
+    c.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    let mut said = String::new();
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    pause();
+    c.write_all(format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key=k\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    c.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    srv.stop();
+    let _ = fs::remove_dir_all(&base);
 }

@@ -428,7 +428,7 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
             }
         });
         connect_void(page, "clicked", || {
-            let _ = std::process::Command::new("xdg-open").arg(kb_github::DEVICE_URL).spawn();
+            let _ = std::process::Command::new(crate::ui_util::OPEN).arg(kb_github::DEVICE_URL).spawn();
         });
         connect_void(browse, "clicked", move || {
             let ch = new_file_chooser(ui.win, "Folder for the notes", SELECT_FOLDER, "Use this folder");
@@ -591,7 +591,7 @@ fn log_in() {
                 s.news = "GitHub's page opens in the browser. Log in there and type the code.".into();
             });
             if open {
-                let _ = std::process::Command::new("xdg-open").arg(kb_github::DEVICE_URL).spawn();
+                let _ = std::process::Command::new(crate::ui_util::OPEN).arg(kb_github::DEVICE_URL).spawn();
             }
         };
         match kb_github::login(&r, &gh, &mut on_code, &|| stop.load(Ordering::Acquire)) {

@@ -9,6 +9,25 @@ use tabit_vte::gtk::{
     GTK_RESPONSE_OK, GTK_WIN_POS_CENTER_ON_PARENT,
 };
 
+/// The program that opens an address in the browser.
+pub const OPEN: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    pub fn gtk_window_close(w: *mut c_void);
+    pub fn gtk_window_iconify(w: *mut c_void);
+}
+
+/// Whether a widget is a one-line text box.
+#[cfg(target_os = "macos")]
+pub fn is_entry(w: *mut c_void) -> bool {
+    extern "C" {
+        fn g_type_check_instance_is_a(inst: *mut c_void, t: libc::size_t) -> libc::c_int;
+        fn gtk_entry_get_type() -> libc::size_t;
+    }
+    !w.is_null() && unsafe { g_type_check_instance_is_a(w, gtk_entry_get_type()) } != 0
+}
+
 /// A dialog's own refresh function, kept where its buttons can reach it.
 pub type Refresh = std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>>>;
 pub type RefreshWeak = std::rc::Weak<std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>>>;

@@ -824,13 +824,11 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
             }
         };
         if target.trim().is_empty() {
+            let none_found = format!("No {} found. Plug in a device or type a device path.", crate::session::SERIAL_NAMES);
             let (title, text) = if net {
                 ("Please enter a host", "Host is required for ssh/telnet serial sessions.")
             } else {
-                (
-                    "No serial device selected",
-                    "No /dev/ttyUSB* or /dev/ttyACM* found. Plug in a device or type a device path.",
-                )
+                ("No serial device selected", none_found.as_str())
             };
             crate::ui_util::message(dlg, title, text);
             continue;

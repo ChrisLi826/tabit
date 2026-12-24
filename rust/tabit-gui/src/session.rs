@@ -810,7 +810,7 @@ pub fn term_pager_rows(term: &tabit_vte::VteTerminal) -> i64 {
         return 0;
     }
     let fg = unsafe { libc::tcgetpgrp(vte_pty_get_fd(pty)) };
-    if fg <= 0 || !pager_in_fg(fg, &|p| fs::read_to_string(p).ok()) {
+    if fg <= 0 || !pager_in_fg(fg, &|p| tabit_core::procs::text(Path::new(p))) {
         return 0;
     }
     (term.row_count() as i64).max(1)
@@ -1383,13 +1383,25 @@ pub fn ai_account_of_in(root: &Path, cli: &str) -> Option<String> {
     (home.parent()? == root).then(|| home.file_name()?.to_str().map(str::to_string))?
 }
 
+/// The names of USB serial ports, for people to read.
+pub const SERIAL_NAMES: &str = if cfg!(target_os = "macos") { "/dev/cu.usb*" } else { "/dev/ttyUSB* or /dev/ttyACM*" };
+
+/// A Mac's `cu.` ports, less the ones it always has; `tty.` ones wait for a
+/// signal most cables do not give.
+fn is_serial_name(name: &str, mac: bool) -> bool {
+    if mac {
+        return name.starts_with("cu.") && !["Bluetooth", "debug", "wlan"].iter().any(|n| name[3..].starts_with(n));
+    }
+    name.starts_with("ttyUSB") || name.starts_with("ttyACM")
+}
+
 /// Detect connected USB/ACM serial ports (`/dev/ttyUSB*`, `/dev/ttyACM*`).
 pub fn detect_serial_ports() -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir("/dev") {
         for ent in rd.flatten() {
             if let Some(name) = ent.file_name().to_str() {
-                if name.starts_with("ttyUSB") || name.starts_with("ttyACM") {
+                if is_serial_name(name, cfg!(target_os = "macos")) {
                     out.push(format!("/dev/{name}"));
                 }
             }
@@ -1613,6 +1625,19 @@ fn find_file_containing(dir: &Path, needle: &str, depth: usize) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_ports_by_name() {
+        for n in ["ttyUSB0", "ttyACM1"] {
+            assert!(is_serial_name(n, false) && !is_serial_name(n, true), "{n}");
+        }
+        for n in ["cu.usbserial-A50285BI", "cu.usbmodem1101", "cu.SLAB_USBtoUART"] {
+            assert!(is_serial_name(n, true) && !is_serial_name(n, false), "{n}");
+        }
+        for n in ["tty.usbserial-1", "cu.Bluetooth-Incoming-Port", "cu.debug-console", "cu.wlan-debug", "ttys001", "tty"] {
+            assert!(!is_serial_name(n, true) && !is_serial_name(n, false), "{n}");
+        }
+    }
 
     #[test]
     fn an_unreadable_sessions_file_gives_no_tabs_and_is_kept() {

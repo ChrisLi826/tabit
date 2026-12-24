@@ -305,7 +305,7 @@ impl SetupUi for GtkUi {
     }
 
     fn open_url(&mut self, url: &str) {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new(crate::ui_util::OPEN).arg(url).spawn();
     }
 
     fn tailscale_back_on(&mut self) {

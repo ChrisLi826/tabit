@@ -1254,7 +1254,7 @@ mod tests {
     #[test]
     fn stop_signals_only_writers_below_the_tabs_ai() {
         // real /proc, a temp stand-in for /tmp/claude-<uid>
-        let root = std::env::temp_dir().join(format!("tabit-bgsig-{}-{}", std::process::id(), crate::session::generate_tab_id()));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("tabit-bgsig-{}-{}", std::process::id(), crate::session::generate_tab_id()));
         let env = BgEnv { proc_root: PathBuf::from("/proc"), claude_tmp: root.join("claude") };
         let tasks = env.claude_tmp.join("-p").join("s1").join("tasks");
         fs::create_dir_all(&tasks).unwrap();
