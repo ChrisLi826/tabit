@@ -810,7 +810,7 @@ pub fn term_pager_rows(term: &tabit_vte::VteTerminal) -> i64 {
         return 0;
     }
     let fg = unsafe { libc::tcgetpgrp(vte_pty_get_fd(pty)) };
-    if fg <= 0 || !pager_in_fg(fg, &|p| fs::read_to_string(p).ok()) {
+    if fg <= 0 || !pager_in_fg(fg, &|p| tabit_core::procs::text(Path::new(p))) {
         return 0;
     }
     (term.row_count() as i64).max(1)

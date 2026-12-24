@@ -451,12 +451,9 @@ fn ensure_tmux_path() {
     });
 }
 
-/// Seconds since boot, the clock /proc gives a process's start in.
+/// The clock a process's start is given in.
 fn uptime_s() -> f64 {
-    fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
-        .unwrap_or(0.0)
+    tabit_core::procs::clock()
 }
 
 /// When this tabit (not the pid: a restart execs in place) started. Set on
@@ -465,6 +462,16 @@ static RUN_START_S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
 /// Pids of this process's children, from every thread.
 fn child_pids() -> Vec<i32> {
+    #[cfg(target_os = "macos")]
+    return tabit_core::procs::text(Path::new(&format!("/proc/{0}/task/{0}/children", std::process::id())))
+        .map(|c| c.split_whitespace().filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    child_pids_of_threads()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn child_pids_of_threads() -> Vec<i32> {
     let mut pids = std::collections::BTreeSet::new();
     let Ok(tasks) = fs::read_dir("/proc/self/task") else {
         return Vec::new();
@@ -486,7 +493,7 @@ fn parse_state_start(stat: &str, clk_tck: f64) -> Option<(char, f64)> {
 }
 
 fn proc_state_start(pid: i32) -> Option<(char, f64)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = tabit_core::procs::text(Path::new(&format!("/proc/{pid}/stat")))?;
     let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     parse_state_start(&stat, if tck > 0.0 { tck } else { 100.0 })
 }

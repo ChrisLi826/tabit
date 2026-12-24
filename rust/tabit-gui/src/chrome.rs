@@ -889,10 +889,7 @@ impl TabitApp {
 
 /// The folder a process is in now (Python `_term_cwd`); None for no PID.
 pub fn live_cwd(pid: i32) -> Option<String> {
-    if pid <= 0 {
-        return None;
-    }
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
+    tabit_core::procs::cwd(pid)
 }
 
 /// The folder of a note file (Python `os.path.dirname`); None when it has none.
