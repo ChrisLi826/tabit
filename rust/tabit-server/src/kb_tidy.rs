@@ -205,6 +205,10 @@ fn ai_script(program: &str, who: &Who, path: &str) -> String {
 
 /// Start the script on its own.
 fn start(files: &Files, dir: &Path, program: &str, who: &Who, run: &Now, asked: bool) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        // setsid, flock and timeout are not there
+        return Err("the daily tidy does not work on a Mac yet".into());
+    }
     let (ai, out, code) = (files.f("kb_tidy_ai.sh"), files.f("kb_tidy.out"), files.f("kb_tidy.code"));
     let _ = fs::remove_file(&code);
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
@@ -448,6 +452,7 @@ mod tests {
 
     /// The whole way with a stand-in script and AI, for each kind of program.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the tidy is off there")]
     fn a_run_starts_the_script_and_keeps_its_last_words() {
         let d = scratch("run");
         let (kb, share) = (d.join("kb"), d.clone());

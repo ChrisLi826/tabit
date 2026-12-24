@@ -52,27 +52,10 @@ jobs:
           ./target/debug/tabit --version
           ./target/debug/tabit --smoke-test-layout
 
-      - name: Open tabit and take a picture
+      - name: Open tabit and use it
         if: always()
-        working-directory: rust
-        run: |
-          export HOME=/tmp/h; mkdir -p "$HOME/.local/bin"
-          cp target/debug/tty_shim "$HOME/.local/bin/" || true
-          ./target/debug/tabit --no-remote > ../out/tabit.log 2>&1 &
-          pid=$!
-          sleep 15
-          screencapture -x ../out/window.png || echo "no picture"
-          # Command+T: the "new terminal" window should open
-          osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" \
-                    -e 'delay 1' -e 'tell application "System Events" to keystroke "t" using command down' || echo "no key sent"
-          sleep 2
-          screencapture -x ../out/command-t.png || true
-          ps -o pid,stat,rss,command -p "$pid" || echo "tabit is not running any more"
-          ps -axo pid,ppid,command | grep -E "tabit|tty_shim|tmux" | grep -v grep || true
-          kill "$pid" || true
-          sleep 1
-          tail -40 ../out/tabit.log
-          find "$HOME" -maxdepth 5 -type f | head -40
+        continue-on-error: true
+        run: bash scripts/macos-try.sh
 
       - name: All tests (what is still Linux only shows here)
         if: always()

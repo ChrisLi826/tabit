@@ -395,7 +395,14 @@ fn ensure_user_path() {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".nvm"));
     #[cfg(target_os = "macos")]
-    let path = with_homebrew(&path);
+    let path = {
+        // an app opened from the Finder has no language: tmux and the AIs
+        // would show Chinese as question marks
+        if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|v| std::env::var_os(v).is_none_or(|s| s.is_empty())) {
+            std::env::set_var("LANG", "en_US.UTF-8");
+        }
+        with_homebrew(&path)
+    };
     if let Some(p) = user_path(&path, &home, &nvm_dir) {
         std::env::set_var("PATH", p);
     }
@@ -838,7 +845,7 @@ mod tests {
     /// A child that has exited and that nothing waits for, like one an
     /// earlier tabit spawned.
     fn zombie() -> std::process::Child {
-        let child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let child = std::process::Command::new("true").spawn().unwrap();
         for _ in 0..200 {
             if proc_state_start(child.id() as i32).is_some_and(|(st, _)| st == 'Z') {
                 return child;

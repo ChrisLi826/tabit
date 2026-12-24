@@ -529,7 +529,8 @@ fn the_install_script_goes_through_a_file() {
     };
     std::fs::create_dir_all(&dir).unwrap();
     for t in ["mktemp", "rm", "cat"] {
-        put(t, &format!("exec /usr/bin/{t} \"$@\""));
+        let real = ["/usr/bin", "/bin"].iter().map(|d| format!("{d}/{t}")).find(|p| std::path::Path::new(p).exists()).unwrap();
+        put(t, &format!("exec {real} \"$@\""));
     }
     put("sh", "exec /bin/sh \"$@\"");
     let go = || {

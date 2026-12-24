@@ -1106,6 +1106,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn freeing_a_never_shown_terminal_logs_no_gobject_critical() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
         if !init_gtk() {
@@ -1133,6 +1134,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn a_list_rebuilt_by_listbox_clear_can_select_its_old_row_again() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
         if !init_gtk() {
@@ -1178,6 +1180,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn console_output_cjk_box_ansi_rewrap_and_no_rwx_leak() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
         if !init_gtk() {
