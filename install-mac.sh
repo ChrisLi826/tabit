@@ -47,8 +47,8 @@ if ! command -v brew > /dev/null; then
 tabit needs Homebrew, a free tool that installs programs on a Mac
 (https://brew.sh), and this Mac does not have it. Homebrew's own installer
 can put it here now:
-  - it shows what it will do, then waits for the Return key
   - it asks for your Mac password (nothing shows while you type)
+  - it shows what it will do, then waits for the Return key
   - it may add Apple's Command Line Tools too, so it can take a while
 WORDS
     printf 'Install Homebrew now? [Y/n] '
@@ -61,6 +61,9 @@ WORDS
     fi
     rm -f "$get"
     command -v brew > /dev/null || no_brew
+    # brew asks again before it installs. Here the answer was given above, and
+    # a new Homebrew has nothing of yours that this could change
+    export HOMEBREW_NO_ASK=1
 fi
 need=
 for p in gtk+3 vte3 adwaita-icon-theme librsvg tmux; do

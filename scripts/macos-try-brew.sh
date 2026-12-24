@@ -42,7 +42,8 @@ check "nothing was installed" gone /opt/homebrew
 
 cat > "$HOME/answer.exp" << 'EXPECT'
 # expect answer.exp <what to answer>: gives install.sh a terminal
-set timeout 1500
+# seconds without a new line
+set timeout 240
 spawn ./install.sh
 expect {
     -re {Install Homebrew now} { send "[lindex $argv 0]\r" }
@@ -51,6 +52,8 @@ expect {
 }
 expect {
     -re {Press [^\n]*RETURN} { send "\r"; exp_continue }
+    -re {\[y/n\]} { exit 96 }
+    -re {\n} { exp_continue }
     timeout { exit 97 }
     eof
 }
@@ -73,6 +76,7 @@ echo "it took $(($(date +%s) - start)) seconds"
 check "it ends well (rc $rc)" test $rc = 0
 check "Homebrew's installer could ask" grep -q "Press .*RETURN" "$out/brew-yes.txt"
 check "it did not run without questions" lacks "non-interactive mode" "$out/brew-yes.txt"
+check "it asked no second time" lacks "\[y/n\]" "$out/brew-yes.txt"
 check "brew is there" test -x /opt/homebrew/bin/brew
 check "the app is whole" codesign --verify --strict "$app"
 check "the command runs" "$HOME/.local/bin/tabit" --version
@@ -82,6 +86,6 @@ pid=$(pgrep -f "$app/Contents/MacOS/tabit" | head -1)
 check "the Finder's way opens it (pid $pid)" test -n "$pid"
 screencapture -x "$out/app-new.png" || echo "no picture"
 [ -n "$pid" ] && kill "$pid"
-grep -vE "^(==> (Pouring|Downloading|Fetching)|#|🍺)" "$out/brew-yes.txt" | tail -25
+tail -12 "$out/brew-yes.txt"
 [ $bad = 0 ] && echo "all ok"
 exit $bad
