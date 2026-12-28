@@ -355,6 +355,9 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
     if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) } != 0 {
         return Err("no pty for the login".into());
     }
+    // the login must not hold tabit's side open: when that one closes, also
+    // because tabit ends, the login gets a hang-up
+    unsafe { libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC) };
     let prog = crate::ai_launch::prog_of(run).to_string();
     let args: &[&str] = if prog == "codex" { &["login", "--device-auth"] } else { &["auth", "login"] };
     let dup = |fd: i32| unsafe { Stdio::from(fs::File::from_raw_fd(libc::dup(fd))) };
@@ -370,6 +373,7 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
             Ok(())
         });
     }
@@ -854,6 +858,13 @@ mod tests {
             false
         };
         assert!(wait("waiting"));
+        // tabit's end closes its side of the pty: that must end the login too
+        let pid = slot.lock().unwrap().as_ref().unwrap().child.as_ref().unwrap().id() as i32;
+        let fds = tabit_core::procs::fds(Path::new("/proc"), pid);
+        assert!(!fds.iter().any(|f| f.target.contains("ptmx")), "the login holds tabit's side open: {fds:?}");
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
+        let tty = Command::new("ps").args(["-o", "tty=", "-p", &pid.to_string()]).output().unwrap().stdout;
+        assert!(!String::from_utf8_lossy(&tty).trim().starts_with('?'), "the pty is not its terminal: no hang-up reaches it");
         assert_eq!(slot.lock().unwrap().as_ref().unwrap().view()["url"], "https://claude.example/oauth?code=1");
         assert_eq!(login_code(&slot, Some(&json!("  "))).0, 400);
         assert_eq!(login_code(&slot, Some(&json!(" ok-123 "))).0, 200);
