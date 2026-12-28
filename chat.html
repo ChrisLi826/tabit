@@ -5517,8 +5517,11 @@ function screenLines(b) {
 function dialogOpen(lines, cli) {
   if (cli === "codex") return lines.filter((l) => l.trim()).slice(-4).some((l) => SCR_OPEN.test(l));
   const end = lines.slice(-40);                 // a long draft pushes the box up
-  // the line above the box may carry the conversation's name: ──── name ─
-  return !end.some((l, i) => /^\s*─{10,}/.test(l) && /^\s*❯/.test(end[i + 1] || ""));
+  // the line above the box may carry the conversation's name: ──── name ─. A
+  // long one leaves a single ─ at each end: then the lower line has to be there
+  const rule = (l) => /^\s*─{10,}/.test(l);
+  return !end.some((l, i) => /^\s*❯/.test(end[i + 1] || "")
+    && (rule(l) || (/^\s*─ .* ─\s*$/.test(l) && end.slice(i + 2).some(rule))));
 }
 let scrTimer = null, scrTab = null, scrCli = "claude", scrUntil = 0, scrSeen = false, scrGone = 0;
 let scrAuto = false;                          // opened by itself for waiting lines, not used yet

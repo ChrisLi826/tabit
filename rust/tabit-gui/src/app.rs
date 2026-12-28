@@ -4893,7 +4893,8 @@ const BOX_STALE_S: f64 = 8.0;
 /// above it (a menu's ❯ 1. Yes has none), up to the next rule.
 fn claude_box_text(tail: &str) -> String {
     let lines: Vec<&str> = tail.trim_end().lines().collect();
-    let Some(at) = (1..lines.len()).rev().find(|&i| lines[i].starts_with('❯') && lines[i - 1].contains("──")) else {
+    let top = |i: usize| lines[i].contains("──") || tabit_core::agent_status::is_box_top(&lines, i);
+    let Some(at) = (1..lines.len()).rev().find(|&i| lines[i].starts_with('❯') && top(i - 1)) else {
         return String::new();
     };
     let mut got = Vec::new();
@@ -6143,6 +6144,8 @@ mod phone_tests {
         // a menu's ❯ has no rule right above it
         assert_eq!(claude_box_text("Do it?\n❯ 1. Yes\n  2. No\n"), "");
         assert_eq!(claude_box_text(""), "");
+        // a long name leaves one ─ at each end of the rule
+        assert_eq!(claude_box_text("● Done.\n─ a long name … ─\n❯ fix the bug\n────────────\n  Opus\n"), "fix the bug");
     }
 
     #[test]

@@ -292,6 +292,7 @@ struct ChatRuntime {
     // wait until the new AI is up, from this time on
     wait_up: Option<Instant>,
     held: Vec<(String, String)>,                // lines waiting on an asleep/waking tab or an open screen
+    held_from: Option<Instant>,                 // lines held before tabit started again were read back then
     waking: Option<Instant>,                    // when a sleeping/exited tab was asked to wake
     switch_at: Option<f64>,                     // epoch secs of last switch_ai so new AI replies aren't flagged replay
     // a headless chat: who sent each message Claude answers now and next, a
@@ -370,8 +371,12 @@ impl ChatService {
         let account_colors = load_account_colors(&chats_dir.join("account-colors.json"));
         let usage = UsageBook::new(chats_dir.clone(), Arc::clone(&bridge));
         let mut rt = HashMap::new();
-        for id in store.chats.keys() {
-            rt.insert(id.clone(), ChatRuntime::new());
+        for (id, chat) in &store.chats {
+            let mut r = ChatRuntime::new();
+            // what waited to go in when tabit ended still waits
+            r.held = chat.meta.get("held").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            r.held_from = (!r.held.is_empty()).then(Instant::now);
+            rt.insert(id.clone(), r);
         }
         Arc::new(Self {
             bridge,
@@ -957,6 +962,25 @@ impl ChatService {
         self.inner.lock().unwrap().rt.get(cid).and_then(|r| r.switch_at)
     }
 
+    /// Keep the lines that wait in the chat's file too, so that they outlive
+    /// a restart. `going` are those about to be typed, still in front.
+    fn keep_held(st: &mut ChatState, cid: &str, going: &[(String, String)]) {
+        let waiting = st.rt.get(cid).map(|r| r.held.as_slice()).unwrap_or_default();
+        let held = [going, waiting].concat();
+        let Some(chat) = st.store.chats.get_mut(cid) else {
+            return;
+        };
+        let now = (!held.is_empty()).then(|| json!(held));
+        if chat.meta.get("held") == now.as_ref() {
+            return;
+        }
+        match now {
+            Some(v) => chat.meta.insert("held".into(), v),
+            None => chat.meta.remove("held"),
+        };
+        let _ = Self::save_meta(&chat.log.dir, &chat.meta);
+    }
+
     /// Flush lines held because the tab's screen modal was open, the tab was
     /// waking, or a startup/update menu was on screen (Python `Chat._send_held`).
     pub fn send_held(&self, cid: &str, tid: &str, cli: &str, status: &str) {
@@ -1005,6 +1029,12 @@ impl ChatService {
         if !matches!(status, "ready" | "idle" | "working" | "background") {
             return;
         }
+        // tabit started just now, and maybe the AI with it: "idle" comes
+        // before it is up
+        let settle = Duration::from_millis(self.handoff_settle_ms.load(Ordering::Relaxed));
+        if self.inner.lock().unwrap().rt.get(cid).and_then(|r| r.held_from).is_some_and(|at| at.elapsed() < settle) {
+            return;
+        }
         if self.screen_open(tid, cli, status) {
             return;
         }
@@ -1016,6 +1046,7 @@ impl ChatService {
             let Some(rt) = st.rt.get_mut(cid) else {
                 return;
             };
+            rt.held_from = None;
             std::mem::take(&mut rt.held)
         };
         for (idx, (key, text)) in held.iter().enumerate() {
@@ -1029,9 +1060,11 @@ impl ChatService {
                     rt.held = rest;
                     rt.live_ver += 1;
                 }
+                Self::keep_held(&mut st, cid, &[]);
                 self.cond.notify_all();
                 return;
             }
+            Self::keep_held(&mut self.inner.lock().unwrap(), cid, &held[idx + 1..]);
         }
         if let Some(rt) = self.inner.lock().unwrap().rt.get_mut(cid) {
             rt.live_ver += 1;
@@ -2340,6 +2373,7 @@ when you have read it.",
                     r.held.push((format!("held-{}", new_hex_id("", 8)), text.clone()));
                     r.wait_up = Some(Instant::now());
                     r.live_ver += 1;
+                    Self::keep_held(&mut st, cid, &[]);
                     true
                 }
                 _ => false,
@@ -3485,6 +3519,7 @@ when you have read it.",
                     }
                     r.live_ver += 1;
                 }
+                Self::keep_held(&mut st, cid, &[]);
                 self.cond.notify_all();
                 return (200, json!({ "ok": true, "held": true }));
             }
@@ -3854,6 +3889,7 @@ when you have read it.",
                 r.pending_handoff = ho;
             }
         }
+        Self::keep_held(&mut st, cid, &[]);
         self.cond.notify_all();
         (200, json!({ "chat": summary }))
     }
@@ -3946,6 +3982,7 @@ when you have read it.",
                 if let Some(i) = rt.held.iter().position(|(k, _)| k == key) {
                     let text = rt.held.remove(i).1;
                     rt.live_ver += 1;
+                    Self::keep_held(state_mut, cid, &[]);
                     self.cond.notify_all();
                     let shown = typed_event(&text).get("text").cloned().unwrap_or_else(|| json!(text));
                     return (200, json!({ "ok": true, "text": shown }));

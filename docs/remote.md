@@ -146,7 +146,8 @@ console, that is a remote shell from your phone.
   screen keeps its own A− / A+. The ⚙ shows even with typing off, and then
   holds only the text size. Then the three AI defaults (tmux, Claude bypass, fresh after
   reopening); Claude accounts, and Codex accounts when Codex is installed,
-  with their login state, **Add**, and **Log in**: for Claude tabit runs
+  with their login state, **Add**, and **Log in** (**Log in again** for one
+  that is logged in: a login can stop working and still look fine): for Claude tabit runs
   `claude auth login` itself, the page shows the login link, and you paste
   the code back; for Codex it runs `codex login --device-auth`, and the page
   shows the link and a one-time code to type on that page; **Check for updates** and **Update now**,
