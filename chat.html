@@ -979,7 +979,7 @@
     animation: wpTurn 2.4s linear var(--ring-off, 0ms) infinite;
   }
   @keyframes wpTurn { to { rotate: 360deg; } }
-  /* turned by the page while Safari scrolls (see turnRings) */
+  /* turned by the page, in Safari with a mouse (see turnRings) */
   body.metro .wp-ring.turn::before { animation: none; rotate: var(--wp-r, 0deg); will-change: rotate; }
   body.metro #plfab.open .wp-ring { display: none; }
   /* thinner on the small squares; a whole pixel, since a half one draws
@@ -3286,33 +3286,31 @@ function usageHtml(list, counts) {
     return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") + ". " : ""}Right-click or hold to change color.${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
   }).join("");
 }
-// Safari hardly moves an animation while anything scrolls. With a mouse, the
-// page turns the rings itself until the scroll ends: 4 of them each frame,
-// taking turns, so more working chats do not cost more.
+// Safari does not keep an animation of its own moving: it stands still while
+// something scrolls, or once nothing on the page changes. With a mouse, the
+// page turns the rings itself, always: RING_MS apart, and each frame while it
+// scrolls. At most 8 rings a turn, taking turns, so the cost has a limit.
 if (CSS.supports("font", "-apple-system-body") && matchMedia("(hover: hover) and (pointer: fine)").matches) {
-  const TURN = 2400, still = matchMedia("(prefers-reduced-motion: reduce)");      // TURN: as in wpTurn
-  let turning = false, at = 0, endTimer = 0;
+  const TURN = 2400, RING_MS = 40, still = matchMedia("(prefers-reduced-motion: reduce)");      // TURN: as in wpTurn
+  const rings = document.getElementsByClassName("wp-ring");      // live: no search each time
+  let at = 0, scrollEnd = 0, framed = false;
   const turnRings = () => {
-    if (!turning) return;
-    const rings = document.querySelectorAll(".wp-ring"), angle = `${(Date.now() % TURN) * 360 / TURN}deg`;
-    for (let n = Math.min(4, rings.length); n--;) {
+    if (document.hidden || still.matches || !rings.length) return;
+    const angle = `${(Date.now() % TURN) * 360 / TURN}deg`;
+    for (let n = Math.min(8, rings.length); n--;) {
       const el = rings[at++ % rings.length];
       el.style.setProperty("--wp-r", angle);
       el.classList.add("turn");
     }
-    requestAnimationFrame(turnRings);
   };
-  const endTurn = () => {
-    turning = false;
-    for (const el of document.querySelectorAll(".wp-ring.turn")) {
-      el.style.setProperty("--ring-off", `-${Date.now() % TURN}ms`);      // goes on from this angle
-      el.classList.remove("turn");
-    }
+  const frame = () => {
+    framed = performance.now() < scrollEnd;
+    if (framed) { turnRings(); requestAnimationFrame(frame); }
   };
+  setInterval(() => { if (!framed) turnRings(); }, RING_MS);
   document.addEventListener("scroll", () => {
-    if (still.matches) return;
-    clearTimeout(endTimer); endTimer = setTimeout(endTurn, 250);
-    if (!turning) { turning = true; turnRings(); }
+    scrollEnd = performance.now() + 250;
+    if (!framed) { framed = true; requestAnimationFrame(frame); }
   }, { capture: true, passive: true });
 }
 let lastCardsKey = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
