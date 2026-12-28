@@ -310,6 +310,20 @@ fn plain_modal_dialog(bottom: &str) -> bool {
         .any(|k| lines[k].trim().ends_with('?'))
 }
 
+/// Is line `i` the top of Claude's message box: a rule, with ❯ on the next
+/// line? The rule may carry the conversation's name (──── name ─), and a
+/// long one leaves a single ─ at each end. That could be any title, so then
+/// the box's lower rule has to be there too.
+pub fn is_box_top<S: AsRef<str>>(lines: &[S], i: usize) -> bool {
+    let rule = |l: &str| l.trim_start().chars().take_while(|&c| c == '─').count() >= 10;
+    if !lines.get(i + 1).is_some_and(|l| l.as_ref().trim_start().starts_with('❯')) {
+        return false;
+    }
+    let top = lines[i].as_ref().trim();
+    rule(top)
+        || top.starts_with("─ ") && top.ends_with(" ─") && lines[i + 2..].iter().any(|l| rule(l.as_ref()))
+}
+
 /// True while a Claude Code question dialog is at the bottom (Python
 /// `dialog_open`): an option under the cursor and the footer under the
 /// options. Narrower than the blocked pack, which also takes the "accept

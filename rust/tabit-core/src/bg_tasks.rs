@@ -421,7 +421,8 @@ pub fn prompt_empty(ansi_lines: &[String]) -> bool {
         })
         .collect();
     let end = &clean[clean.len().saturating_sub(20)..];
-    let seps: Vec<usize> = end.iter().enumerate().filter(|(_, l)| sep_re().is_match(l)).map(|(i, _)| i).collect();
+    let sep = |i: &usize| sep_re().is_match(&end[*i]) || crate::agent_status::is_box_top(end, *i);
+    let seps: Vec<usize> = (0..end.len()).filter(sep).collect();
     if seps.len() < 2 {
         return false;
     }
@@ -678,6 +679,8 @@ mod tests {
         let hint = lines(&format!("{rule}\n❯ \x1b[2mTry \"refactor\"\x1b[0m\n{rule}"));
         assert!(prompt_empty(&hint));
         assert!(!prompt_empty(&lines("no box here")));
+        let named = |typed: &str| lines(&format!("{rule}\nold\n─ a long name … ─\n❯\u{a0}{typed}\n{rule}\n  Opus"));
+        assert!(prompt_empty(&named("")) && !prompt_empty(&named("fix the bug")));
     }
 
     #[test]

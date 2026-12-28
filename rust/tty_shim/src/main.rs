@@ -21,6 +21,7 @@ mod sys {
     pub const TIOCSCTTY: c_ulong = 0x540e;
     pub const TIOCGWINSZ: c_ulong = 0x5413;
     pub const TIOCSWINSZ: c_ulong = 0x5414;
+    pub const SIGCHLD: c_int = 17;
 }
 #[cfg(target_os = "macos")]
 mod sys {
@@ -30,8 +31,14 @@ mod sys {
     pub const TIOCSCTTY: c_ulong = 0x2000_7461;
     pub const TIOCGWINSZ: c_ulong = 0x4008_7468;
     pub const TIOCSWINSZ: c_ulong = 0x8008_7467;
+    pub const SIGCHLD: c_int = 20;
 }
 use sys::*;
+
+/// A Mac throws away what a terminal still holds a moment after the last
+/// program has closed it. Linux keeps it until it is read.
+const DROPS_LAST_WORDS: bool = cfg!(target_os = "macos");
+const WNOHANG: c_int = 1;
 
 const O_RDWR: c_int = 2;
 const F_GETFL: c_int = 3;
@@ -87,6 +94,7 @@ extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn isatty(fd: c_int) -> c_int;
     fn tcgetattr(fd: c_int, termios_p: *mut Termios) -> c_int;
+    fn tcdrain(fd: c_int) -> c_int;
     fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: *const Termios) -> c_int;
     fn cfmakeraw(termios_p: *mut Termios);
     fn fork() -> c_int;
@@ -280,8 +288,13 @@ fn main() {
     }
 
     let mut pipe_fds = [-1 as c_int; 2];
+    // held open until the child has ended and its last words are read
+    let mut held = if DROPS_LAST_WORDS { slave } else { -1 };
+    let mut ended: Option<c_int> = None;
     unsafe {
-        close(slave);
+        if held < 0 {
+            close(slave);
+        }
         if pipe(pipe_fds.as_mut_ptr()) == 0 {
             set_nonblocking(pipe_fds[0]);
             set_nonblocking(pipe_fds[1]);
@@ -290,6 +303,10 @@ fn main() {
         signal(SIGWINCH, on_winch as *const () as usize);
         signal(SIGTERM, on_stop as *const () as usize);
         signal(SIGHUP, on_stop as *const () as usize);
+        if held >= 0 {
+            signal(SIGCHLD, on_winch as *const () as usize);
+            on_winch(0); // it may have ended before this
+        }
     }
 
     let wake_r = pipe_fds[0];
@@ -298,6 +315,20 @@ fn main() {
     let mut buf = [0u8; 65536];
 
     loop {
+        if held >= 0 && ended.is_none() {
+            let mut st: c_int = 0;
+            if unsafe { waitpid(pid, &mut st, WNOHANG) } == pid {
+                ended = Some(st);
+            }
+        }
+        if held >= 0 && ended.is_some() {
+            let mut left = PollFd { fd: master, events: POLLIN, revents: 0 };
+            if unsafe { poll(&mut left, 1, 0) } <= 0 {
+                // all read: from here on as on Linux, until nobody has it open
+                unsafe { close(held) };
+                held = -1;
+            }
+        }
         let mut fds = [
             PollFd { fd: 0, events: POLLIN, revents: 0 },
             PollFd { fd: master, events: POLLIN, revents: 0 },
@@ -369,8 +400,16 @@ fn main() {
         let _ = write_all(1, &hold);
     }
 
-    let mut status: c_int = 0;
+    let mut status: c_int = ended.unwrap_or(0);
     unsafe {
+        if DROPS_LAST_WORDS {
+            if held >= 0 {
+                close(held);
+            }
+            // a child that ends waits until its words are read, and nobody
+            // reads them any more
+            close(master);
+        }
         if wake_r >= 0 {
             close(wake_r);
         }
@@ -378,14 +417,20 @@ fn main() {
             WAKE_WRITE_FD.store(-1, Ordering::Relaxed);
             close(wake_w);
         }
-        kill(pid, SIGHUP);
-        while waitpid(pid, &mut status, 0) < 0 {
-            if last_errno() != EINTR {
-                status = 0;
-                break;
+        if ended.is_none() {
+            kill(pid, SIGHUP);
+            while waitpid(pid, &mut status, 0) < 0 {
+                if last_errno() != EINTR {
+                    status = 0;
+                    break;
+                }
             }
         }
-        close(master);
+        if !DROPS_LAST_WORDS {
+            close(master);
+        } else if !STOP_REQUESTED.load(Ordering::Relaxed) {
+            tcdrain(1); // our own last words
+        }
     }
 
     let sig = status & 0x7f;

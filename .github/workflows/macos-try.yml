@@ -15,8 +15,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # the real Claude, up to its login page: a home folder of its own, so a job
+  # of its own
+  login:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      TMPDIR: /tmp/t
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the window parts and build
+        run: |
+          mkdir -p "$TMPDIR" out
+          brew install gtk+3 vte3 tmux adwaita-icon-theme
+          cd rust && cargo build --workspace
+
+      - name: Log in to an AI account
+        run: bash scripts/macos-try-login.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: macos-login-${{ matrix.os }}
+          path: out
+          retention-days: 7
+
   try:
-    runs-on: macos-15
+    if: ${{ !contains(github.event.head_commit.message, '[login only]') }}
+    # the oldest macOS tabit runs on, and the newest one GitHub has
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -46,11 +86,38 @@ jobs:
         working-directory: rust
         run: cargo build --workspace
 
+      - name: The last words of a program
+        if: always()
+        continue-on-error: true
+        run: |
+          echo "== the released one"
+          curl -fsSL https://github.com/ChrisLi826/tabit/releases/download/v3.1.1.4/tabit-macos-arm64.tar.gz | tar xz -C "$TMPDIR"
+          python3 scripts/macos-try-pty.py "$TMPDIR/tabit-macos-arm64/tty_shim" || true
+          echo "== the new one"
+          python3 scripts/macos-try-pty.py rust/target/debug/tty_shim
+
       - name: The window test
+        if: always()
+        continue-on-error: true
         working-directory: rust
         run: |
           ./target/debug/tabit --version
-          ./target/debug/tabit --smoke-test-layout
+          # often: a Mac may lose what a program wrote just before it ended
+          bad=0
+          for i in $(seq 20); do
+            s=$(date +%s)
+            ./target/debug/tabit --smoke-test-layout || bad=$((bad + 1))
+            echo "  $i: $(($(date +%s) - s)) s"
+          done
+          echo "window test: $bad of 20 failed"
+          # and without tty_shim, as a tab with a plain command
+          mkdir -p "$TMPDIR/alone" && cp target/debug/tabit "$TMPDIR/alone/"
+          alone=0
+          for i in $(seq 20); do
+            HOME="$TMPDIR/alone" "$TMPDIR/alone/tabit" --smoke-test-layout > /dev/null || alone=$((alone + 1))
+          done
+          echo "window test without tty_shim: $alone of 20 failed"
+          [ $bad = 0 ]
 
       - name: Install tabit.app and open it
         if: always()
@@ -82,6 +149,14 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: macos-try
+          name: macos-try-${{ matrix.os }}
           path: out
+          retention-days: 7
+
+      # what the Release workflow would add, for when it finds no free Mac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pack-${{ matrix.os }}
+          path: dist/tabit-macos-arm64.tar.gz*
           retention-days: 7

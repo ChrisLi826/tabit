@@ -2171,29 +2171,22 @@ impl TabitApp {
         // edit icon at the end
         crate::chrome::add_cmd_bar_find(self);
         for qc in &self.commands {
-            let label: String = qc.cmd.chars().take(28).collect();
+            // its key beside it, as on Find
+            let key = if qc.key.is_empty() { String::new() } else { crate::shortcuts::accel_text(&qc.key) };
+            let label = if key.is_empty() { qc.short() } else { format!("{}  ({key})", qc.short()) };
             let btn = unsafe { gtk_button_new_with_label(cstr(&label).as_ptr()) };
-            let tip = format!("{} “{}”", if qc.enter { "runs" } else { "types" }, qc.cmd);
+            let tip = format!("{} “{}”{}", if qc.enter { "runs" } else { "types" }, qc.cmd, if key.is_empty() { key } else { format!(" — {key}") });
             unsafe {
                 tabit_vte::gtk::gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr());
                 gtk_widget_set_can_focus(btn, 0);
                 gtk_box_pack_start(self.cmd_bar, btn, 0, 0, 0);
             }
-            let cmd = qc.cmd.clone();
-            let enter = qc.enter;
+            let qc = qc.clone();
             connect_void(btn, "clicked", move || {
                 GTK_APP.with(|cell| {
                     if let Some(ref rc) = *cell.borrow() {
                         if let Ok(app) = rc.try_borrow() {
-                            if let Some(vte) = app.active_vte() {
-                                let bytes = if enter {
-                                    format!("{cmd}\r")
-                                } else {
-                                    cmd.clone()
-                                };
-                                vte.feed_child(bytes.as_bytes());
-                                app.focus_active_content();
-                            }
+                            app.type_quick(&qc);
                         }
                     }
                 });
@@ -2216,6 +2209,14 @@ impl TabitApp {
             }
         });
         unsafe { gtk_widget_show_all(self.cmd_bar) };
+    }
+
+    /// Type a quick command into the terminal shown, if one is.
+    fn type_quick(&self, qc: &QuickCmd) {
+        if let Some(vte) = self.active_vte() {
+            vte.feed_child(qc.typed().as_bytes());
+            self.focus_active_content();
+        }
     }
 
     /// A key with the Mac's Command key. A text box keeps the ones it knows;
@@ -2248,7 +2249,17 @@ impl TabitApp {
             let Ok(b) = app.try_borrow() else {
                 return false;
             };
-            b.keys.match_action(kv, state).map(str::to_string).or_else(|| b.list_key(kv, state).map(str::to_string))
+            let on_list = b.list_key(kv, state);
+            // before tabit's own: the user chose this key, and an update can
+            // bring a new default that uses it too
+            let quick = if on_list.is_none() { crate::shortcuts::command_for(&b.commands, kv, state) } else { None };
+            if let Some(qc) = quick.filter(|_| b.active_vte().is_some()) {
+                if !crate::chrome::QUICK_HELD.with(|h| h.borrow_mut().repeats(kv, std::time::Instant::now())) {
+                    b.type_quick(qc);
+                }
+                return true;
+            }
+            b.keys.match_action(kv, state).or(on_list).map(str::to_string)
         };
         // a selected group header takes some keys for its group
         if let Some(done) = Self::header_key(app, act.as_deref(), kv, state) {
@@ -4893,7 +4904,8 @@ const BOX_STALE_S: f64 = 8.0;
 /// above it (a menu's ❯ 1. Yes has none), up to the next rule.
 fn claude_box_text(tail: &str) -> String {
     let lines: Vec<&str> = tail.trim_end().lines().collect();
-    let Some(at) = (1..lines.len()).rev().find(|&i| lines[i].starts_with('❯') && lines[i - 1].contains("──")) else {
+    let top = |i: usize| lines[i].contains("──") || tabit_core::agent_status::is_box_top(&lines, i);
+    let Some(at) = (1..lines.len()).rev().find(|&i| lines[i].starts_with('❯') && top(i - 1)) else {
         return String::new();
     };
     let mut got = Vec::new();
@@ -6143,6 +6155,8 @@ mod phone_tests {
         // a menu's ❯ has no rule right above it
         assert_eq!(claude_box_text("Do it?\n❯ 1. Yes\n  2. No\n"), "");
         assert_eq!(claude_box_text(""), "");
+        // a long name leaves one ─ at each end of the rule
+        assert_eq!(claude_box_text("● Done.\n─ a long name … ─\n❯ fix the bug\n────────────\n  Opus\n"), "fix the bug");
     }
 
     #[test]

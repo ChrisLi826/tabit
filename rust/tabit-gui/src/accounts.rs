@@ -178,6 +178,8 @@ fn kill_app_servers_under(own: &str) {
 
 /// Python `_ai_auth_status`: the login of a claude or codex CLI path, in
 /// the shape of `claude auth status` (`loggedIn`, `email`, `subscriptionType`).
+/// A claude.ai login also gets `login`: "ok", "expired" or "unknown", as
+/// Anthropic says; Claude's own answer is only that there is a login.
 pub fn auth_status(d: &AccountDirs, cli: &str) -> Value {
     use tabit_server::usage::fetch;
     if crate::ai_launch::prog_of(cli) == "codex" {
@@ -187,7 +189,20 @@ pub fn auth_status(d: &AccountDirs, cli: &str) -> Value {
         };
         return fetch::codex_auth(&home);
     }
-    fetch::claude_auth(cli)
+    let mut st = fetch::claude_auth(cli);
+    let is = |k: &str, v: Value| st.get(k) == Some(&v);
+    if is("loggedIn", json!(true)) && is("authMethod", json!("claude.ai")) {
+        st["login"] = json!(fetch::claude_login(&claude_dir_of(d, cli)));
+    }
+    st
+}
+
+/// The folder where a Claude CLI path keeps its login.
+fn claude_dir_of(d: &AccountDirs, cli: &str) -> PathBuf {
+    match crate::session::ai_account_of_in(&d.claude_accounts, cli) {
+        Some(a) => d.claude_accounts.join(a).join("config"),
+        None => d.claude_default_dir.clone(),
+    }
 }
 
 /// Python `_remote_admin_state` "accounts": each login of claude (and of
@@ -210,6 +225,7 @@ pub fn accounts_state(d: &AccountDirs, with_codex: bool, auth: &dyn Fn(&str) -> 
                 "loggedIn": st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false),
                 "email": s("email"),
                 "plan": s("subscriptionType"),
+                "login": s("login"),
             }));
         }
     }
@@ -228,7 +244,12 @@ pub fn program_of(w: &tabit_server::kb_curator::Writer) -> Result<String, String
     }
     let run = if w.account.is_empty() { w.cli.clone() } else { crate::session::ai_account_cli(d.root(&w.cli), &w.cli, &w.account)? };
     let own = w.cli == "claude" && !w.account.is_empty();
-    let there = if own { tabit_server::kb_curator::claude_ready(&run) } else { auth_status(&d, &run).get("loggedIn").and_then(|v| v.as_bool()) == Some(true) };
+    let there = if own {
+        tabit_server::kb_curator::claude_ready(&run) && tabit_server::usage::fetch::claude_login(&claude_dir_of(&d, &run)) != "expired"
+    } else {
+        let st = auth_status(&d, &run);
+        st.get("loggedIn") == Some(&json!(true)) && st.get("login") != Some(&json!("expired"))
+    };
     if !there {
         return Err(format!("{} is not logged in. Log in at Settings > AI, or pick another account at Settings > Knowledge.", w.label()));
     }
@@ -313,9 +334,10 @@ pub fn strip_term(text: &str) -> String {
 /// (codex, alone on its line), and the last plain line.
 pub fn read_login_text(job: &mut LoginJob, all: &str, chunk: &str) {
     if job.url.is_empty() {
-        if let Some(i) = all.find("https://") {
-            let url: String = all[i..].chars().take_while(|c| !c.is_whitespace()).collect();
-            job.url = url;
+        // whole only when something follows it: it can come in pieces
+        let url = all.find("https://").and_then(|i| all[i..].split_once(char::is_whitespace));
+        if let Some((url, _)) = url {
+            job.url = url.to_string();
             job.state = "waiting".into();
         }
     }
@@ -354,6 +376,9 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
     if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) } != 0 {
         return Err("no pty for the login".into());
     }
+    // the login must not hold tabit's side open: when that one closes, also
+    // because tabit ends, the login gets a hang-up
+    unsafe { libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC) };
     let prog = crate::ai_launch::prog_of(run).to_string();
     let args: &[&str] = if prog == "codex" { &["login", "--device-auth"] } else { &["auth", "login"] };
     let dup = |fd: i32| unsafe { Stdio::from(fs::File::from_raw_fd(libc::dup(fd))) };
@@ -369,6 +394,7 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
             Ok(())
         });
     }
@@ -398,7 +424,7 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
 
 fn login_read(slot: &LoginSlot, fd: i32) {
     let end = Instant::now() + Duration::from_secs(LOGIN_SECS);
-    let mut all = String::new();
+    let (mut raw, mut all) = (Vec::new(), String::new());
     while Instant::now() < end {
         let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let n = unsafe { libc::poll(&mut pfd, 1, 500) };
@@ -420,10 +446,13 @@ fn login_read(slot: &LoginSlot, fd: i32) {
         if got <= 0 {
             break; // the program closed the pty
         }
-        let text = strip_term(&String::from_utf8_lossy(&buf[..got as usize]));
-        all.push_str(&text);
+        // from the start each time: a read can end inside a terminal escape
+        raw.extend_from_slice(&buf[..got as usize]);
+        let text = strip_term(&String::from_utf8_lossy(&raw));
+        let new = text.strip_prefix(all.as_str()).unwrap_or(&text).to_string();
+        all = text;
         if let Some(j) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.fd == fd) {
-            read_login_text(j, &all, &text);
+            read_login_text(j, &all, &new);
         }
     }
     let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -510,10 +539,16 @@ pub fn login_tab_argv(run: &str) -> Vec<String> {
 pub fn account_row_text(prog: &str, name: &str, st: &Value, many_progs: bool) -> String {
     let who = if st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         let email = st.get("email").and_then(|v| v.as_str()).filter(|e| !e.is_empty()).unwrap_or("logged in");
-        match st.get("subscriptionType").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
+        let mut who = match st.get("subscriptionType").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
             Some(plan) => format!("{email} · {plan}"),
             None => email.to_string(),
+        };
+        match st.get("login").and_then(|v| v.as_str()) {
+            Some("expired") => who += " · login expired",
+            Some("unknown") => who += " · not checked",
+            _ => {}
         }
+        who
     } else {
         "not logged in".to_string()
     };
@@ -606,13 +641,13 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
                     gtk_label_set_ellipsize(l, 3);
                     gtk_box_pack_start(r, l, 1, 1, 0);
                 }
-                if !st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    let b = unsafe { gtk_button_new_with_label(cstr("Log in").as_ptr()) };
-                    let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
-                    let run2 = run.clone();
-                    connect_void(b, "clicked", move || login(&run2, &shown));
-                    unsafe { gtk_box_pack_start(r, b, 0, 0, 0) };
-                }
+                // always there: whether a login still works cannot always be checked
+                let again = st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+                let b = unsafe { gtk_button_new_with_label(cstr(if again { "Log in again" } else { "Log in" }).as_ptr()) };
+                let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
+                let run2 = run.clone();
+                connect_void(b, "clicked", move || login(&run2, &shown));
+                unsafe { gtk_box_pack_start(r, b, 0, 0, 0) };
                 if !name.is_empty() {
                     let b = crate::ui_util::flat_icon_button("user-trash-symbolic", "Remove this account");
                     unsafe { tabit_vte::gtk::gtk_widget_set_can_focus(b, 1) };
@@ -799,13 +834,13 @@ mod tests {
     fn state_lists_each_login() {
         let (root, d) = dirs();
         account_add(&d, "claude", "work").unwrap();
-        let auth = |cli: &str| if cli.ends_with("/work/bin/claude") { json!({"loggedIn": true, "email": "a@b", "subscriptionType": "max"}) } else { json!({}) };
+        let auth = |cli: &str| if cli.ends_with("/work/bin/claude") { json!({"loggedIn": true, "email": "a@b", "subscriptionType": "max", "login": "expired"}) } else { json!({}) };
         let st = accounts_state(&d, false, &auth);
         assert_eq!(
             st,
             [
-                json!({"cli": "claude", "name": "", "loggedIn": false, "email": "", "plan": ""}),
-                json!({"cli": "claude", "name": "work", "loggedIn": true, "email": "a@b", "plan": "max"}),
+                json!({"cli": "claude", "name": "", "loggedIn": false, "email": "", "plan": "", "login": ""}),
+                json!({"cli": "claude", "name": "work", "loggedIn": true, "email": "a@b", "plan": "max", "login": "expired"}),
             ]
         );
         assert_eq!(accounts_state(&d, true, &auth).len(), 3);
@@ -816,6 +851,8 @@ mod tests {
     fn login_text_gives_link_code_and_message() {
         assert_eq!(strip_term("\x1b[1;32mhi\x1b[0m\r\n\x1b]0;title\x07x"), "hi\nx");
         let mut j = LoginJob { cli: "codex".into(), account: "".into(), state: "starting".into(), url: "".into(), code: "".into(), msg: "".into(), fd: -1, child: None };
+        read_login_text(&mut j, "Open https://auth.exam", "Open https://auth.exam");
+        assert_eq!((j.url.as_str(), j.state.as_str()), ("", "starting"), "half a link is no link");
         let text = "Open https://auth.example/device?x=1 in a browser\n   ABCD-12345  \nWaiting for you\n";
         read_login_text(&mut j, text, text);
         assert_eq!((j.url.as_str(), j.code.as_str(), j.state.as_str(), j.msg.as_str()), ("https://auth.example/device?x=1", "ABCD-12345", "waiting", "Waiting for you"));
@@ -824,6 +861,10 @@ mod tests {
         let st = json!({"loggedIn": true, "email": "a@b", "subscriptionType": "pro"});
         assert_eq!(account_row_text("codex", "w", &st, true), "Codex · w — a@b · pro");
         assert_eq!(account_row_text("claude", "", &json!({}), false), "Default — not logged in");
+        for (login, end) in [("ok", ""), ("expired", " · login expired"), ("unknown", " · not checked")] {
+            let st = json!({"loggedIn": true, "email": "a@b", "subscriptionType": "pro", "login": login});
+            assert_eq!(account_row_text("claude", "", &st, false), format!("Default — a@b · pro{end}"));
+        }
     }
 
     /// The whole phone login with a fake claude: the link reaches the job,
@@ -833,7 +874,7 @@ mod tests {
         let (root, d) = dirs();
         let fake = root.join("bin/claude");
         fs::create_dir_all(fake.parent().unwrap()).unwrap();
-        fs::write(&fake, "#!/bin/sh\n[ \"$1 $2\" = 'auth login' ] || exit 3\n[ -t 0 ] || exit 4\necho 'Browser: https://claude.example/oauth?code=1'\nprintf 'Paste code here: '\nread c\n[ \"$c\" = 'ok-123' ] && echo 'Login successful' && exit 0\nexit 5\n").unwrap();
+        fs::write(&fake, "#!/bin/sh\n[ \"$1 $2\" = 'auth login' ] || exit 3\n[ -t 0 ] || exit 4\nprintf '\\033]8;;https://claude.example/oa'\nsleep 0.3\nprintf 'uth?code=1\\007https://claude.example/oa'\nsleep 0.3\nprintf 'uth?code=1\\033]8;;\\007\\n'\nprintf 'Paste code here: '\nread c\n[ \"$c\" = 'ok-123' ] && echo 'Login successful' && exit 0\nexit 5\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
         let slot: LoginSlot = Arc::new(Mutex::new(None));
         assert_eq!(login_code(&slot, Some(&json!("x"))).0, 409);
@@ -848,6 +889,13 @@ mod tests {
             false
         };
         assert!(wait("waiting"));
+        // tabit's end closes its side of the pty: that must end the login too
+        let pid = slot.lock().unwrap().as_ref().unwrap().child.as_ref().unwrap().id() as i32;
+        let fds = tabit_core::procs::fds(Path::new("/proc"), pid);
+        assert!(!fds.iter().any(|f| f.target.contains("ptmx")), "the login holds tabit's side open: {fds:?}");
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
+        let tty = Command::new("ps").args(["-o", "tty=", "-p", &pid.to_string()]).output().unwrap().stdout;
+        assert!(!String::from_utf8_lossy(&tty).trim().starts_with('?'), "the pty is not its terminal: no hang-up reaches it");
         assert_eq!(slot.lock().unwrap().as_ref().unwrap().view()["url"], "https://claude.example/oauth?code=1");
         assert_eq!(login_code(&slot, Some(&json!("  "))).0, 400);
         assert_eq!(login_code(&slot, Some(&json!(" ok-123 "))).0, 200);

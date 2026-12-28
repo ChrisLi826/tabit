@@ -265,6 +265,7 @@ fn install_scroll_to_selected(listbox: *mut c_void) {
 /// Key release and focus loss can end a Ctrl+Tab gesture.
 fn install_dwell_events(win: *mut c_void) {
     tabit_vte::events::connect_event(win, "key-release-event", |ev| {
+        QUICK_HELD.with(|h| h.borrow_mut().let_go());
         let bit = mod_key_bit(tabit_vte::gtk::event_key(ev).0);
         if bit != 0 {
             if let Some(app) = app_rc() {
@@ -280,6 +281,7 @@ fn install_dwell_events(win: *mut c_void) {
         false
     });
     tabit_vte::events::connect_event(win, "focus-out-event", |_| {
+        QUICK_HELD.with(|h| h.borrow_mut().let_go());
         if let Some(app) = app_rc() {
             if let Ok(mut m) = app.try_borrow_mut() {
                 let live = m.live_ids();
@@ -337,7 +339,7 @@ pub fn edit_commands(cmds: &mut Vec<QuickCmd>, op: CmdEdit) {
         CmdEdit::Add(cmd, enter) => {
             let cmd = cmd.trim().to_string();
             if !cmd.is_empty() {
-                cmds.push(QuickCmd { cmd, enter });
+                cmds.push(QuickCmd { cmd, enter, key: String::new() });
             }
         }
         CmdEdit::Change(i, cmd) => {
@@ -349,6 +351,11 @@ pub fn edit_commands(cmds: &mut Vec<QuickCmd>, op: CmdEdit) {
         CmdEdit::ToggleEnter(i) => {
             if let Some(c) = cmds.get_mut(i) {
                 c.enter = !c.enter;
+            }
+        }
+        CmdEdit::Key(i, key) => {
+            if let Some(c) = cmds.get_mut(i) {
+                c.key = key;
             }
         }
         CmdEdit::Delete(i) => {
@@ -363,6 +370,7 @@ pub enum CmdEdit {
     Add(String, bool),
     Change(usize, String),
     ToggleEnter(usize),
+    Key(usize, String),
     Delete(usize),
 }
 
@@ -374,8 +382,20 @@ fn apply_cmd_edit(app: &Rc<RefCell<TabitApp>>, op: CmdEdit) {
     }
 }
 
+const KEY_HINT: &str = "Set key: click it, then press the keys. Backspace takes the key away, Esc cancels.";
+
+/// The line under the quick commands: what to do, dim, or what is wrong with
+/// the keys just pressed, in plain sight.
+fn say_key_hint(hint: *mut c_void, wrong: Option<&str>) {
+    unsafe { gtk_label_set_text(hint, cstr(wrong.unwrap_or(KEY_HINT)).as_ptr()) };
+    match wrong {
+        Some(_) => tabit_vte::gtk::remove_class(hint, "session-sub"),
+        None => add_class(hint, "session-sub"),
+    }
+}
+
 /// Python `_on_edit_commands`: the quick command list with edit and
-/// delete per row, and a row to add one.
+/// delete per row, and a row to add one. Rust only: a shortcut per row.
 pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
     let Ok(win) = app.try_borrow().map(|b| b.win) else {
         return;
@@ -408,10 +428,22 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
         gtk_box_pack_start(area, crate::ui_util::ffi::gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), 0, 0, 0);
         gtk_box_pack_start(area, add_row, 0, 0, 0);
     }
+    let hint = crate::ui_util::hint_label(KEY_HINT);
+    unsafe {
+        crate::ui_util::ffi::gtk_label_set_line_wrap(hint, 1);
+        crate::ui_util::ffi::gtk_label_set_max_width_chars(hint, 60);
+        gtk_box_pack_start(area, hint, 0, 0, 0);
+    }
+    // the row whose key is being chosen, with its button and what it said
+    type Waiting = Option<(usize, *mut c_void, String)>;
+    let waiting: Rc<RefCell<Waiting>> = Rc::new(RefCell::new(None));
     let refresh: crate::ui_util::Refresh = Rc::new(RefCell::new(None));
     let weak = Rc::downgrade(&refresh);
     let app_r = Rc::clone(app);
+    let wait_r = Rc::clone(&waiting);
     let refresh_fn: Rc<dyn Fn()> = Rc::new(move || {
+        *wait_r.borrow_mut() = None; // its button goes away here
+        say_key_hint(hint, None);
         container_clear(list);
         let cmds = app_r.try_borrow().map(|b| b.commands.clone()).unwrap_or_default();
         if cmds.is_empty() {
@@ -424,6 +456,8 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
             // Python shows a dim "↵ Enter" tag and a trash button; here the
             // tag is a flat button (click switches it) and a flat pencil edits
             let tag = unsafe { gtk_button_new_with_label(cstr(if c.enter { "\u{21b5} Enter" } else { "no Enter" }).as_ptr()) };
+            let key_text = if c.key.is_empty() { "Set key".to_string() } else { crate::shortcuts::accel_text(&c.key) };
+            let key = unsafe { gtk_button_new_with_label(cstr(&key_text).as_ptr()) };
             let ed = crate::ui_util::flat_icon_button("document-edit-symbolic", "Edit");
             let del = crate::ui_util::flat_icon_button("user-trash-symbolic", "Delete");
             unsafe {
@@ -433,8 +467,12 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
                 gtk_widget_set_can_focus(tag, 0);
                 add_class(tag, "session-sub");
                 gtk_widget_set_tooltip_text(tag, cstr("Click to switch").as_ptr());
+                crate::ui_util::ffi::gtk_button_set_relief(key, crate::ui_util::ffi::GTK_RELIEF_NONE);
+                gtk_widget_set_can_focus(key, 0);
+                add_class(key, "session-sub");
+                gtk_widget_set_tooltip_text(key, cstr("Shortcut: click, then press the keys").as_ptr());
                 gtk_box_pack_start(r, nl, 1, 1, 0);
-                for b in [tag, ed, del] {
+                for b in [key, tag, ed, del] {
                     gtk_box_pack_start(r, b, 0, 0, 0);
                 }
                 gtk_box_pack_start(list, r, 0, 0, 0);
@@ -444,6 +482,17 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
                     f();
                 }
             };
+            let wait_k = Rc::clone(&wait_r);
+            connect_void(key, "clicked", move || {
+                let before = wait_k.borrow_mut().replace((i, key, key_text.clone()));
+                unsafe {
+                    if let Some((_, b, said)) = before {
+                        tabit_vte::gtk::gtk_button_set_label(b, cstr(&said).as_ptr());
+                    }
+                    tabit_vte::gtk::gtk_button_set_label(key, c"Press the keys\u{2026}".as_ptr());
+                }
+                say_key_hint(hint, None);
+            });
             let (a1, w1) = (Rc::clone(&app_r), weak.clone());
             connect_void(tag, "clicked", move || {
                 apply_cmd_edit(&a1, CmdEdit::ToggleEnter(i));
@@ -465,6 +514,36 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
         unsafe { gtk_widget_show_all(list) };
     });
     *refresh.borrow_mut() = Some(Rc::clone(&refresh_fn));
+    let (app_k, rf_k) = (Rc::clone(app), Rc::clone(&refresh_fn));
+    tabit_vte::events::connect_event(dlg, "key-press-event", move |ev| {
+        use crate::shortcuts::{accel_text, key_holder, parse_accel, pick, Pick};
+        let Some(i) = waiting.borrow().as_ref().map(|w| w.0) else {
+            return false; // no key is being chosen
+        };
+        let (kv, state) = tabit_vte::gtk::event_key(ev);
+        match pick(kv, state) {
+            Pick::Wait => {}
+            Pick::Bare => say_key_hint(hint, Some("That key is for typing. Hold Ctrl or Alt with it, or take an F key.")),
+            Pick::Cancel => rf_k(),
+            Pick::Off | Pick::Default => {
+                apply_cmd_edit(&app_k, CmdEdit::Key(i, String::new()));
+                rf_k();
+            }
+            Pick::Key(name) => {
+                let held = match (parse_accel(&name), app_k.try_borrow()) {
+                    (Some(a), Ok(m)) => key_holder(&m.keys, &m.commands, i, a),
+                    _ => Some("something else".into()),
+                };
+                if let Some(who) = held {
+                    say_key_hint(hint, Some(&format!("{} is taken by {who}. Press other keys, or Esc.", accel_text(&name))));
+                } else {
+                    apply_cmd_edit(&app_k, CmdEdit::Key(i, name));
+                    rf_k();
+                }
+            }
+        }
+        true
+    });
     let app_a = Rc::clone(app);
     let rf = Rc::clone(&refresh_fn);
     let do_add = Rc::new(move || unsafe {
@@ -494,6 +573,8 @@ thread_local! {
     static APP: RefCell<std::rc::Weak<RefCell<TabitApp>>> = const { RefCell::new(std::rc::Weak::new()) };
     /// True while `select_row_quietly` selects a row.
     static QUIET_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The key of the quick command that ran last, while it is held down.
+    pub(crate) static QUICK_HELD: RefCell<crate::shortcuts::Held> = RefCell::default();
 }
 
 /// Select a row without scrolling it into view: for a rebuilt list that
@@ -938,10 +1019,13 @@ mod tests {
         assert_eq!(v[1].cmd, "make test");
         edit_commands(&mut v, CmdEdit::ToggleEnter(1));
         assert!(v[1].enter);
+        edit_commands(&mut v, CmdEdit::Key(1, "<Primary><Alt>1".into()));
+        edit_commands(&mut v, CmdEdit::Key(7, "F5".into()));
+        edit_commands(&mut v, CmdEdit::Change(1, "make all".into()));
         edit_commands(&mut v, CmdEdit::Delete(0));
         edit_commands(&mut v, CmdEdit::Delete(5));
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].cmd, "make test");
+        assert_eq!((v[0].cmd.as_str(), v[0].key.as_str()), ("make all", "<Primary><Alt>1"), "the key goes with its command");
     }
 
     #[test]
