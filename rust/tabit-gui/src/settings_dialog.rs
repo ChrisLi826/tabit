@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use tabit_core::config::{config_dir, load_settings, save_settings};
 use tabit_core::version::{
-    asset_name_of_url, normalize_update_channel, parse_release_version, pick_checksum_asset, pick_release_asset,
-    select_channel_releases, sha256_for, ReleaseInfo, UpdateChannel, CHECKSUM_ASSET_NAME,
+    asset_name_of_url, checksum_name_for, normalize_update_channel, parse_release_version, pick_mac_asset, pick_release_asset,
+    select_channel_releases, sha256_for, trusted_asset, ReleaseInfo, UpdateChannel,
     TRUSTED_RELEASE_PREFIX, TRUSTED_TARBALL_PREFIX,
 };
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
@@ -60,20 +60,24 @@ pub fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
 }
 
 pub fn check_latest_for_channel(channel_str: &str) -> Result<Option<(ReleaseInfo, Option<String>)>, String> {
-    if cfg!(target_os = "macos") {
-        // the steps after this one install the Linux program
-        return Err("tabit cannot update itself on a Mac yet. Get the new version from \
-            https://github.com/ChrisLi826/tabit/releases and run its install.sh."
-            .into());
+    let mac = cfg!(target_os = "macos");
+    let ch = normalize_update_channel(channel_str);
+    if mac && ch == UpdateChannel::Python {
+        return Err("tabit 2 does not run on a Mac: pick another release channel".into());
     }
     let releases = fetch_github_releases()?;
-    let ch = normalize_update_channel(channel_str);
-    let kept = select_channel_releases(&releases, ch);
+    let mut kept = select_channel_releases(&releases, ch);
+    let pick = if mac { pick_mac_asset } else { pick_release_asset };
+    let arch = machine_arch();
+    if mac {
+        // a release can be out without its Mac pack: then the one before it
+        kept.retain(|r| pick(r, &arch).is_some());
+    }
     let Some(mut best) = kept.first().cloned() else {
         return Ok(None);
     };
     best.body = combined_notes(&kept, tabit_core::version::APP_VERSION, ch);
-    let asset = pick_release_asset(&best, &machine_arch());
+    let asset = pick(&best, &arch);
     Ok(Some((best, asset)))
 }
 
@@ -244,9 +248,11 @@ pub fn extract_tarball(tgz: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Copy the installed binary to `<name>.bak` beside it before an update
-/// replaces it. Ok(None) when there is nothing installed yet.
+/// replaces it. Ok(None) when there is nothing installed yet, and on a Mac:
+/// there it is a link into tabit.app, writing through it would break the
+/// app's signature, and install-mac.sh puts the old app back by itself.
 pub fn backup_binary(bin: &Path) -> std::io::Result<Option<PathBuf>> {
-    if !bin.is_file() {
+    if !bin.is_file() || (cfg!(target_os = "macos") && bin.is_symlink()) {
         return Ok(None);
     }
     let name = bin
@@ -304,11 +310,9 @@ pub fn plan_release_upgrade(
         let name = asset_name_of_url(url)
             .ok_or_else(|| "release asset has no file name".to_string())?
             .to_string();
-        let Some(sums_url) = pick_checksum_asset(release) else {
-            return Err(format!(
-                "release {} has no {CHECKSUM_ASSET_NAME} file: refusing to install an unverified binary",
-                release.tag_name
-            ));
+        let sums = checksum_name_for(&name);
+        let Some(sums_url) = trusted_asset(release, &sums) else {
+            return Err(format!("release {} has no {sums} file: refusing to install an unverified binary", release.tag_name));
         };
         return Ok(UpdatePlan::Native { url: url.to_string(), name, sums_url });
     }
@@ -444,12 +448,13 @@ fn install_release(
         UpdatePlan::Native { url, name, sums_url } => {
             progress(&format!("Downloading {name}..."));
             fetch(url, &tgz, None)?;
-            progress(&format!("Checking {CHECKSUM_ASSET_NAME}..."));
-            let sums_path = tmp.join(CHECKSUM_ASSET_NAME);
+            let sums_name = checksum_name_for(name);
+            progress(&format!("Checking {sums_name}..."));
+            let sums_path = tmp.join(&sums_name);
             fetch(sums_url, &sums_path, Some(1 << 20))?;
             let sums = fs::read_to_string(&sums_path).map_err(|e| e.to_string())?;
             let want = sha256_for(&sums, name)
-                .ok_or_else(|| format!("{CHECKSUM_ASSET_NAME} does not list {name}: refusing to install"))?;
+                .ok_or_else(|| format!("{sums_name} does not list {name}: refusing to install"))?;
             let got = sha256_file(&tgz)?;
             if got != want {
                 return Err(format!("checksum mismatch for {name}: refusing to install"));
@@ -529,7 +534,8 @@ fn install_release(
             let _ = fs::copy(b, bin);
         }
         let code = status.code().map_or_else(|| "a signal".to_string(), |c| c.to_string());
-        return Err(format!("install.sh failed with exit code {code} (password cancelled or apt error?)"));
+        let hint = if cfg!(target_os = "macos") { "" } else { " (password cancelled or apt error?)" };
+        return Err(format!("install.sh failed with exit code {code}{hint}"));
     }
     Ok(match backup {
         Some(b) => format!("Installed {tag} (previous binary kept as {})", b.display()),
@@ -1631,7 +1637,7 @@ mod tests {
             &|m| lines.borrow_mut().push(m.to_string()),
         )
         .unwrap_err();
-        assert_eq!(err, "install.sh failed with exit code 3 (password cancelled or apt error?)");
+        assert!(err.starts_with("install.sh failed with exit code 3"), "{err}");
         // the script's own output reaches the log, errors included
         assert_eq!(lines.borrow().last().map(String::as_str), Some("nope"));
         assert_eq!(fs::read_to_string(&bin).unwrap(), "old");
@@ -1668,6 +1674,46 @@ mod tests {
                 "Running install.sh...".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn the_mac_pack_needs_its_own_checksum_file() {
+        let at = |n: &str| format!("https://github.com/ChrisLi826/tabit/releases/download/v3.1.1.5/{n}");
+        let (pack, sum) = ("tabit-macos-arm64.tar.gz", "tabit-macos-arm64.tar.gz.sha256");
+        let plan = |names: &[&str]| {
+            let urls: Vec<String> = names.iter().map(|n| at(n)).collect();
+            let assets: Vec<(&str, &str)> = names.iter().copied().zip(urls.iter().map(String::as_str)).collect();
+            plan_release_upgrade(&rel("", &assets), Some(&at(pack)), UpdateChannel::Stable)
+        };
+        assert_eq!(plan(&[pack, sum, "SHA256SUMS"]).unwrap(), UpdatePlan::Native { url: at(pack), name: pack.into(), sums_url: at(sum) });
+        assert!(plan(&[pack, "SHA256SUMS"]).unwrap_err().contains("has no tabit-macos-arm64.tar.gz.sha256"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_update_never_writes_into_the_app() {
+        let work = PrivateTempDir::new_in(&std::env::temp_dir(), "tabit-inst-work").unwrap();
+        let (app, bin) = (work.path().join("in-the-app"), work.path().join("tabit"));
+        fs::write(&app, "signed").unwrap();
+        std::os::unix::fs::symlink(&app, &bin).unwrap();
+        assert_eq!(backup_binary(&bin).unwrap(), None);
+        assert!(!work.path().join("tabit.bak").exists());
+    }
+
+    /// The whole update from GitHub into the home folder it is given:
+    /// HOME=/tmp/some-new-folder cargo test -p tabit-gui real_update -- --ignored
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "asks GitHub and installs into $HOME"]
+    fn real_update_on_a_mac() {
+        let home = std::env::var("HOME").unwrap();
+        assert!(!home.starts_with("/Users/"), "give it a home folder of its own");
+        let (rel, url) = check_latest_for_channel("stable").unwrap().expect("a release with a Mac pack");
+        let said = run_release_upgrade(&rel, url.as_deref(), UpdateChannel::Stable, &|l| println!("  {l}")).unwrap();
+        println!("{said}");
+        let out = Command::new(format!("{home}/.local/bin/tabit")).arg("--version").output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains(&rel.tag_name), "{out}");
     }
 
     #[test]

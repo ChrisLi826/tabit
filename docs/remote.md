@@ -154,8 +154,8 @@ console, that is a remote shell from your phone.
   the code back; for Codex it runs `codex login --device-auth`, and the page
   shows the link and a one-time code to type on that page; **Check for updates** and **Update now**,
   which restarts tabit when it is done; and **Restart tabit**. Tabs outside
-  tmux close on a restart; tmux tabs keep running. An update needs sudo
-  without a password, and a restart or an update waits until no note has
+  tmux close on a restart; tmux tabs keep running. On Linux an update
+  needs sudo without a password, and a restart or an update waits until no note has
   unsaved changes: their questions would open on a desk nobody is at.
   *Remote access* and *Allow typing* can only be switched in tabit's own
   Settings: off by mistake, the phone could not turn them on again. *Allow

@@ -4510,7 +4510,8 @@ fn remote_update_precheck(body: &Value) -> Option<(u16, Value)> {
         return Some((409, json!({ "error": "an update is running already" })));
     }
     let check = update_check_reply(tabit_core::version::APP_VERSION, &ch, check_latest_for_channel(&ch));
-    update_refusal(&check, || sudo_without_password())
+    // on a Mac all goes into the home folder
+    update_refusal(&check, || cfg!(target_os = "macos") || sudo_without_password())
 }
 
 /// Why an update from the phone may not start, from its update check: the

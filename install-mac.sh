@@ -96,7 +96,22 @@ version=$("$from/tabit" --version | sed -n 's/^tabit v\([0-9.]*\).*/\1/p')
 
 mkdir -p "$bin" "$share" "$HOME/Applications"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# the old app waits here until all is in place: when a step fails, or this is
+# stopped, it goes back. One left by a stop nobody could catch goes back first
+old="$HOME/Applications/.tabit.app.old"
+ok=
+finish() {
+    if [ -z "$ok" ] && [ -d "$old" ]; then
+        rm -rf "$app"
+        mv "$old" "$app"
+    fi
+    rm -rf "$work"
+}
+trap finish EXIT
+if [ -d "$old" ]; then
+    [ -d "$app" ] || mv "$old" "$app"
+    rm -rf "$old"
+fi
 new="$work/tabit.app/Contents"
 mkdir -p "$new/MacOS" "$new/Resources" "$work/tabit.iconset"
 install -m 755 "$from/tabit" "$new/MacOS/tabit"
@@ -124,7 +139,7 @@ cat > "$new/Info.plist" << PLIST
 PLIST
 xattr -cr "$work/tabit.app"
 codesign --force --sign - "$work/tabit.app"
-rm -rf "$app"
+[ ! -d "$app" ] || mv "$app" "$old"
 mv "$work/tabit.app" "$app"
 
 ln -sf "$app/Contents/MacOS/tabit" "$bin/tabit"
@@ -135,5 +150,7 @@ install -m 644 $pages "$share/"
 rm -rf "$share/agent-detection" "$share/vendor"
 cp -R agent-detection vendor "$share/"
 pwd -P > "$share/source-dir"
+ok=1
+rm -rf "$old"
 
 echo "tabit $version installed: open it from ~/Applications, or run ~/.local/bin/tabit"
