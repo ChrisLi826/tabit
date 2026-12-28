@@ -255,6 +255,17 @@ pub fn pick_release_asset(release: &ReleaseInfo, machine: &str) -> Option<String
     None
 }
 
+/// The Mac pack of a release for `machine`, if it has one: Apple Silicon only.
+pub fn pick_mac_asset(release: &ReleaseInfo, machine: &str) -> Option<String> {
+    if !matches!(machine.trim(), "arm64" | "aarch64") {
+        return None;
+    }
+    trusted_asset(release, MAC_ASSET_NAME)
+}
+
+/// What scripts/package-macos.sh makes; its checksum is in `<name>.sha256`.
+pub const MAC_ASSET_NAME: &str = "tabit-macos-arm64.tar.gz";
+
 /// The checksum file a release must carry before tabit installs one of its
 /// prebuilt (native) assets: `sha256sum` output, one `<hex>  <file name>`
 /// line per asset.
@@ -263,14 +274,24 @@ pub const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS";
 /// Source tarballs GitHub makes for a release (the Stable / Python path).
 pub const TRUSTED_TARBALL_PREFIX: &str = "https://api.github.com/repos/ChrisLi826/tabit/tarball/";
 
-/// The download URL of the release's `SHA256SUMS`, when it has one from the
-/// trusted repository.
-pub fn pick_checksum_asset(release: &ReleaseInfo) -> Option<String> {
+/// The name of the file with the checksum of the asset `name`: the Mac pack
+/// has one of its own, the others are in `SHA256SUMS`.
+pub fn checksum_name_for(name: &str) -> String {
+    if name == MAC_ASSET_NAME {
+        format!("{name}.sha256")
+    } else {
+        CHECKSUM_ASSET_NAME.to_string()
+    }
+}
+
+/// The download URL of the release's asset called `name`, when it has one
+/// from the trusted repository.
+pub fn trusted_asset(release: &ReleaseInfo, name: &str) -> Option<String> {
     release
         .assets
         .iter()
         .find(|a| {
-            a.name.trim() == CHECKSUM_ASSET_NAME
+            a.name.trim() == name
                 && a.browser_download_url.trim().starts_with(TRUSTED_RELEASE_PREFIX)
         })
         .map(|a| a.browser_download_url.trim().to_string())
@@ -332,7 +353,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            pick_checksum_asset(&rel).as_deref(),
+            trusted_asset(&rel, CHECKSUM_ASSET_NAME).as_deref(),
             Some("https://github.com/ChrisLi826/tabit/releases/download/v3/SHA256SUMS")
         );
         let h = "a".repeat(64);
@@ -407,6 +428,23 @@ mod tests {
         assert_eq!(dev[0].tag_name, "v3.0.0-dev.2");
         assert!(pick_release_asset(&dev[0], "x86_64").is_some());
         assert!(pick_release_asset(&dev[0], "aarch64").is_none());
+    }
+
+    #[test]
+    fn a_mac_takes_its_own_pack_and_checksum() {
+        let at = |n: &str| format!("{TRUSTED_RELEASE_PREFIX}releases/download/v3.1.1.5/{n}");
+        let asset = |n: &str, url: String| ReleaseAsset { name: n.into(), browser_download_url: url };
+        let sum = "tabit-macos-arm64.tar.gz.sha256";
+        let mut rel = mixed_releases().remove(0);
+        rel.assets = ["tabit-linux-x86_64.tar.gz", CHECKSUM_ASSET_NAME, sum, MAC_ASSET_NAME].iter().map(|n| asset(n, at(n))).collect();
+        assert_eq!(pick_mac_asset(&rel, "arm64"), Some(at(MAC_ASSET_NAME)));
+        assert_eq!(pick_mac_asset(&rel, "x86_64"), None, "no pack for an Intel Mac");
+        assert_eq!(checksum_name_for(MAC_ASSET_NAME), sum);
+        assert_eq!(checksum_name_for("tabit-linux-x86_64.tar.gz"), CHECKSUM_ASSET_NAME);
+        // Linux never gets the Mac's
+        assert_eq!(pick_release_asset(&rel, "arm64"), None);
+        rel.assets = vec![asset(MAC_ASSET_NAME, "https://evil.example/tabit-macos-arm64.tar.gz".into())];
+        assert_eq!(pick_mac_asset(&rel, "arm64"), None);
     }
 
     fn mixed_releases() -> Vec<ReleaseInfo> {

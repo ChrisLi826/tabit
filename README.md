@@ -200,7 +200,8 @@ own installer, which asks for your Mac password.
 Then open **tabit** in the Applications folder of your home folder. The
 Command key does what Ctrl does in tabit's shortcuts.
 
-- To update, run the same lines again: tabit cannot update itself there yet.
+- To update: **Check for Updates** in Settings, or run the same lines again.
+  v3.1.1.5 and older cannot update themselves on a Mac: use the lines there.
 - To remove it: `./install.sh --uninstall`. Your chats and settings stay.
 - The app has no paid Apple signature. If you download the file with a
   browser, start the installer with `bash install.sh`; it takes the

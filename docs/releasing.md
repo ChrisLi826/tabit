@@ -75,7 +75,8 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
    A second job then builds `tabit-macos-arm64.tar.gz` on a Mac, installs and
    opens it there, and adds it to the release with its checksum in
    `tabit-macos-arm64.tar.gz.sha256`. It must never touch `SHA256SUMS`, which
-   every Linux update reads.
+   every Linux update reads. A Mac's own update reads those two files: keep
+   their names, and it skips a release that has no Mac file.
 
    A third job, `publish`, looks that all four files are there, shows the
    release and marks it latest. When the Mac job fails (GitHub may have no free
