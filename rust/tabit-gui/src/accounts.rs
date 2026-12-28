@@ -313,9 +313,10 @@ pub fn strip_term(text: &str) -> String {
 /// (codex, alone on its line), and the last plain line.
 pub fn read_login_text(job: &mut LoginJob, all: &str, chunk: &str) {
     if job.url.is_empty() {
-        if let Some(i) = all.find("https://") {
-            let url: String = all[i..].chars().take_while(|c| !c.is_whitespace()).collect();
-            job.url = url;
+        // whole only when something follows it: it can come in pieces
+        let url = all.find("https://").and_then(|i| all[i..].split_once(char::is_whitespace));
+        if let Some((url, _)) = url {
+            job.url = url.to_string();
             job.state = "waiting".into();
         }
     }
@@ -398,7 +399,7 @@ pub fn login_start(slot: &LoginSlot, account: &str, run: &str) -> Result<(), Str
 
 fn login_read(slot: &LoginSlot, fd: i32) {
     let end = Instant::now() + Duration::from_secs(LOGIN_SECS);
-    let mut all = String::new();
+    let (mut raw, mut all) = (Vec::new(), String::new());
     while Instant::now() < end {
         let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let n = unsafe { libc::poll(&mut pfd, 1, 500) };
@@ -420,10 +421,13 @@ fn login_read(slot: &LoginSlot, fd: i32) {
         if got <= 0 {
             break; // the program closed the pty
         }
-        let text = strip_term(&String::from_utf8_lossy(&buf[..got as usize]));
-        all.push_str(&text);
+        // from the start each time: a read can end inside a terminal escape
+        raw.extend_from_slice(&buf[..got as usize]);
+        let text = strip_term(&String::from_utf8_lossy(&raw));
+        let new = text.strip_prefix(all.as_str()).unwrap_or(&text).to_string();
+        all = text;
         if let Some(j) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.fd == fd) {
-            read_login_text(j, &all, &text);
+            read_login_text(j, &all, &new);
         }
     }
     let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -606,13 +610,13 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
                     gtk_label_set_ellipsize(l, 3);
                     gtk_box_pack_start(r, l, 1, 1, 0);
                 }
-                if !st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    let b = unsafe { gtk_button_new_with_label(cstr("Log in").as_ptr()) };
-                    let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
-                    let run2 = run.clone();
-                    connect_void(b, "clicked", move || login(&run2, &shown));
-                    unsafe { gtk_box_pack_start(r, b, 0, 0, 0) };
-                }
+                // always there: a login that stopped working still says it is logged in
+                let again = st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+                let b = unsafe { gtk_button_new_with_label(cstr(if again { "Log in again" } else { "Log in" }).as_ptr()) };
+                let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
+                let run2 = run.clone();
+                connect_void(b, "clicked", move || login(&run2, &shown));
+                unsafe { gtk_box_pack_start(r, b, 0, 0, 0) };
                 if !name.is_empty() {
                     let b = crate::ui_util::flat_icon_button("user-trash-symbolic", "Remove this account");
                     unsafe { tabit_vte::gtk::gtk_widget_set_can_focus(b, 1) };
@@ -816,6 +820,8 @@ mod tests {
     fn login_text_gives_link_code_and_message() {
         assert_eq!(strip_term("\x1b[1;32mhi\x1b[0m\r\n\x1b]0;title\x07x"), "hi\nx");
         let mut j = LoginJob { cli: "codex".into(), account: "".into(), state: "starting".into(), url: "".into(), code: "".into(), msg: "".into(), fd: -1, child: None };
+        read_login_text(&mut j, "Open https://auth.exam", "Open https://auth.exam");
+        assert_eq!((j.url.as_str(), j.state.as_str()), ("", "starting"), "half a link is no link");
         let text = "Open https://auth.example/device?x=1 in a browser\n   ABCD-12345  \nWaiting for you\n";
         read_login_text(&mut j, text, text);
         assert_eq!((j.url.as_str(), j.code.as_str(), j.state.as_str(), j.msg.as_str()), ("https://auth.example/device?x=1", "ABCD-12345", "waiting", "Waiting for you"));
@@ -833,7 +839,7 @@ mod tests {
         let (root, d) = dirs();
         let fake = root.join("bin/claude");
         fs::create_dir_all(fake.parent().unwrap()).unwrap();
-        fs::write(&fake, "#!/bin/sh\n[ \"$1 $2\" = 'auth login' ] || exit 3\n[ -t 0 ] || exit 4\necho 'Browser: https://claude.example/oauth?code=1'\nprintf 'Paste code here: '\nread c\n[ \"$c\" = 'ok-123' ] && echo 'Login successful' && exit 0\nexit 5\n").unwrap();
+        fs::write(&fake, "#!/bin/sh\n[ \"$1 $2\" = 'auth login' ] || exit 3\n[ -t 0 ] || exit 4\nprintf '\\033]8;;https://claude.example/oa'\nsleep 0.3\nprintf 'uth?code=1\\007https://claude.example/oa'\nsleep 0.3\nprintf 'uth?code=1\\033]8;;\\007\\n'\nprintf 'Paste code here: '\nread c\n[ \"$c\" = 'ok-123' ] && echo 'Login successful' && exit 0\nexit 5\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
         let slot: LoginSlot = Arc::new(Mutex::new(None));
         assert_eq!(login_code(&slot, Some(&json!("x"))).0, 409);

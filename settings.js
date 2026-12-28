@@ -125,9 +125,10 @@ async function drawSettings() {
     return;
   }
   const group = (title, rows) => `<div class="shead">${title}</div><div class="sgrp">${rows}</div>`;
+  // the button is always there: a login that stopped working still says it is logged in
   const acctRow = (a) => `<div class="acct"><span>${esc(a.name || "Default")}<i>${a.loggedIn
-    ? esc(a.email || "logged in") + (a.plan ? ` · ${esc(a.plan)}` : "") : "not logged in"}</i></span>${a.loggedIn
-    ? "" : `<button class="slogin" data-c="${esc(a.cli || "claude")}" data-n="${esc(a.name)}">Log in</button>`}</div>`;
+    ? esc(a.email || "logged in") + (a.plan ? ` · ${esc(a.plan)}` : "") : "not logged in"}</i></span><button class="slogin" data-c="${esc(a.cli || "claude")}" data-n="${esc(a.name)}">${
+    a.loggedIn ? "Log in again" : "Log in"}</button></div>`;
   const PROG = { claude: "Claude", codex: "Codex" };
   const progs = [...new Set(st.accounts.map((a) => a.cli || "claude"))];
   const lgName = lg ? (lg.cli === "codex" ? "Codex " : "") + (lg.account || "Default") : "";
