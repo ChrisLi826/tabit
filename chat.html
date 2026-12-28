@@ -979,7 +979,7 @@
     animation: wpTurn 2.4s linear var(--ring-off, 0ms) infinite;
   }
   @keyframes wpTurn { to { rotate: 360deg; } }
-  /* turned by the page, in Safari with a mouse (see turnRings) */
+  /* turned by the page, in Safari with a mouse (see `kinds` in the script) */
   body.metro .wp-ring.turn::before { animation: none; rotate: var(--wp-r, 0deg); will-change: rotate; }
   body.metro #plfab.open .wp-ring { display: none; }
   /* thinner on the small squares; a whole pixel, since a half one draws
@@ -1118,6 +1118,9 @@
     line-height: 1;
     color: #ffffff;
   }
+  /* turned by the page, as .wp-ring.turn is */
+  body.metro .bg-spinner.turn::before,
+  body.metro :is(.m-hav, .m-mgr-tile, #plfab) .m-hav-spin.turn { animation: none; rotate: var(--wp-r, 0deg); will-change: rotate; }
   @keyframes bgPulse {
     0%, 100% { transform: scale(.75); opacity: .55; }
     50% { transform: scale(1.15); opacity: 1; }
@@ -3288,30 +3291,26 @@ function usageHtml(list, counts) {
 }
 // Safari does not keep an animation of its own moving: it stands still while
 // something scrolls, or once nothing on the page changes. With a mouse, the
-// page turns the rings itself, always: RING_MS apart, and each frame while it
-// scrolls. At most 8 rings a turn, taking turns, so the cost has a limit.
+// page turns the rings and the background spinners itself, in step with the
+// screen. At most 8 a frame, taking turns, so the cost has a limit; with none
+// of them on the page it only looks again now and then.
 if (CSS.supports("font", "-apple-system-body") && matchMedia("(hover: hover) and (pointer: fine)").matches) {
-  const TURN = 2400, RING_MS = 40, still = matchMedia("(prefers-reduced-motion: reduce)");      // TURN: as in wpTurn
-  const rings = document.getElementsByClassName("wp-ring");      // live: no search each time
-  let at = 0, scrollEnd = 0, framed = false;
-  const turnRings = () => {
-    if (document.hidden || still.matches || !rings.length) return;
-    const angle = `${(Date.now() % TURN) * 360 / TURN}deg`;
-    for (let n = Math.min(8, rings.length); n--;) {
-      const el = rings[at++ % rings.length];
-      el.style.setProperty("--wp-r", angle);
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  // live lists: no search each time. The times are those of wpTurn and bubspin
+  const kinds = [["wp-ring", 2400], ["bg-spinner", 950], ["m-hav-spin", 950]].map(([c, ms]) => [document.getElementsByClassName(c), ms]);
+  let at = 0;
+  const frame = () => {
+    const total = still.matches ? 0 : kinds.reduce((n, [els]) => n + els.length, 0), now = Date.now();
+    for (let n = Math.min(8, total); n--;) {
+      let i = at++ % total, k = 0;
+      while (i >= kinds[k][0].length) i -= kinds[k++][0].length;
+      const el = kinds[k][0][i], ms = kinds[k][1];
+      el.style.setProperty("--wp-r", `${(now % ms) * 360 / ms}deg`);
       el.classList.add("turn");
     }
+    if (total) requestAnimationFrame(frame); else setTimeout(frame, 300);
   };
-  const frame = () => {
-    framed = performance.now() < scrollEnd;
-    if (framed) { turnRings(); requestAnimationFrame(frame); }
-  };
-  setInterval(() => { if (!framed) turnRings(); }, RING_MS);
-  document.addEventListener("scroll", () => {
-    scrollEnd = performance.now() + 250;
-    if (!framed) { framed = true; requestAnimationFrame(frame); }
-  }, { capture: true, passive: true });
+  frame();
 }
 let lastCardsKey = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
 const sinceClock = (html) => html.replace(/(--flip-at:|--ring-off:|animation-delay:)-\d+ms/g, "");
