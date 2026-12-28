@@ -15,12 +15,17 @@ class TestAccountRow(unittest.TestCase):
             src = f.read()
         fn = re.search(r"  const acctRow = .*?</div>`;\n", src, re.S).group(0)
         script = "const esc = (s) => String(s ?? '');\n" + fn + r"""
+const not = (row, p) => { if (row.includes(p)) { console.error(p, "is in", row); process.exit(1); } };
 const want = (row, ...parts) => {
   for (const p of parts) if (!row.includes(p)) { console.error(p, "is not in", row); process.exit(1); }
 };
 want(acctRow({ cli: "claude", name: "", loggedIn: false }), "not logged in", 'class="slogin"', ">Log in<", 'data-n=""');
 want(acctRow({ cli: "codex", name: "work", loggedIn: true, email: "a@b", plan: "pro" }),
   "a@b \u00b7 pro", 'class="slogin"', ">Log in again<", 'data-c="codex"', 'data-n="work"');
+const claude = (login) => acctRow({ cli: "claude", name: "", loggedIn: true, email: "a@b", plan: "pro", login });
+want(claude("expired"), "a@b", "login expired", ">Log in again<");
+want(claude("unknown"), "a@b", "not checked", ">Log in again<");
+for (const p of ["expired", "not checked"]) not(claude("ok"), p);
 """
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)

@@ -913,11 +913,117 @@ pub mod fetch {
         (!token.contains(['\r', '\n'])).then(|| token.to_string())
     }
 
+    /// The Keychain name of a Claude login on a Mac: a folder set with
+    /// CLAUDE_CONFIG_DIR adds the start of its path's SHA-256.
+    #[cfg(target_os = "macos")]
+    pub fn keychain_name(own_dir: Option<&str>) -> Option<String> {
+        let Some(dir) = own_dir else {
+            return Some("Claude Code-credentials".into());
+        };
+        let sum = run(Command::new("/usr/bin/shasum").args(["-a", "256"]), Some(dir.as_bytes()), Duration::from_secs(5))?;
+        let start = sum.get(..8).filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        Some(format!("Claude Code-credentials-{start}"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn keychain_creds(dir: &Path) -> Option<String> {
+        let moved = std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty());
+        let plain = !moved && dir == home().join(".claude");
+        let path = dir.to_string_lossy();
+        let name = keychain_name((!plain).then_some(&*path))?;
+        // a locked Keychain can ask in a window: do not wait for it for long
+        run(Command::new("/usr/bin/security").args(["find-generic-password", "-s", &name, "-w"]), None, Duration::from_secs(5))
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    /// What Claude keeps of a login, as JSON text: in the Keychain on a Mac,
+    /// else in .credentials.json. It holds the tokens: never print it.
+    fn claude_creds(dir: &Path) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        if let Some(got) = keychain_creds(dir) {
+            return Some(got);
+        }
+        fs::read_to_string(dir.join(".credentials.json")).ok()
+    }
+
+    /// Whether a login can still work, by its own times: the token to ask
+    /// Anthropic with, or Err("expired" | "unknown"). A token past its time
+    /// is no dead login: Claude renews it the next time it runs. tabit never
+    /// does that itself, it could log out a Claude that runs now.
+    pub fn login_token(creds: &str, at: f64) -> Result<String, &'static str> {
+        let got: Value = serde_json::from_str(creds).unwrap_or_default();
+        let Some(oauth) = got.get("claudeAiOauth") else { return Err("unknown") };
+        let past = |k: &str| num(oauth.get(k)).is_some_and(|t| t > 0.0 && t / 1000.0 < at);
+        let renews = oauth.get("refreshToken").and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+        if past("expiresAt") && (!renews || past("refreshTokenExpiresAt")) {
+            return Err("expired");
+        }
+        usage_token(creds, at).filter(|t| !t.is_empty()).ok_or("unknown")
+    }
+
+    /// What Anthropic's HTTP status says of a login. Only a 401 is a refusal:
+    /// no network (000), a 429 or a 5xx says nothing about the login.
+    pub fn login_answer(code: &str) -> &'static str {
+        match code.trim() {
+            "200" => "ok",
+            "401" => "expired",
+            _ => "unknown",
+        }
+    }
+
+    /// `creds` gives the login, `ask` the HTTP status for a token. A refused
+    /// token is looked up again: Claude may have renewed it just then.
+    pub fn login_check(creds: &dyn Fn() -> Option<String>, ask: &dyn Fn(&str) -> &'static str, at: f64) -> &'static str {
+        let token = || creds().map_or(Err("unknown"), |c| login_token(&c, at));
+        let first = match token() {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        match ask(&first) {
+            "expired" => match token() {
+                Ok(t) if t != first => ask(&t),
+                Err(e) => e,
+                _ => "expired",
+            },
+            other => other,
+        }
+    }
+
+    /// "ok", "expired" or "unknown" for the Claude login in `dir`:
+    /// `claude auth status` only tells that there is one. It asks for the
+    /// usage, which runs no model. The open Settings page asks every 2 s
+    /// during a login, so an answer is kept for 30 s, for that token only.
+    pub fn claude_login(dir: &Path) -> &'static str {
+        use std::hash::{BuildHasher, RandomState};
+        type Kept = (RandomState, HashMap<u64, (Instant, &'static str)>);
+        static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+        let kept = KEPT.get_or_init(Default::default);
+        let ask = |token: &str| {
+            let key = {
+                let g = kept.lock().unwrap_or_else(|e| e.into_inner());
+                let key = g.0.hash_one(token);
+                if let Some((_, said)) = g.1.get(&key).filter(|(t, _)| t.elapsed() < Duration::from_secs(30)) {
+                    return *said;
+                }
+                key
+            };
+            let (_, input) = usage_request(token);
+            let args = ["-q", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "@-", USAGE_URL];
+            let code = run(Command::new("curl").args(args), Some(input.as_bytes()), Duration::from_secs(7)).unwrap_or_default();
+            let said = login_answer(&code);
+            let mut g = kept.lock().unwrap_or_else(|e| e.into_inner());
+            g.1.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(30));
+            g.1.insert(key, (Instant::now(), said));
+            said
+        };
+        login_check(&|| claude_creds(dir), &ask, now())
+    }
+
     /// [{"name", "pct", "resets"}] of a Claude login's limits, asked of
     /// Anthropic the way Claude's own /usage asks, with that login's token
     /// (tabit.py `_claude_usage`). `dir` is the login's Claude folder.
     pub fn claude_usage(dir: &Path) -> Option<Vec<Value>> {
-        let creds = fs::read_to_string(dir.join(".credentials.json")).ok()?;
+        let creds = claude_creds(dir)?;
         let token = usage_token(&creds, now())?;
         let (args, input) = usage_request(&token);
         drop(token);
@@ -1133,5 +1239,50 @@ mod tests {
         assert_eq!(fetch::usage_token(creds, 4_000_000_000.0 - 10.0), None);
         assert_eq!(fetch::usage_token(r#"{"claudeAiOauth": {"accessToken": "a\nb", "expiresAt": 4000000000000}}"#, 0.0), None);
         assert_eq!(fetch::usage_token("{}", 0.0), None);
+    }
+
+    fn login(token: &str, expires: i64, refresh: &str, refresh_expires: i64) -> String {
+        json!({ "claudeAiOauth": { "accessToken": token, "expiresAt": expires * 1000, "refreshToken": refresh, "refreshTokenExpiresAt": refresh_expires * 1000 } }).to_string()
+    }
+
+    #[test]
+    fn a_login_is_expired_only_when_nothing_can_renew_it() {
+        let state = |c: &str| fetch::login_token(c, 1_000.0);
+        assert_eq!(state(&login("t", 2_000, "r", 9_000)), Ok("t".into()));
+        assert_eq!(state(&login("t", 500, "r", 9_000)), Err("unknown"), "Claude renews this one");
+        assert_eq!(state(&login("t", 500, "r", 900)), Err("expired"));
+        assert_eq!(state(&login("t", 500, "", 9_000)), Err("expired"));
+        assert_eq!(state(&login("t", 2_000, "r", 900)), Ok("t".into()), "still works: ask");
+        // an older Claude keeps no time for the second token
+        assert_eq!(state(r#"{"claudeAiOauth": {"accessToken": "t", "expiresAt": 500000, "refreshToken": "r"}}"#), Err("unknown"));
+        for none in ["", "{}", "not json", r#"{"claudeAiOauth": {}}"#] {
+            assert_eq!(state(none), Err("unknown"), "{none}");
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_makes_a_login_expired() {
+        use std::cell::Cell;
+        for (code, want) in [("200", "ok"), ("401", "expired"), ("403", "unknown"), ("429", "unknown"), ("500", "unknown"), ("000", "unknown"), ("", "unknown")] {
+            assert_eq!(fetch::login_answer(code), want, "{code}");
+        }
+        let old = || Some(login("old", 2_000, "r", 9_000));
+        assert_eq!(fetch::login_check(&old, &|_| "expired", 1_000.0), "expired");
+        assert_eq!(fetch::login_check(&old, &|_| "unknown", 1_000.0), "unknown");
+        assert_eq!(fetch::login_check(&|| None, &|_| panic!("nothing to ask with"), 1_000.0), "unknown");
+        // Claude renewed the token while tabit asked with the old one
+        let reads = Cell::new(0);
+        let renewed = || {
+            reads.set(reads.get() + 1);
+            Some(login(if reads.get() == 1 { "old" } else { "new" }, 2_000, "r", 9_000))
+        };
+        assert_eq!(fetch::login_check(&renewed, &|t| if t == "new" { "ok" } else { "expired" }, 1_000.0), "ok");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_login_has_its_folder_in_its_name() {
+        assert_eq!(fetch::keychain_name(None).unwrap(), "Claude Code-credentials");
+        assert_eq!(fetch::keychain_name(Some("abc")).unwrap(), "Claude Code-credentials-ba7816bf");
     }
 }

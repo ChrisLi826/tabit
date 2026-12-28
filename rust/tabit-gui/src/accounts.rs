@@ -178,6 +178,8 @@ fn kill_app_servers_under(own: &str) {
 
 /// Python `_ai_auth_status`: the login of a claude or codex CLI path, in
 /// the shape of `claude auth status` (`loggedIn`, `email`, `subscriptionType`).
+/// A claude.ai login also gets `login`: "ok", "expired" or "unknown", as
+/// Anthropic says; Claude's own answer is only that there is a login.
 pub fn auth_status(d: &AccountDirs, cli: &str) -> Value {
     use tabit_server::usage::fetch;
     if crate::ai_launch::prog_of(cli) == "codex" {
@@ -187,7 +189,20 @@ pub fn auth_status(d: &AccountDirs, cli: &str) -> Value {
         };
         return fetch::codex_auth(&home);
     }
-    fetch::claude_auth(cli)
+    let mut st = fetch::claude_auth(cli);
+    let is = |k: &str, v: Value| st.get(k) == Some(&v);
+    if is("loggedIn", json!(true)) && is("authMethod", json!("claude.ai")) {
+        st["login"] = json!(fetch::claude_login(&claude_dir_of(d, cli)));
+    }
+    st
+}
+
+/// The folder where a Claude CLI path keeps its login.
+fn claude_dir_of(d: &AccountDirs, cli: &str) -> PathBuf {
+    match crate::session::ai_account_of_in(&d.claude_accounts, cli) {
+        Some(a) => d.claude_accounts.join(a).join("config"),
+        None => d.claude_default_dir.clone(),
+    }
 }
 
 /// Python `_remote_admin_state` "accounts": each login of claude (and of
@@ -210,6 +225,7 @@ pub fn accounts_state(d: &AccountDirs, with_codex: bool, auth: &dyn Fn(&str) -> 
                 "loggedIn": st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false),
                 "email": s("email"),
                 "plan": s("subscriptionType"),
+                "login": s("login"),
             }));
         }
     }
@@ -228,7 +244,12 @@ pub fn program_of(w: &tabit_server::kb_curator::Writer) -> Result<String, String
     }
     let run = if w.account.is_empty() { w.cli.clone() } else { crate::session::ai_account_cli(d.root(&w.cli), &w.cli, &w.account)? };
     let own = w.cli == "claude" && !w.account.is_empty();
-    let there = if own { tabit_server::kb_curator::claude_ready(&run) } else { auth_status(&d, &run).get("loggedIn").and_then(|v| v.as_bool()) == Some(true) };
+    let there = if own {
+        tabit_server::kb_curator::claude_ready(&run) && tabit_server::usage::fetch::claude_login(&claude_dir_of(&d, &run)) != "expired"
+    } else {
+        let st = auth_status(&d, &run);
+        st.get("loggedIn") == Some(&json!(true)) && st.get("login") != Some(&json!("expired"))
+    };
     if !there {
         return Err(format!("{} is not logged in. Log in at Settings > AI, or pick another account at Settings > Knowledge.", w.label()));
     }
@@ -518,10 +539,16 @@ pub fn login_tab_argv(run: &str) -> Vec<String> {
 pub fn account_row_text(prog: &str, name: &str, st: &Value, many_progs: bool) -> String {
     let who = if st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         let email = st.get("email").and_then(|v| v.as_str()).filter(|e| !e.is_empty()).unwrap_or("logged in");
-        match st.get("subscriptionType").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
+        let mut who = match st.get("subscriptionType").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
             Some(plan) => format!("{email} · {plan}"),
             None => email.to_string(),
+        };
+        match st.get("login").and_then(|v| v.as_str()) {
+            Some("expired") => who += " · login expired",
+            Some("unknown") => who += " · not checked",
+            _ => {}
         }
+        who
     } else {
         "not logged in".to_string()
     };
@@ -614,7 +641,7 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
                     gtk_label_set_ellipsize(l, 3);
                     gtk_box_pack_start(r, l, 1, 1, 0);
                 }
-                // always there: a login that stopped working still says it is logged in
+                // always there: whether a login still works cannot always be checked
                 let again = st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false);
                 let b = unsafe { gtk_button_new_with_label(cstr(if again { "Log in again" } else { "Log in" }).as_ptr()) };
                 let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
@@ -807,13 +834,13 @@ mod tests {
     fn state_lists_each_login() {
         let (root, d) = dirs();
         account_add(&d, "claude", "work").unwrap();
-        let auth = |cli: &str| if cli.ends_with("/work/bin/claude") { json!({"loggedIn": true, "email": "a@b", "subscriptionType": "max"}) } else { json!({}) };
+        let auth = |cli: &str| if cli.ends_with("/work/bin/claude") { json!({"loggedIn": true, "email": "a@b", "subscriptionType": "max", "login": "expired"}) } else { json!({}) };
         let st = accounts_state(&d, false, &auth);
         assert_eq!(
             st,
             [
-                json!({"cli": "claude", "name": "", "loggedIn": false, "email": "", "plan": ""}),
-                json!({"cli": "claude", "name": "work", "loggedIn": true, "email": "a@b", "plan": "max"}),
+                json!({"cli": "claude", "name": "", "loggedIn": false, "email": "", "plan": "", "login": ""}),
+                json!({"cli": "claude", "name": "work", "loggedIn": true, "email": "a@b", "plan": "max", "login": "expired"}),
             ]
         );
         assert_eq!(accounts_state(&d, true, &auth).len(), 3);
@@ -834,6 +861,10 @@ mod tests {
         let st = json!({"loggedIn": true, "email": "a@b", "subscriptionType": "pro"});
         assert_eq!(account_row_text("codex", "w", &st, true), "Codex · w — a@b · pro");
         assert_eq!(account_row_text("claude", "", &json!({}), false), "Default — not logged in");
+        for (login, end) in [("ok", ""), ("expired", " · login expired"), ("unknown", " · not checked")] {
+            let st = json!({"loggedIn": true, "email": "a@b", "subscriptionType": "pro", "login": login});
+            assert_eq!(account_row_text("claude", "", &st, false), format!("Default — a@b · pro{end}"));
+        }
     }
 
     /// The whole phone login with a fake claude: the link reaches the job,
