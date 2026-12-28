@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       # The tag comes in through env, never pasted into the script, and must
       # look like a release version (v3.0.3, v3.0.3.1) or a pre-release one
@@ -112,7 +113,8 @@ jobs:
           # the updater checks the download against this (sha256sum -c format)
           (cd dist && sha256sum tabit-linux-x86_64.tar.gz > SHA256SUMS)
 
-      - name: Upload assets to the GitHub release
+      # a draft: nobody sees it until `publish` below has all the files
+      - name: Upload assets to a draft of the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -122,11 +124,11 @@ jobs:
           SUMS="dist/SHA256SUMS"
           NOTES=".release/${TAG}-notes.md"
           if [ "$PRERELEASE" = "true" ]; then
-            KIND=(--prerelease)
+            KIND=(--draft --prerelease)
             TITLE="${TAG} · Develop Preview"
           else
-            # a release: the Stable channel's newest, titled with its codename
-            KIND=(--latest)
+            # a release: titled with its codename
+            KIND=(--draft)
             TITLE="$(python3 scripts/release-codename.py title)"
             case "$TITLE" in "${TAG} · Develop Preview") bad=1 ;; "${TAG} · "*) bad=0 ;; *) bad=1 ;; esac
             if [ "$bad" = 1 ]; then
@@ -147,9 +149,8 @@ jobs:
             gh release upload "$TAG" "$ASSET" "$SUMS" --clobber
           fi
 
-  # After the Linux job, which makes the release: a Mac that fails takes
-  # nothing away from Linux. SHA256SUMS is the Linux updater's, so the Mac's
-  # checksum is in a file of its own.
+  # After the Linux job, which makes the draft. SHA256SUMS is the Linux
+  # updater's, so the Mac's checksum is in a file of its own.
   build-macos-arm64:
     needs: build-linux-x86_64
     runs-on: macos-15
@@ -182,3 +183,30 @@ jobs:
         run: |
           gh release upload "$TAG" dist/tabit-macos-arm64.tar.gz \
             dist/tabit-macos-arm64.tar.gz.sha256 --clobber
+
+  # All files are there: show it, and make it the Stable channel's newest.
+  # So a download link never points at a release that lacks its file. When
+  # the Mac job fails the draft waits: run that job again.
+  publish:
+    needs: [build-linux-x86_64, build-macos-arm64]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build-linux-x86_64.outputs.tag }}
+          PRERELEASE: ${{ needs.build-linux-x86_64.outputs.prerelease }}
+        run: |
+          have="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          for f in tabit-linux-x86_64.tar.gz SHA256SUMS tabit-macos-arm64.tar.gz tabit-macos-arm64.tar.gz.sha256; do
+            grep -qxF "$f" <<< "$have" || { echo "$f is not in the release" >&2; exit 1; }
+          done
+          # built again for a release that is out already: leave it as it is,
+          # an old one must not become the newest
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || exit 0
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --draft=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
