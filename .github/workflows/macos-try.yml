@@ -15,7 +15,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # the real Claude, up to its login page: a home folder of its own, so a job
+  # of its own
+  login:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      TMPDIR: /tmp/t
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the window parts and build
+        run: |
+          mkdir -p "$TMPDIR" out
+          brew install gtk+3 vte3 tmux adwaita-icon-theme
+          cd rust && cargo build --workspace
+
+      - name: Log in to an AI account
+        run: bash scripts/macos-try-login.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: macos-login-${{ matrix.os }}
+          path: out
+          retention-days: 7
+
   try:
+    if: ${{ !contains(github.event.head_commit.message, '[login only]') }}
     # the oldest macOS tabit runs on, and the newest one GitHub has
     strategy:
       fail-fast: false
