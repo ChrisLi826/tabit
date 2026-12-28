@@ -208,7 +208,7 @@ Command key does what Ctrl does in tabit's shortcuts.
   them start.
 - Not on a Mac yet: the Desktop view, the daily tidy of the notes, and
   starting tabit when you log in.
-- Not tried yet: real AI programs, Remote over Tailscale, serial cables.
+- Not tried yet: Remote over Tailscale, serial cables.
 
 ## Requirements
 
