@@ -66,17 +66,22 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
    `Cargo.lock`; Cargo takes no 4th digit), write
    `.release/vX.Y.Z-notes.md`, commit, and push the tag `vX.Y.Z`. Do **not**
    create the GitHub release by hand: the Release workflow
-   (`.github/workflows/release-develop.yml`) builds tabit, attaches
-   `tabit-linux-x86_64.tar.gz` and `SHA256SUMS`, and creates the release with
-   the codename title (marked latest). A release without those files would
+   (`.github/workflows/release-develop.yml`) builds tabit and makes a
+   **draft** with the codename title, `tabit-linux-x86_64.tar.gz` and
+   `SHA256SUMS`. A release without those files would
    send updating users down a path that fails. Pre-release tags
    (`vX.Y.Z-dev.N`) become pre-releases titled `· Develop Preview`.
 
    A second job then builds `tabit-macos-arm64.tar.gz` on a Mac, installs and
    opens it there, and adds it to the release with its checksum in
    `tabit-macos-arm64.tar.gz.sha256`. It must never touch `SHA256SUMS`, which
-   every Linux update reads. When this job fails the release is still good for
-   Linux: fix it and run the job again.
+   every Linux update reads.
+
+   A third job, `publish`, looks that all four files are there, shows the
+   release and marks it latest. When the Mac job fails (GitHub may have no free
+   Mac) the draft waits and the release before it stays the latest: run the
+   failed job again. To give Linux the release without a Mac file, publish the
+   draft by hand; the README's Mac link is then dead until the file is there.
 
 5. Confirm four places spell the **same** `vX.Y.Z · Name` string:
    - `APP_CODENAME` in `tabit.py`

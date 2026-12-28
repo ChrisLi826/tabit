@@ -129,3 +129,13 @@ neighbour hits its minimum, so the left and right window edges stay put.
 Keyboard shortcuts are editable via **Shortcuts…** in the sidebar
 (or hand-edit `~/.config/tabit/keys.json`). Defaults match the table
 above; **Reset defaults** in the dialog restores them.
+
+A **quick command** (the buttons under the terminal) can have a shortcut too
+(tabit 3): click the pencil at the end of that bar, then **Set key** beside the
+command, and press the keys. `Backspace` takes the key away, `Esc` cancels. It
+does what the button does: it types the command into the terminal you see, once
+for each press, also when you hold the key. A key that is in use is refused, and the window says by what: another shortcut,
+another quick command, the text size, or the terminal itself (`Ctrl` with a
+letter, and the keys that scroll and paste). **Shortcuts…** refuses a quick
+command's key in the same way. A tabit before v3.1.1.5, and tabit 2, forget
+these keys when they save the list.

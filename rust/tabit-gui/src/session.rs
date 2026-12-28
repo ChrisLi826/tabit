@@ -1004,6 +1004,21 @@ pub struct QuickCmd {
     pub cmd: String,
     #[serde(default = "default_true")]
     pub enter: bool,
+    /// Its shortcut, as in keys.json ("<Primary><Alt>1"); empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+impl QuickCmd {
+    /// The command as its button shows it: the start of it.
+    pub fn short(&self) -> String {
+        self.cmd.chars().take(28).collect()
+    }
+
+    /// What the terminal gets.
+    pub fn typed(&self) -> String {
+        format!("{}{}", self.cmd, if self.enter { "\r" } else { "" })
+    }
 }
 
 fn default_true() -> bool {
@@ -1625,6 +1640,21 @@ fn find_file_containing(dir: &Path, needle: &str, depth: usize) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quick_command_without_a_key_is_saved_as_before() {
+        let p = std::env::temp_dir().join(format!("tabit-commands-test-{}.json", std::process::id()));
+        // as an older tabit, and the Python one, write it
+        fs::write(&p, r#"[{"cmd": "reset", "enter": true}, {"cmd": "ls "}]"#).unwrap();
+        let mut c = load_commands(&p);
+        assert_eq!((c.len(), c[0].key.as_str(), c[1].enter), (2, "", true));
+        c[1].key = "F5".into();
+        save_commands(&p, &c);
+        let back: Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, json!([{"cmd": "reset", "enter": true}, {"cmd": "ls ", "enter": true, "key": "F5"}]));
+        assert_eq!(load_commands(&p)[1].key, "F5");
+        let _ = fs::remove_file(&p);
+    }
 
     #[test]
     fn serial_ports_by_name() {

@@ -5,6 +5,8 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
+use crate::session::{load_commands, QuickCmd};
 use tabit_core::config::{config_dir, write_json_atomic};
 use tabit_vte::events::connect_void;
 use tabit_vte::gtk::{
@@ -292,6 +294,131 @@ impl KeyMap {
     }
 }
 
+/// Text size, always there (`handle_non_dialog_key`): Ctrl, whatever is
+/// held with it, and plus, equal, minus or 0.
+fn is_text_size(a: Accel) -> bool {
+    a.mods & GDK_CONTROL_MASK != 0 && matches!(a.keyval, 0x2b | 0x3d | 0x2d | 0x30)
+}
+
+/// A key of the terminal itself, which a quick command must not take from
+/// it: Ctrl with a letter (Ctrl+C stops a program), and the keys that scroll,
+/// copy and paste there.
+fn is_terminals(a: Accel) -> bool {
+    let ctrl_shift = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
+    match a.keyval {
+        0x61..=0x7a | 0x20 | 0x40 | 0x5b..=0x5f => a.mods == GDK_CONTROL_MASK, // a..z, space, @ [ \ ] ^ _
+        0xff63 => a.mods & !ctrl_shift == 0,                                   // Insert
+        0xff50 | 0xff55..=0xff57 => a.mods == GDK_SHIFT_MASK,                  // Home, Page Up, Page Down, End
+        0xff52 | 0xff54 => a.mods == ctrl_shift,                               // Up, Down
+        _ => false,
+    }
+}
+
+fn accel_of(c: &QuickCmd) -> Option<Accel> {
+    parse_accel(&c.key).filter(|a| usable(*a))
+}
+
+/// Who has the key `a` already, for quick command `me` that wants it. None:
+/// it is free.
+pub fn key_holder(keys: &KeyMap, cmds: &[QuickCmd], me: usize, a: Accel) -> Option<String> {
+    if is_terminals(a) {
+        return Some("the terminal and the programs in it".into());
+    }
+    if is_text_size(a) {
+        return Some("the text size".into());
+    }
+    let act = DEFAULT_KEY_ACTIONS.iter().find(|(act, _, _)| keys.parsed.get(*act) == Some(&a));
+    act.map(|(_, label, _)| format!("\u{201c}{label}\u{201d}")).or_else(|| {
+        let other = cmds.iter().enumerate().find(|(i, c)| *i != me && accel_of(c) == Some(a));
+        other.map(|(_, c)| format!("the command \u{201c}{}\u{201d}", c.short()))
+    })
+}
+
+/// The quick command this key press is for.
+pub fn command_for(cmds: &[QuickCmd], keyval: u32, state: u32) -> Option<&QuickCmd> {
+    let (keyval, mods) = normalize_event_key(keyval, state);
+    let a = Accel { keyval, mods };
+    // most presses are plain letters: no need to look further
+    usable(a).then(|| cmds.iter().find(|c| accel_of(c) == Some(a))).flatten()
+}
+
+/// A key held down comes again and again: a quick command runs once for it.
+/// Longer than any usual wait before the first repeat.
+const REPEAT: Duration = Duration::from_millis(800);
+
+#[derive(Default)]
+pub struct Held(Option<(u32, Instant)>);
+
+impl Held {
+    /// The key `kv` came: is it one that was never let go? A Mac does not
+    /// tell when a key pressed with Command is let go, so the time counts too.
+    pub fn repeats(&mut self, kv: u32, now: Instant) -> bool {
+        let again = self.0.is_some_and(|(k, at)| k == kv && now.duration_since(at) < REPEAT);
+        self.0 = Some((kv, now));
+        again
+    }
+
+    pub fn let_go(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// The keys that more than one action or quick command has, a line for each.
+fn shared_keys(km: &KeyMap, cmds: &[QuickCmd]) -> Vec<String> {
+    let acts = DEFAULT_KEY_ACTIONS.iter().filter_map(|(act, label, _)| Some((*km.parsed.get(*act)?, label.to_string())));
+    let cmds = cmds.iter().filter_map(|c| Some((accel_of(c)?, format!("Quick command \u{201c}{}\u{201d}", c.short()))));
+    let mut seen: Vec<(Accel, Vec<String>)> = Vec::new();
+    for (a, label) in acts.chain(cmds) {
+        match seen.iter_mut().find(|(x, _)| *x == a) {
+            Some((_, v)) => v.push(label),
+            None => seen.push((a, vec![label])),
+        }
+    }
+    let twice = seen.iter().filter(|(_, v)| v.len() > 1);
+    twice.map(|(a, v)| format!("{}  \u{2014}  {}", key_label(a.keyval, a.mods), v.join(" / "))).collect()
+}
+
+/// What a key press says while a shortcut is being chosen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// Esc: leave it as it is.
+    Cancel,
+    /// Backspace: no key.
+    Off,
+    /// Delete: the key it came with.
+    Default,
+    /// Only Ctrl, Shift, ... so far.
+    Wait,
+    /// A key that is needed for typing.
+    Bare,
+    /// The accelerator's name.
+    Key(String),
+}
+
+pub fn pick(kv: u32, state: u32) -> Pick {
+    let name = unsafe { ptr_to_string(gdk_keyval_name(kv)) }.to_lowercase();
+    // Super+K must not end up as a bare K
+    let mods = event_mods(state);
+    if name == "escape" {
+        Pick::Cancel
+    } else if mods == 0 && name == "backspace" {
+        Pick::Off
+    } else if mods == 0 && name == "delete" {
+        Pick::Default
+    } else if ["control_", "shift_", "alt_", "super_", "meta_"].iter().any(|m| name.starts_with(m)) {
+        Pick::Wait
+    } else if !usable(Accel { keyval: normalize_event_key(kv, 0).0, mods }) {
+        Pick::Bare
+    } else {
+        Pick::Key(unsafe {
+            let p = gtk_accelerator_name(kv, mods);
+            let s = ptr_to_string(p);
+            g_free(p as *mut c_void);
+            s
+        })
+    }
+}
+
 /// Python `KEY_ACTIONS`' groups: (group name, the actions in it), in order.
 pub const KEY_GROUPS: &[(&str, &[&str])] = &[
     ("New tab", &["new_shell", "new_serial", "new_ai", "new_note", "new_connect", "new_command", "new_tmux"]),
@@ -325,7 +452,7 @@ pub fn split_key_groups() -> (usize, usize) {
 
 /// GTK's label for an accelerator name ("Shift+Ctrl+T"), as Python's
 /// `_accel_label_from_name`.
-fn accel_text(name: &str) -> String {
+pub fn accel_text(name: &str) -> String {
     if name.is_empty() {
         return "Off".into();
     }
@@ -414,32 +541,19 @@ where
                             return false; // this capture is over
                         }
                         let (kv, state) = tabit_vte::gtk::event_key(ev);
-                        let name = unsafe { ptr_to_string(gdk_keyval_name(kv)) }.to_lowercase();
-                        if name == "escape" {
-                            unsafe { gtk_button_set_label(btn, cstr(&accel_text(&accels.borrow()[&act])).as_ptr()) };
-                        } else if event_mods(state) == 0 && (name == "backspace" || name == "delete") {
-                            // off, or back to how it came
-                            let new = if name == "backspace" { "" } else { def };
-                            unsafe { gtk_button_set_label(btn, cstr(&accel_text(new)).as_ptr()) };
-                            accels.borrow_mut().insert(act.clone(), new.to_string());
-                        } else if name.starts_with("control_") || name.starts_with("shift_") || name.starts_with("alt_") || name.starts_with("super_") || name.starts_with("meta_") {
-                            return true; // wait for the real key
-                        } else {
-                            // Super+K must not end up as a bare K
-                            let mods = event_mods(state);
-                            if !usable(Accel { keyval: normalize_event_key(kv, 0).0, mods }) {
+                        let new = match pick(kv, state) {
+                            Pick::Wait => return true, // wait for the real key
+                            Pick::Bare => {
                                 unsafe { gtk_button_set_label(btn, c"Add Ctrl, Alt or an F key\u{2026}".as_ptr()) };
                                 return true; // go on waiting
                             }
-                            let accel = unsafe {
-                                let p = gtk_accelerator_name(kv, mods);
-                                let s = ptr_to_string(p);
-                                g_free(p as *mut c_void);
-                                s
-                            };
-                            unsafe { gtk_button_set_label(btn, cstr(&accel_text(&accel)).as_ptr()) };
-                            accels.borrow_mut().insert(act.clone(), accel);
-                        }
+                            Pick::Cancel => accels.borrow()[&act].clone(),
+                            Pick::Off => String::new(),
+                            Pick::Default => def.to_string(),
+                            Pick::Key(accel) => accel,
+                        };
+                        unsafe { gtk_button_set_label(btn, cstr(&accel_text(&new)).as_ptr()) };
+                        accels.borrow_mut().insert(act.clone(), new);
                         let id = cap2.replace(0);
                         // disconnect once this handler has returned
                         let d = dlg as usize;
@@ -455,6 +569,7 @@ where
     let hint = crate::ui_util::label_left(
         "Click a shortcut, then press the new keys. Backspace turns it off, Delete brings its default back, Esc cancels.\n\
          Always there: Ctrl+plus, Ctrl+minus and Ctrl+0 for the text size. On a group\u{2019}s header F2 renames the group.\n\
+         A quick command gets its key in its own window: the pencil at the end of the bar under the terminal.\n\
          Stored in ~/.config/tabit/keys.json",
     );
     unsafe {
@@ -479,29 +594,13 @@ where
             break None;
         }
         let km = KeyMap::from_raw(accels.borrow().clone());
-        // combos bound more than once: only the first would ever fire
-        let mut seen: Vec<(Accel, Vec<&str>)> = Vec::new();
-        for (act, label, _) in DEFAULT_KEY_ACTIONS {
-            if let Some(a) = km.parsed.get(*act) {
-                match seen.iter_mut().find(|(x, _)| x == a) {
-                    Some((_, v)) => v.push(label),
-                    None => seen.push((*a, vec![label])),
-                }
-            }
-        }
-        let dups: Vec<String> = seen
-            .iter()
-            .filter(|(_, v)| v.len() > 1)
-            .map(|(a, v)| {
-                let t = key_label(a.keyval, a.mods);
-                format!("{t}  \u{2014}  {}", v.join(" / "))
-            })
-            .collect();
+        // combos bound more than once: only one would ever fire
+        let dups = shared_keys(&km, &load_commands(&config_dir().join("commands.json")));
         if !dups.is_empty() {
             crate::ui_util::message(
                 dlg,
-                "Two actions share one shortcut",
-                &format!("Only the first one would ever fire. Change one of these, then save again:\n\n{}", dups.join("\n")),
+                "Two things share one shortcut",
+                &format!("Only one of them would ever run. Change one of these, then save again:\n\n{}", dups.join("\n")),
             );
             continue;
         }
@@ -541,6 +640,83 @@ mod tests {
         }
         assert_eq!(find('F', 1 << 4 | 1 << 28 | GDK_SHIFT_MASK).as_deref(), Some("term_find"));
         assert_eq!((find('k', 1 << 4), find('t', GDK_SHIFT_MASK)), (None, None));
+    }
+    fn quick(cmd: &str, key: &str) -> QuickCmd {
+        QuickCmd { cmd: cmd.into(), enter: true, key: key.into() }
+    }
+
+    #[test]
+    fn a_quick_command_gets_only_a_free_key() {
+        let mut raw = HashMap::new();
+        raw.insert("new_tmux".to_string(), String::new()); // turned off
+        raw.insert("new_note".to_string(), "<Primary><Alt>9".to_string()); // moved
+        let keys = KeyMap::from_raw(raw);
+        let cmds = [quick("reset", "<Primary><Alt>1"), quick("a command that is much longer than its button", "F5"), quick("ls", "")];
+        let who = |me: usize, k: &str| key_holder(&keys, &cmds, me, parse_accel(k).unwrap());
+        // tabit's own, as they are set now
+        assert_eq!(who(2, "<Primary><Shift>t").as_deref(), Some("\u{201c}New terminal\u{201d}"));
+        assert_eq!(who(2, "<Primary><Alt>9").as_deref(), Some("\u{201c}New note\u{201d}"));
+        assert_eq!(who(2, "F3").as_deref(), Some("\u{201c}Note: Find next\u{201d}"));
+        assert_eq!((who(2, "<Primary><Shift>n"), who(2, "<Primary><Shift>m")), (None, None), "moved away, turned off");
+        // another command's; its own is no clash
+        assert_eq!(who(2, "<Primary><Alt>1").as_deref(), Some("the command \u{201c}reset\u{201d}"));
+        assert_eq!(who(2, "F5").as_deref(), Some("the command \u{201c}a command that is much longe\u{201d}"));
+        assert_eq!((who(0, "<Primary><Alt>1"), who(0, "<Alt>1")), (None, None));
+        // the ones that are in no list
+        for k in ["<Primary>plus", "<Primary>minus", "<Primary>0", "<Primary><Shift>equal"] {
+            assert_eq!(who(2, k).as_deref(), Some("the text size"), "{k}");
+        }
+        for k in ["<Primary>c", "<Primary>d", "<Primary>backslash", "<Primary>space", "<Shift>Insert", "<Primary>Insert", "<Shift>Page_Up", "<Shift>End", "<Primary><Shift>Up"] {
+            assert_eq!(who(2, k).as_deref(), Some("the terminal and the programs in it"), "{k}");
+        }
+        for k in ["<Primary><Shift>k", "<Primary>1", "<Alt>c", "<Super>c", "F2", "F12", "<Primary>Home"] {
+            assert_eq!(who(2, k), None, "{k}");
+        }
+        // tabit's Shortcuts window looks at the commands too
+        assert_eq!(shared_keys(&KeyMap::from_raw(HashMap::new()), &cmds), Vec::<String>::new());
+        let mut raw = HashMap::new();
+        raw.insert("copy".to_string(), "F5".to_string());
+        let lines = shared_keys(&KeyMap::from_raw(raw), &cmds);
+        assert_eq!(lines, ["F5  \u{2014}  Copy / Quick command \u{201c}a command that is much longe\u{201d}"]);
+    }
+
+    #[test]
+    fn a_press_finds_its_quick_command() {
+        let ctrl_alt = GDK_CONTROL_MASK | GDK_MOD1_MASK;
+        let cmds = [quick("none", ""), quick("bare", "k"), quick("bad", "<Primary>NoSuchKey"), quick("reset", "<Primary><Alt>r"), quick("make", "F5")];
+        let hit = |kv: u32, st: u32| command_for(&cmds, kv, st).map(|c| c.cmd.as_str());
+        assert_eq!((hit('r' as u32, ctrl_alt), hit(0xffc2, 0)), (Some("reset"), Some("make")));
+        assert_eq!(hit('R' as u32, ctrl_alt | 1 << 1), Some("reset"), "with Caps Lock on");
+        assert_eq!((hit('r' as u32, 0), hit('k' as u32, 0), hit('r' as u32, GDK_CONTROL_MASK), hit(0xffc2, GDK_SHIFT_MASK)), (None, None, None, None));
+        let mut c = quick("reset", "");
+        assert_eq!(c.typed(), "reset\r");
+        c.enter = false;
+        assert_eq!(c.typed(), "reset");
+    }
+
+    #[test]
+    fn a_key_held_down_runs_its_command_once() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let mut h = Held::default();
+        // down, and the repeats of X11: the first after half a second
+        let ran = [0, 500, 533, 566, 1300].map(|ms| !h.repeats(0xffc2, at(ms)));
+        assert_eq!(ran, [true, false, false, false, false]);
+        h.let_go();
+        assert!(!h.repeats(0xffc2, at(1350)), "pressed again at once");
+        assert!(!h.repeats(0xffc3, at(1400)), "another key");
+        assert!(!h.repeats(0xffc3, at(2300)), "a Mac never said that it was let go");
+    }
+
+    #[test]
+    fn what_a_press_says_while_a_key_is_chosen() {
+        assert_eq!((pick(0xff1b, 0), pick(0xff08, 0), pick(0xffff, 0)), (Pick::Cancel, Pick::Off, Pick::Default));
+        assert_eq!((pick(0xffe3, 0), pick('k' as u32, 0), pick('K' as u32, GDK_SHIFT_MASK)), (Pick::Wait, Pick::Bare, Pick::Bare));
+        // what is written down is the same key when it is read again
+        for (kv, st) in [('K' as u32, GDK_CONTROL_MASK | GDK_SHIFT_MASK), (0xff08, GDK_CONTROL_MASK), (0xffc2, 0), ('1' as u32, GDK_MOD1_MASK)] {
+            let Pick::Key(name) = pick(kv, st) else { panic!("{kv:x}") };
+            assert_eq!(parse_accel(&name), Some(Accel { keyval: normalize_event_key(kv, 0).0, mods: st }), "{name}");
+        }
     }
     use std::time::{SystemTime, UNIX_EPOCH};
 
