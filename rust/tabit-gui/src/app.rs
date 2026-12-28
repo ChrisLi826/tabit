@@ -2211,12 +2211,12 @@ impl TabitApp {
         unsafe { gtk_widget_show_all(self.cmd_bar) };
     }
 
-    /// Type a quick command into the terminal shown; false: none is shown.
-    fn type_quick(&self, qc: &QuickCmd) -> bool {
-        let Some(vte) = self.active_vte() else { return false };
-        vte.feed_child(qc.typed().as_bytes());
-        self.focus_active_content();
-        true
+    /// Type a quick command into the terminal shown, if one is.
+    fn type_quick(&self, qc: &QuickCmd) {
+        if let Some(vte) = self.active_vte() {
+            vte.feed_child(qc.typed().as_bytes());
+            self.focus_active_content();
+        }
     }
 
     /// A key with the Mac's Command key. A text box keeps the ones it knows;
@@ -2252,7 +2252,11 @@ impl TabitApp {
             let on_list = b.list_key(kv, state);
             // before tabit's own: the user chose this key, and an update can
             // bring a new default that uses it too
-            if on_list.is_none() && crate::shortcuts::command_for(&b.commands, kv, state).is_some_and(|qc| b.type_quick(qc)) {
+            let quick = if on_list.is_none() { crate::shortcuts::command_for(&b.commands, kv, state) } else { None };
+            if let Some(qc) = quick.filter(|_| b.active_vte().is_some()) {
+                if !crate::chrome::QUICK_HELD.with(|h| h.borrow_mut().repeats(kv, std::time::Instant::now())) {
+                    b.type_quick(qc);
+                }
                 return true;
             }
             b.keys.match_action(kv, state).or(on_list).map(str::to_string)

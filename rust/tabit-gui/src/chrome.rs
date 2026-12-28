@@ -265,6 +265,7 @@ fn install_scroll_to_selected(listbox: *mut c_void) {
 /// Key release and focus loss can end a Ctrl+Tab gesture.
 fn install_dwell_events(win: *mut c_void) {
     tabit_vte::events::connect_event(win, "key-release-event", |ev| {
+        QUICK_HELD.with(|h| h.borrow_mut().let_go());
         let bit = mod_key_bit(tabit_vte::gtk::event_key(ev).0);
         if bit != 0 {
             if let Some(app) = app_rc() {
@@ -280,6 +281,7 @@ fn install_dwell_events(win: *mut c_void) {
         false
     });
     tabit_vte::events::connect_event(win, "focus-out-event", |_| {
+        QUICK_HELD.with(|h| h.borrow_mut().let_go());
         if let Some(app) = app_rc() {
             if let Ok(mut m) = app.try_borrow_mut() {
                 let live = m.live_ids();
@@ -571,6 +573,8 @@ thread_local! {
     static APP: RefCell<std::rc::Weak<RefCell<TabitApp>>> = const { RefCell::new(std::rc::Weak::new()) };
     /// True while `select_row_quietly` selects a row.
     static QUIET_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The key of the quick command that ran last, while it is held down.
+    pub(crate) static QUICK_HELD: RefCell<crate::shortcuts::Held> = RefCell::default();
 }
 
 /// Select a row without scrolling it into view: for a rebuilt list that

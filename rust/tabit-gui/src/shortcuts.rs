@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use crate::session::{load_commands, QuickCmd};
 use tabit_core::config::{config_dir, write_json_atomic};
 use tabit_vte::events::connect_void;
@@ -341,6 +342,27 @@ pub fn command_for(cmds: &[QuickCmd], keyval: u32, state: u32) -> Option<&QuickC
     usable(a).then(|| cmds.iter().find(|c| accel_of(c) == Some(a))).flatten()
 }
 
+/// A key held down comes again and again: a quick command runs once for it.
+/// Longer than any usual wait before the first repeat.
+const REPEAT: Duration = Duration::from_millis(800);
+
+#[derive(Default)]
+pub struct Held(Option<(u32, Instant)>);
+
+impl Held {
+    /// The key `kv` came: is it one that was never let go? A Mac does not
+    /// tell when a key pressed with Command is let go, so the time counts too.
+    pub fn repeats(&mut self, kv: u32, now: Instant) -> bool {
+        let again = self.0.is_some_and(|(k, at)| k == kv && now.duration_since(at) < REPEAT);
+        self.0 = Some((kv, now));
+        again
+    }
+
+    pub fn let_go(&mut self) {
+        self.0 = None;
+    }
+}
+
 /// The keys that more than one action or quick command has, a line for each.
 fn shared_keys(km: &KeyMap, cmds: &[QuickCmd]) -> Vec<String> {
     let acts = DEFAULT_KEY_ACTIONS.iter().filter_map(|(act, label, _)| Some((*km.parsed.get(*act)?, label.to_string())));
@@ -670,6 +692,20 @@ mod tests {
         assert_eq!(c.typed(), "reset\r");
         c.enter = false;
         assert_eq!(c.typed(), "reset");
+    }
+
+    #[test]
+    fn a_key_held_down_runs_its_command_once() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let mut h = Held::default();
+        // down, and the repeats of X11: the first after half a second
+        let ran = [0, 500, 533, 566, 1300].map(|ms| !h.repeats(0xffc2, at(ms)));
+        assert_eq!(ran, [true, false, false, false, false]);
+        h.let_go();
+        assert!(!h.repeats(0xffc2, at(1350)), "pressed again at once");
+        assert!(!h.repeats(0xffc3, at(1400)), "another key");
+        assert!(!h.repeats(0xffc3, at(2300)), "a Mac never said that it was let go");
     }
 
     #[test]
