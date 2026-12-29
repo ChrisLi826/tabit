@@ -10,8 +10,8 @@
 //! picture's bytes follow its line. It ends when tabit hangs up.
 
 /// Raise it with every change to this program: the installer leaves a "tabit
-/// Desktop" of the same version alone, and a new one must be allowed again.
-const VERSION: &str = "3";
+/// Desktop" of the same version alone, and only a new version reaches the user.
+const VERSION: &str = "4";
 
 #[cfg(target_os = "macos")]
 mod hands;
