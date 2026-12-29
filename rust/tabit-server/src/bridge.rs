@@ -44,6 +44,11 @@ pub trait TabitBridge: Send + Sync {
     /// Whether `/api/file` read-only document/image access is enabled.
     fn files_enabled(&self) -> bool;
 
+    /// Whether Tabit Chat shows the chats of the user's other computers.
+    fn computers_enabled(&self) -> bool {
+        true
+    }
+
     fn share_dir(&self) -> PathBuf;
     fn asset_dir(&self) -> PathBuf {
         self.share_dir()

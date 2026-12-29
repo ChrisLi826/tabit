@@ -3,6 +3,7 @@
 pub mod askpass;
 pub mod bridge;
 pub mod chat_service;
+pub mod computers;
 pub mod desk;
 pub mod http;
 pub mod kb;
