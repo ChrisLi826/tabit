@@ -156,16 +156,16 @@ pub fn why() -> Option<String> {
             *l.allowed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             return None;
         }
-        (false, false) => "Screen Recording and Accessibility",
+        (false, false) => "Screen Recording, and in System & App Protection Override (Accessibility before macOS 27.3)",
         (false, true) => "Screen Recording",
-        _ => "Accessibility",
+        _ => "System & App Protection Override (Accessibility before macOS 27.3)",
     };
     if !ASKED.swap(true, Ordering::Relaxed) {
         let _ = ask_on(&l, &l.eyes, &json!({ "op": "ask" }));
     }
     // a program is told "no" until it ends: the next look starts a new one
     drop_link(&l);
-    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and switch \"tabit Desktop\" on in {what}. Then open this page again."))
+    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and allow \"tabit Desktop\" in {what}. Then open this page again."))
 }
 
 /// The picture's size and the input method in use.

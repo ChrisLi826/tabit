@@ -205,8 +205,11 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   then tells you to look at the screen first.
 - **On a Mac** (a test for now) a small program of its own, **tabit Desktop**,
   sees the screen and presses the keys. macOS must allow it once, in System
-  Settings > Privacy & Security: **Screen Recording** for the picture and
-  **Accessibility** for the input. tabit itself, and the programs in its tabs,
+  Settings > Privacy & Security: **Screen Recording** for the picture, and for
+  the input **Accessibility**, which macOS 27.3 calls **System & App Protection
+  Override**. There, add tabit Desktop and choose **Override System
+  Protections**: macOS warns that it could then read and change all your data.
+  tabit itself, and the programs in its tabs,
   do not get these. An update of tabit leaves it as it is, unless the update
   brings a new tabit Desktop: then allow it again. The buttons send ⌘ in
   place of Ctrl. Text goes in without the clipboard, also while a Chinese
