@@ -84,7 +84,8 @@ impl Answer {
                 break;
             }
             if let Some((k, v)) = line.split_once(':') {
-                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                // a lone \r could end the line for a browser
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().replace(|c: char| c.is_control(), " ")));
             }
         }
         Some(Answer { status, headers, body: Box::new(r) })
@@ -584,9 +585,11 @@ impl Computers {
             return;
         }
         let status = answer.status;
-        // how a file may be shown (a page from it must not act as tabit's own)
-        let kept = ["content-disposition", "content-security-policy", "x-frame-options", "x-content-type-options", "cache-control", "x-desk-id", "x-desk-size", "x-desk-parts", "x-desk-hash"];
-        let extra_headers = answer.headers.iter().filter(|(k, _)| kept.contains(&k.as_str())).cloned().collect();
+        // what the other computer sends is shown under our own rules for a file,
+        // whatever its answer says: a page from it must not act as tabit's own
+        let kept = ["content-disposition", "x-desk-id", "x-desk-size", "x-desk-parts", "x-desk-hash"];
+        let mut extra_headers = crate::http::file_headers();
+        extra_headers.extend(answer.headers.iter().filter(|(k, _)| kept.contains(&k.as_str())).cloned());
         let Some(body) = answer.all() else {
             writer.send_json(502, &json!({ "error": format!("the answer of {name} was cut off") }));
             return;

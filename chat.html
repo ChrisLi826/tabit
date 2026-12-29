@@ -6332,7 +6332,7 @@ async function profile(t = cur) {
         }).join("")).join("");
       const stEl = $("p-stats"), el = $("p-lib");
       if (stEl) {
-        stEl.innerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
+        stEl.innerHTML = `<div class="stats"><div><b>${+lib.turns || 0}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
       }
       if (el) {
         el.innerHTML = bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;

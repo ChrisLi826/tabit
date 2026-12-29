@@ -1194,15 +1194,7 @@ impl AppRouter {
         writer.send_with_meta(ResponseMeta {
             status: 200,
             ctype: ctype.to_string(),
-            extra_headers: vec![
-                ("Cache-Control".into(), "no-store".into()),
-                ("X-Content-Type-Options".into(), "nosniff".into()),
-                ("X-Frame-Options".into(), "SAMEORIGIN".into()),
-                (
-                    "Content-Security-Policy".into(),
-                    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'".into(),
-                ),
-            ],
+            extra_headers: crate::http::file_headers(),
             body: data.to_vec(),
         });
     }
