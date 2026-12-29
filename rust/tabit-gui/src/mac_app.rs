@@ -16,13 +16,11 @@ pub struct Own {
     before: Vec<(&'static str, Option<std::ffi::OsString>)>,
 }
 
-/// Where a file of the app goes: (folder in the app, below which folder of
-/// the user, mode).
-const PROGRAMS: [(&str, &str); 4] = [
+/// The small programs, and the folder of the user each one goes to.
+const PROGRAMS: [(&str, &str); 3] = [
     ("tty_shim", ".local/bin"),
     ("tabit-tabs", ".local/bin"),
     ("grok_status_hook", ".local/share/tabit"),
-    ("sudo_askpass", ".local/share/tabit"),
 ];
 
 impl Own {
@@ -130,15 +128,21 @@ fn settle_in(contents: &Path, home: &Path) -> io::Result<()> {
     for (name, folder) in PROGRAMS {
         put(&contents.join("Helpers").join(name), &home.join(folder).join(name), 0o755)?;
     }
-    let link = home.join(".local/bin/tabit");
-    let exe = contents.join("MacOS/tabit");
-    if fs::read_link(&link).ok().as_deref() != Some(&exe) {
-        let new = link.with_file_name(format!(".tabit.new.{}", std::process::id()));
-        let _ = fs::remove_file(&new);
-        std::os::unix::fs::symlink(&exe, &new)?;
-        fs::rename(&new, &link)?;
+    // these two have windows, so they need the libraries beside them
+    link(&contents.join("MacOS/tabit"), &home.join(".local/bin/tabit"))?;
+    link(&contents.join("Helpers/sudo_askpass"), &share.join("sudo_askpass"))
+}
+
+/// Have `at` be a link to `to`, in one step.
+fn link(to: &Path, at: &Path) -> io::Result<()> {
+    if fs::read_link(at).ok().as_deref() == Some(to) {
+        return Ok(());
     }
-    Ok(())
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let new = at.with_file_name(format!(".{name}.new.{}", std::process::id()));
+    let _ = fs::remove_file(&new);
+    std::os::unix::fs::symlink(to, &new)?;
+    fs::rename(&new, at)
 }
 
 /// Copy a file unless it is there already. The new one takes the old one's
@@ -229,6 +233,7 @@ mod tests {
         assert_eq!(read(".local/share/tabit/chats/keep"), "mine");
         assert!(!share.join("vendor/gone.js").exists());
         assert_eq!(fs::read_link(home.join(".local/bin/tabit")).unwrap(), c.join("MacOS/tabit"));
+        assert_eq!(fs::read_link(share.join("sudo_askpass")).unwrap(), c.join("Helpers/sudo_askpass"));
         let shim = home.join(".local/bin/tty_shim");
         assert_eq!(fs::metadata(&shim).unwrap().permissions().mode() & 0o777, 0o755);
         // a second start writes nothing

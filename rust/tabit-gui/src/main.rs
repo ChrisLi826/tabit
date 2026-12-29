@@ -643,6 +643,20 @@ pub(crate) fn present_main_window() {
 
 /// Python's dialog when the running tabit could not be asked to show.
 fn show_already_running_dialog() {
+    show_warning(
+        "tabit is already running",
+        concat!(
+            "Could not signal the existing process.\n",
+            "If you do not see the window, end the old process and remove ",
+            "the lock, then start again:\n",
+            "  killall -9 tabit 2>/dev/null; ",
+            "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
+        ),
+    );
+}
+
+/// A warning before there is a window; it returns when it was read.
+fn show_warning(text: &str, detail: &str) {
     use tabit_vte::gtk::{
         cstr, gtk_dialog_run, gtk_message_dialog_format_secondary_text, gtk_message_dialog_new,
         GTK_BUTTONS_OK, GTK_MESSAGE_WARNING,
@@ -651,14 +665,7 @@ fn show_already_running_dialog() {
         return;
     }
     let fmt = cstr("%s");
-    let text = cstr("tabit is already running");
-    let detail = cstr(concat!(
-        "Could not signal the existing process.\n",
-        "If you do not see the window, end the old process and remove ",
-        "the lock, then start again:\n",
-        "  killall -9 tabit 2>/dev/null; ",
-        "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
-    ));
+    let (text, detail) = (cstr(text), cstr(detail));
     unsafe {
         let d = gtk_message_dialog_new(
             std::ptr::null_mut(),
@@ -741,10 +748,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Err(e) = own.settle() {
         eprintln!("tabit: {e}");
-        if init_gtk() {
-            own.loaded();
-            tabit_vte::gtk::show_message(std::ptr::null_mut(), tabit_vte::gtk::GTK_MESSAGE_WARNING, "tabit cannot start", Some(&e));
-        }
+        show_warning("tabit cannot start from here", &e);
         return ExitCode::FAILURE;
     }
     // tmux servers that already run get the PATH set above; before any tab

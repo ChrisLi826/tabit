@@ -199,6 +199,9 @@ All it needs is inside the app. The Command key does what Ctrl does in tabit's
 shortcuts.
 
 - To update: **Check for Updates** in Settings.
+- When you had tabit from Terminal before: quit it first, and after the new one
+  has opened, move the old one (in the Applications folder of your home folder)
+  to the Trash.
 - To remove it: drag the app to the Trash. Your chats and settings stay in
   `~/.local/share/tabit` and `~/.config/tabit`.
 - Without a browser, in Terminal. This one asks nothing the first time:

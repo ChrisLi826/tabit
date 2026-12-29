@@ -132,6 +132,18 @@ fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
     if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == 0 {
         return None;
     }
+    // Not an app with an icon in the Dock: one started in a tab would share
+    // the tab's group, and Force Quit on its icon would end every AI tab
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn TransformProcessType(psn: *const [u32; 2], to: u32) -> i32;
+        }
+        const THIS_PROCESS: [u32; 2] = [0, 2];
+        const WINDOWS_ONLY: u32 = 4;
+        unsafe { TransformProcessType(&THIS_PROCESS, WINDOWS_ONLY) };
+    }
 
     let user = env::var("USER")
         .or_else(|_| env::var("LOGNAME"))

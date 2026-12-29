@@ -144,6 +144,9 @@ def fill(app):
 
     add(main, main, "@executable_path/../Frameworks")
     add(os.path.realpath(f"{kegs['tmux']}/bin/tmux"), f"{app}/Contents/Helpers/tmux", "@executable_path/../Frameworks")
+    # the password window: it stays in the app, with a link to it
+    ask = f"{app}/Contents/Helpers/sudo_askpass"
+    add(ask, ask, "@executable_path/../Frameworks")
     # svg pictures come through a loader; the other kinds are inside gdk-pixbuf
     loaders = "lib/gdk-pixbuf-2.0/2.10.0/loaders"
     svg = [f for f in os.listdir(f"{kegs['librsvg']}/{loaders}") if "svg" in f][0]
@@ -189,9 +192,9 @@ def fill(app):
     for k in sorted(used):
         p = parts[k]
         lines.append(f"{k} {p['version']}  {p['license']}\n    {p['home']}")
-        texts = [f for f in os.listdir(kegs[k]) if re.match(r"(?i)(copying|licen[cs]e|copyright)", f)]
+        texts = [f for f in os.listdir(kegs[k]) if re.match(r"(?i)(l?gpl|copying|licen[cs]e|copyright)", f)]
         if not texts:
-            print("no licence text:", k, file=sys.stderr)
+            sys.exit(f"{k}: no licence text")
         for t in texts:
             src = f"{kegs[k]}/{t}"
             (shutil.copytree if os.path.isdir(src) else shutil.copy)(src, f"{words}/{k}-{t}")
@@ -199,14 +202,16 @@ def fill(app):
         f.write("\n".join(lines) + "\n")
 
     # nothing may still look for Homebrew, or need a newer macOS
-    for p in done.values():
+    every = [os.path.join(d, f) for d, _, fs in os.walk(f"{app}/Contents") for f in fs]
+    every = [p for p in every if not os.path.islink(p) and open(p, "rb").read(4) == b"\xcf\xfa\xed\xfe"]
+    for p in every:
         for n in needs(p):
             if "homebrew" in n.lower() or n.startswith("/usr/local"):
                 sys.exit(f"{p} still loads {n}")
         v = re.search(r"minos (\d+)", run("otool", "-l", p))
         if not v or int(v[1]) > OLDEST:
             sys.exit(f"{p} needs macOS {v and v[1]}")
-    print(len(done) - 1, "programs and libraries from", len(used), "parts")
+    print(len(every), "programs and libraries from", len(used), "parts")
 
 
 if __name__ == "__main__":
