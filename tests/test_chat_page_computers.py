@@ -54,6 +54,15 @@ if (JSON.stringify(got) !== JSON.stringify(want)) { console.error(got); process.
         # what was picked last is kept for each computer
         self.assertEqual(re.findall(r"localStorage\.[gs]etItem\((?!ls\(|acctKey\()", form), [])
 
+    def test_names_from_another_computer_are_only_text(self):
+        # its list is not ours: a name with <img onerror=...> must not run here
+        form = re.search(r"^async function newChat\(.*?^}\n", self.src, re.M | re.S).group(0)
+        self.assertIn('<option value="${esc(c)}"${c === lastCli', form)
+        raw = re.findall(r'(?:value|title|data-[a-z]+|style)="[^"$]*\$\{(?!esc\()[^}]*\}', form)
+        self.assertEqual(raw, [])
+        # the AIs in the form and in a chat's settings
+        self.assertEqual(re.findall(r'<option value="\$\{c\}"', self.src), [])
+
     def test_names_in_ids(self):
         take = lambda pat: re.search(pat, self.src, re.S).group(0)
         script = "\n".join([

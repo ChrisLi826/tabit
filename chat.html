@@ -6112,7 +6112,7 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
       <label>New group name</label><input id="n-gname" maxlength="40" placeholder="Group name">
       <label>Group colour</label><div id="n-gcol">${freeClassic.length ? `<div class="gswatches">${freeClassic.map(swatchBtn).join("")}</div>` : ""}${freeRgb.length ? `<details class="gmore"${freeClassic.length ? "" : " open"}><summary>More colours (${freeRgb.length})</summary><div class="gswatches">${freeRgb.map(swatchBtn).join("")}</div></details>` : ""}</div>
     </div>
-    ${clis.length > 1 ? `<label>AI</label><select id="n-cli">${clis.map((c) => `<option value="${c}"${c === lastCli ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select>` : ""}
+    ${clis.length > 1 ? `<label>AI</label><select id="n-cli">${clis.map((c) => `<option value="${esc(c)}"${c === lastCli ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select>` : ""}
     <div id="n-acctbox" hidden><label>Account</label><select id="n-account"></select></div>
     <div id="n-use" hidden></div>
     <div id="n-modelbox" hidden><label>Model</label><select id="n-model"></select>
@@ -6407,7 +6407,7 @@ const settingsSheet = async (t, m, cfg) => {
     if ((codex || agy) && modelNow && !cmodels.some((x) => x.name === modelNow)) cmodels.push({ name: modelNow, label: modelNow, efforts: ["", ...(agyEffort ? [agyEffort] : [])] });
     sheet(`<h2>${t.planner ? "Planner" : "Chat"}</h2><div id="e-look"></div><div class="hint">${m.tab ? "Its tab in tabit: the name is the tab’s name" : esc(tilde(m.cwd))}</div>
       <label>Name</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
-      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${c}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">Switch</button></div>
+      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${esc(c)}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">Switch</button></div>
       <div class="hint">The tab runs the AI you pick instead, in the same folder. It gets the recent messages and goes on. Switch back, and the earlier AI goes on with its own conversation.</div>` : ""}
       <div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>Account</label><select id="e-account">${accts.map((a) => `<option value="${esc(a.name)}"${a.name === (m.account || "") ? " selected" : ""}>${esc(a.label)}</option>`).join("")}</select></div>
       <div ${m.tab ? "hidden" : ""}><label>When Claude wants to do something</label><select id="e-mode">${opts(cfg.modes, m.mode, (x) => MODE_NAME[x])}</select>
@@ -6887,8 +6887,7 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     }
   });
 }
-function openAccountColorSheet(k) {
-  const label = acctLabels.get(k) || k || "Account";
+function openAccountColorSheet(k, label = acctLabels.get(k) || k || "Account") {
   const cliPart = String(k || "").split("/")[0];
   const cliBadge = TILE_CLI[cliPart] || (cliPart ? cliPart.toUpperCase() : "CLAUDE");
   const defHex = defaultAccountColor(k);
@@ -6986,7 +6985,7 @@ function openUsageCtxMenu(uEl, clientX, clientY) {
     if (act === "color") {
       await setAccountColor(k, val);
     } else if (act === "color-custom") {
-      openAccountColorSheet(k);
+      openAccountColorSheet(k, label);
     } else if (act === "color-reset") {
       await setAccountColor(k, null);
     } else if (act === "toggle") {
