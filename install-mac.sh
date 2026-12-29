@@ -21,7 +21,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     if cd "$share" 2> /dev/null; then
         # shellcheck disable=SC2086
         rm -f $pages grok_status_hook sudo_askpass source-dir
-        rm -rf ./agent-detection ./vendor
+        rm -rf ./agent-detection ./vendor "./tabit Desktop.app"
     fi
     echo "tabit removed; your chats and settings are still in $share and ~/.config/tabit"
     exit 0
@@ -90,7 +90,7 @@ fi
 if [ $from = . ]; then
     # a browser marks what it saves, and a Mac does not start a marked
     # program that has no paid Apple signature: you ran this to install it
-    xattr -d com.apple.quarantine tabit tty_shim tabit-tabs grok_status_hook sudo_askpass 2> /dev/null || true
+    xattr -d com.apple.quarantine tabit tty_shim tabit-tabs grok_status_hook sudo_askpass tabit_desktop 2> /dev/null || true
 fi
 version=$("$from/tabit" --version | sed -n 's/^tabit v\([0-9.]*\).*/\1/p')
 
@@ -139,6 +139,40 @@ cat > "$new/Info.plist" << PLIST
 PLIST
 xattr -cr "$work/tabit.app"
 codesign --force --sign - "$work/tabit.app"
+
+# the desktop view's own program. macOS ties what you allow it to this very
+# copy, so one of the same version stays as it is
+desk="$share/tabit Desktop.app"
+desk_version=$("$from/tabit_desktop" --version)
+if [ "$(defaults read "$desk/Contents/Info" CFBundleVersion 2> /dev/null)" != "$desk_version" ] ||
+    ! codesign --verify --strict "$desk" 2> /dev/null; then
+    new="$work/tabit Desktop.app/Contents"
+    mkdir -p "$new/MacOS" "$new/Resources"
+    install -m 755 "$from/tabit_desktop" "$new/MacOS/tabit_desktop"
+    cp "$work/tabit.app/Contents/Resources/tabit.icns" "$new/Resources/"
+    cat > "$new/Info.plist" << PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>tabit Desktop</string>
+    <key>CFBundleIdentifier</key><string>io.github.chrisli826.tabit.desktop</string>
+    <key>CFBundleExecutable</key><string>tabit_desktop</string>
+    <key>CFBundleIconFile</key><string>tabit</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$desk_version</string>
+    <key>CFBundleVersion</key><string>$desk_version</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+    xattr -cr "$work/tabit Desktop.app"
+    codesign --force --sign - "$work/tabit Desktop.app"
+    rm -rf "$desk"
+    mv "$work/tabit Desktop.app" "$desk"
+fi
+
 [ ! -d "$app" ] || mv "$app" "$old"
 mv "$work/tabit.app" "$app"
 

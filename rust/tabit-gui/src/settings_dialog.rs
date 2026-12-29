@@ -1179,7 +1179,7 @@ where
         // macOS asks on this screen, so now and not when a phone opens the view
         #[cfg(target_os = "macos")]
         if merged.get("remote_desk").and_then(|v| v.as_bool()).unwrap_or(false) {
-            crate::desk_mac::why();
+            std::thread::spawn(crate::desk_mac::why);
         }
     } else {
         if resp == RESP_RESTART {

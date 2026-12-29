@@ -12,7 +12,7 @@ mkdir -p "dist/$name"
 cp install.sh install-mac.sh chat.html remote.html settings.js kb.html kb.js \
     tabit_chrome.toml grok_status_hook.py tabit.svg tabit-app.svg \
     tabit-remote.svg tabit-remote-app.svg LICENSE "dist/$name/"
-for p in tabit tty_shim tabit-tabs grok_status_hook sudo_askpass; do
+for p in tabit tty_shim tabit-tabs grok_status_hook sudo_askpass tabit_desktop; do
     install -m 755 "rust/target/release/$p" "dist/$name/$p"
 done
 cp -R agent-detection vendor "dist/$name/"
