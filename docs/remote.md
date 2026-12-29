@@ -203,6 +203,17 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   everything asked behind it; so is what was still waiting when you left
   the page. One that had already left the phone may still arrive: the page
   then tells you to look at the screen first.
+- **On a Mac** macOS must allow it once, in System Settings >
+  Privacy & Security: **Screen Recording** for the picture, and for the input
+  **Accessibility**, which macOS 27.3 calls **System & App Protection
+  Override**. Add tabit there and choose **Override System Protections**, then
+  restart tabit. macOS warns that tabit could then read and change all your
+  data. **So can every program in its tabs, the AI ones too**: macOS counts
+  them as tabit. They can also see the screen and press keys on their own.
+  The buttons send ⌘ in place of Ctrl. Text goes in without the clipboard,
+  also while a Chinese input method is on. A tap on the Dock opens the icon you
+  tapped and leaves the pointer where it is, or the Dock would grow and move
+  its icons. Only the main screen shows.
 - The picture shows everything on the screen, also other programs' windows
   and a browser's own sign-in windows. The mouse pointer is not in it; a dot
   marks your last tap.

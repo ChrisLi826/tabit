@@ -1387,7 +1387,7 @@ mod tests {
     #[test]
     fn note_pane_widget_checks() {
         // needs a display; skip quietly in a headless run
-        if !tabit_vte::init_gtk() {
+        if !tabit_vte::init_gtk_for_test() {
             return;
         }
         note_pane_is_freed_when_the_tab_drops_it();

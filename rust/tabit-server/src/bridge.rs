@@ -89,7 +89,8 @@ pub trait TabitBridge: Send + Sync {
     }
 
     /// Send a tap, scroll, text or key to the screen. Ok: the typed chars
-    /// the keyboard layout has no key for. Err: (status, reason), never the
+    /// the keyboard layout has no key for; of a tap on a Mac, which way it
+    /// went ("dock", "mouse", "no-dock"). Err: (status, reason), never the
     /// typed text.
     fn desk_input(&self, _input: &DeskInput) -> Result<String, (u16, String)> {
         Err((403, crate::desk::NOT_HERE.to_string()))

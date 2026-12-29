@@ -92,6 +92,8 @@
   .pchead .pc-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pchead .pc-w { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
   .pchead b { flex: none; padding: 1px 7px; background: var(--fg); color: var(--bg); font-size: calc(13px * var(--fs, 1)); border-radius: 6px; }
+  .pchead .pc-d { flex: none; display: grid; place-items: center; width: 38px; height: 34px; margin: -6px 0; padding: 0; border: 1px solid var(--dim); border-radius: 8px; background: none; color: var(--fg); }
+  .pchead .pc-d svg { width: 19px; height: 19px; }
   .pchead .pc-f { flex: none; width: 1em; color: var(--dim); text-align: center; }
   .pcsec.off .card { opacity: .45; filter: grayscale(1); }
   .card { display: flex; gap: 14px; align-items: center; border-radius: 16px; padding: 11px 8px; cursor: pointer; user-select: none; transition: background .12s; }
@@ -936,7 +938,7 @@
     gap: 8px;
   }
   body.metro .pchead { grid-column: 1 / -1; font-weight: 300; }
-  body.metro .pchead b, body.metro #pcs button { border-radius: 0; }
+  body.metro .pchead b, body.metro .pchead .pc-d, body.metro #pcs button { border-radius: 0; }
   body.metro .card.mtile {
     position: relative;
     display: flex;
@@ -2550,7 +2552,7 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
     <div id="pl-list"></div>
   </section>
   <section id="desk" class="view">
-    <div id="dk-bar"><button id="dk-back" type="button" title="back">‹</button><b>Desktop</b><span id="dk-live" class="pill"><i class="dot"></i><span>…</span></span>
+    <div id="dk-bar"><button id="dk-back" type="button" title="back">‹</button><b id="dk-name">Desktop</b><span id="dk-live" class="pill"><i class="dot"></i><span>…</span></span>
       <button id="dk-kb" type="button" aria-pressed="true" aria-label="keys and text box" title="show or hide the keys and the text box"></button><button id="dk-out" type="button" title="zoom out" disabled>−</button><button id="dk-in" type="button" title="zoom in">＋</button></div>
     <div id="dk-area"><div id="dk-pic"><canvas id="dk-img" role="img" aria-label="this computer's screen" width="0" height="0"></canvas><i id="dk-mark"></i></div></div>
     <div id="dk-bot">
@@ -3370,7 +3372,8 @@ function pcHeadHtml(p, rows) {
   const asks = off ? 0 : pcAsks(rows), news = off ? 0 : rows.filter((r) => r.state === "ready" || r.unseen).length;
   const word = !p ? "this computer" : off ? `off · seen ${seen === "now" ? "just now" : seen + " ago"}` : p.note || (p.data ? "" : "…");
   return `<div class="pchead" data-pc="${esc(id)}" role="button" tabindex="0" aria-expanded="${!pcFold.has(id)}" title="${pcFold.has(id) ? "tap to open" : "tap to fold"}">${PC_ICON(p ? p.os : "")}` +
-    `<span class="pc-n">${esc(p ? p.name : pcs.me || "This computer")}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
+    `<span class="pc-n">${esc(p ? p.name : pcs.me || "This computer")}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}` +
+    `${p && p.on && pcDesk.get(id)?.ok ? `<button type="button" class="pc-d" data-desk="${esc(id)}" title="its desktop" aria-label="the desktop of ${esc(p.name)}">${PC_ICON("")}</button>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
 }
 let lastCardsKey = "", lastPcsHtml = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
 const sinceClock = (html) => html.replace(/(--flip-at:|--ring-off:|animation-delay:)-\d+ms/g, "");
@@ -3452,12 +3455,29 @@ function renderList(data, keep = listScroll().scrollTop) {
 // says "busy" while it asks them for the first time, or after something was
 // done there: then it is asked again soon
 let pcTimer = null;
+// whose desktop can be used now: asked when a computer shows up, then once a minute
+const pcDesk = new Map();
+function pcDesks() {
+  for (const p of pcs.computers) {
+    const had = pcDesk.get(p.id), now = Date.now();
+    if (!p.on) { pcDesk.delete(p.id); continue; }
+    if (had && now - had.at < 60000) continue;
+    pcDesk.set(p.id, { ok: !!had && had.ok, at: now });
+    deskAsk(p.id).then((st) => st.ok === true, () => false).then((ok) => {
+      const was = pcDesk.get(p.id);
+      if (!was || was.ok === ok) return;
+      was.ok = ok;
+      if (cfg && $("cards").offsetParent) renderList(cfg);
+    });
+  }
+}
 async function loadComputers() {
   clearTimeout(pcTimer);
   const was = pcs;
   try { pcs = await poll("api/computers"); } catch (_e) { return; }      // one lost look keeps them
   if (pcs !== was && cfg && $("cards").offsetParent) renderList(cfg);
   if (pcs !== was && cur && cur.meta && pcOf(cur.id)) header(cur);      // its computer has a name now
+  pcDesks();
   if (pcs.busy) pcTimer = setTimeout(loadComputers, 700);
 }
 let lostList = false;
@@ -3492,6 +3512,8 @@ $("scroller").addEventListener("scroll", () => {
   top.style.setProperty("--fold", Math.min(1, $("scroller").scrollTop / h).toFixed(3));
 }, { passive: true });
 $("cards").addEventListener("click", (e) => {
+  const far = e.target.closest(".pc-d");
+  if (far) { e.stopPropagation(); location.hash = "#d/" + far.dataset.desk; return; }
   const h = e.target.closest(".pchead");
   if (h) {
     if (!pcFold.delete(h.dataset.pc)) pcFold.add(h.dataset.pc);
@@ -3556,7 +3578,8 @@ function route() {
   if (location.hash !== "#p") planNewClose();
   if (location.hash === "#p") { openPlan(); return; }
   if (location.hash === "#p/c") { planChat(); return; }
-  if (location.hash === "#d") { openDesk(); return; }
+  const d = location.hash.match(/^#d(?:\/([\w-]+))?$/);      // #d/macbook-air: the desktop of another computer
+  if (d) { openDesk(d[1] || ""); return; }
   if (!m) { showList(); return; }
   openTalk(m[1] === "c" ? "chats" : "groups", m[2]);
 }
@@ -3799,6 +3822,8 @@ let deskLast = null, deskQ = Promise.resolve(), deskFrameErr = false;
 let deskPt = null, deskTap = null, deskPtr = "", deskMarkT = 0;
 let deskIme = "", deskHere = false, deskPending = 0;       // the input method; this page is open on that very computer; inputs on their way
 let deskScr = [16, 9], deskAuto = true, deskKeysOn = null; // the screen's size; nobody zoomed yet; the keys were shown or hidden by hand
+let deskFrom = "";                          // the other computer whose desktop this is; "": this one's
+const deskUrl = (what, pc, q = "") => `api/desk/${what}${q || pc ? "?" : ""}${q}${pc ? `${q ? "&" : ""}pc=${encodeURIComponent(pc)}` : ""}`;
 // state: 200 with ok:true shows the entry; a 404 or 403 (an older server, or typing off) hides it
 async function deskCheck() {
   let st = null;
@@ -3820,10 +3845,41 @@ function deskSize(w, h) {
 // the IME key is blue while an input method is on. Text is pasted then, so only a hidden one needs a word
 function deskImeIs(ime) { deskIme = ime && !String(ime).startsWith("xkb:") ? String(ime) : ""; $("dk-ime").classList.toggle("on", !!deskIme); }
 function deskImeHint() {
-  const say = deskIme && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
+  const say = deskIme && !deskMac && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
   if (say || $("dk-msg").className === "ime") deskSay(say, "ime");
 }
-async function openDesk() {
+// a Mac copies with ⌘C, in its terminals too: ⌘ in the place of Ctrl, and no Ctrl+Shift
+let deskMac = false;
+function deskKeysFor(mac) {
+  if (mac === deskMac) return;
+  deskMac = mac;
+  for (const b of document.querySelectorAll("#dk-keys button[data-m]")) {
+    b.dataset.pc ??= JSON.stringify([b.dataset.m, b.textContent, b.title]);
+    const [m, text, title] = JSON.parse(b.dataset.pc), shift = m.includes("shift");
+    b.dataset.m = mac ? "super" : m;
+    b.textContent = mac ? text.replace("Ctrl+", "⌘") : text;
+    b.title = mac ? title.replace("Ctrl+", "⌘") : title;
+    b.hidden = mac && shift;
+  }
+}
+// the state of another computer's desktop. A tabit not restarted since its update knows no "pc" and
+// answers with its own screen: a tap meant for the other computer would land here
+async function deskAsk(pc) {
+  const st = await api(deskUrl("state", pc));
+  if (st.pc !== pc) throw new Error("tabit on the computer of this page must be restarted first: it would show its own screen.");
+  return st;
+}
+// another computer: a page just opened does not know it yet, so it is tried a few times
+async function deskFar(pc, gen) {
+  for (let n = 0; ; n++) {
+    try { return await deskAsk(pc); }
+    catch (e) { if (n === 3 || gen !== deskGen) return { ok: false, why: e.message }; }
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+}
+async function openDesk(pc = "") {
+  deskFrom = pc;
+  $("dk-name").textContent = pc ? (pcById(pc) || {}).name || pc : "Desktop";
   if (wide.matches) {                      // the list stays beside it
     if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
     loadList();
@@ -3833,11 +3889,12 @@ async function openDesk() {
   deskOn = true; deskRun = false; const gen = ++deskGen;
   deskKeys(); deskRoom();
   deskSay(""); deskLive("…"); deskFrameErr = false;
-  const st = await deskCheck();
+  const st = await (pc ? deskFar(pc, gen) : deskCheck());
   if (gen !== deskGen) return;             // closed meanwhile
   if (!st) { location.hash = ""; return; }  // no Desktop on this server
   if (!st.ok) { deskSay(st.why || "The desktop is not available.", "err"); deskLive("off"); return; }
   deskSize(st.w, st.h);
+  deskKeysFor(st.mac === true);
   deskImeIs(st.ime); deskImeHint(); deskHere = st.here === true;
   deskRun = true; deskFrame();
 }
@@ -3871,7 +3928,7 @@ async function deskFrame() {
   alive(DESK_WAIT_MS + 10000);
   let next = 0;
   try {
-    const res = await fetch(`api/desk/live?have=${encodeURIComponent(deskHave)}&wait=${DESK_WAIT_MS}`, { signal: stop.signal, cache: "no-store" });
+    const res = await fetch(deskUrl("live", deskFrom, `have=${encodeURIComponent(deskHave)}&wait=${DESK_WAIT_MS}`), { signal: stop.signal, cache: "no-store" });
     if (res.status === 200) await deskDraw(res, gen, () => alive(10000));     // a slow line may take its time
     else if (res.status !== 204) {
       const out = await res.json().catch(() => ({}));
@@ -3928,7 +3985,7 @@ function deskFail(text, kind) { deskCut = Date.now(); if (deskOn) deskSay(text, 
 function deskPost(path, body) {
   if (!deskRun) return Promise.resolve(null);
   if (deskHere) { deskSay("This is the very computer you see: use its own mouse and keys.", "warn"); return Promise.resolve(null); }
-  const at = Date.now(), gen = deskGen;
+  const at = Date.now(), gen = deskGen, url = deskUrl(path, deskFrom);
   deskPending++;
   const run = deskQ.then(async () => {
     if (at <= deskCut) return null;
@@ -3937,7 +3994,7 @@ function deskPost(path, body) {
     let out = null;
     const stop = new AbortController(), limit = setTimeout(() => stop.abort(), DESK_POST_MS);
     try {
-      const res = await fetch("api/desk/" + path, { method: "POST", signal: stop.signal,
+      const res = await fetch(url, { method: "POST", signal: stop.signal,
         headers: { "Content-Type": "application/json", "X-Tabit": "1" }, body: JSON.stringify(body) });
       out = await res.json().catch((e) => { if (e.name === "AbortError") throw e; return {}; });
       // 409: nothing was typed, so the text goes back into the box
@@ -4030,7 +4087,9 @@ function deskClick(p, button, count) {
   m.style.left = p.x * 100 + "%"; m.style.top = p.y * 100 + "%";
   m.classList.toggle("r", button === 3); m.classList.add("on");
   clearTimeout(deskMarkT); deskMarkT = setTimeout(() => m.classList.remove("on"), 1000);
-  deskPost("tap", { x: p.x, y: p.y, button, count });
+  deskPost("tap", { x: p.x, y: p.y, button, count }).then((out) => {
+    if (out && out.via === "no-dock") deskSay("macOS does not let tabit look for the Dock's icons: a tap on the Dock may open the one beside it.", "warn");
+  });
 }
 // a tap clicks at once, a second quick one makes it a double click (the server knows the first was
 // sent), a still press of 500 ms right-clicks; a drag or a scroll clicks nothing
@@ -4122,14 +4181,15 @@ $("dk-area").addEventListener("mousedown", (e) => {
 $("dk-text").addEventListener("mousedown", () => deskPic(false));
 $("dk-text").addEventListener("blur", (e) => { if (document.activeElement !== e.target) deskPic(false); });     // not when only the window lost the focus
 function deskPcKey(e) {
-  if (e.isComposing || e.metaKey || deskHere || !deskRun) return;
+  if (e.isComposing || deskHere || !deskRun) return;
+  if (e.metaKey && !(deskMac && /^[acvxz]$/i.test(e.key))) return;       // the browser's own: ⌘R, ⌘W ...
   const altGr = e.getModifierState("AltGraph"), box = e.currentTarget === $("dk-text");
-  if (e.key.length === 1 && (altGr || !(e.ctrlKey || e.altKey)) || e.key === "Process") { if (!box) { deskKeys(true); $("dk-text").focus(); deskPic(true); } return; }
+  if (e.key.length === 1 && (altGr || !(e.ctrlKey || e.altKey || e.metaKey)) || e.key === "Process") { if (!box) { deskKeys(true); $("dk-text").focus(); deskPic(true); } return; }
   const key = DESK_KEYS[e.key] || (/^[ -~]$/.test(e.key) ? e.key.toLowerCase() : "");
   if (!key) return;
   e.preventDefault();
   if (e.repeat && (deskPending || key === "enter")) return;       // a held key goes as fast as the line allows; Enter once
-  deskKey(key, [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift"].filter(Boolean));
+  deskKey(key, [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean));
 }
 $("dk-area").addEventListener("keydown", deskPcKey);
 const deskPressed = (id) => $(id).getAttribute("aria-pressed") === "true";

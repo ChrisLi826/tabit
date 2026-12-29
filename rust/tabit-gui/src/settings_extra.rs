@@ -6,7 +6,9 @@
 
 use libc::c_void;
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tabit_core::config::{config_dir, load_settings, share_dir};
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
@@ -379,6 +381,7 @@ pub fn ok_to_clean(dlg: *mut c_void, saved: &Map<String, Value>, now: &Map<Strin
 /// "Start tabit when I log in": a desktop entry of its own name, as
 /// install.sh deletes `autostart/tabit.desktop` (left by tabit 1). The file
 /// is the setting: the desktop's own tool can switch it off too.
+#[cfg(not(target_os = "macos"))]
 fn autostart_file() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -386,13 +389,23 @@ fn autostart_file() -> PathBuf {
 }
 
 pub fn autostart_on() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac::starts_at_login();
+    #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string(autostart_file()).is_ok_and(|s| autostart_says_on(&s))
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn autostart_says_on(entry: &str) -> bool {
     !entry.lines().any(|l| matches!(l.trim(), "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
 }
 
+#[cfg(target_os = "macos")]
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    crate::mac::set_start_at_login(on)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let file = autostart_file();
     if !on {
@@ -400,12 +413,6 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         };
-    }
-    if cfg!(target_os = "macos") {
-        // a Mac does not read desktop entries
-        return Err("this does not work on a Mac yet. You can add tabit yourself in \
-            System Settings > General > Login Items."
-            .into());
     }
     // the installed tabit; else the one that runs (its name ends in
     // " (deleted)" after an update)
@@ -421,6 +428,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     std::fs::write(&file, entry).map_err(|e| e.to_string())
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn autostart_entry(exe: &str) -> String {
     // the entry's own quoting: a path with a space or a sign stays one word
     let mut quoted = String::new();

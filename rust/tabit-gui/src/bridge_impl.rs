@@ -638,13 +638,16 @@ impl TabitBridge for GtkTabitBridge {
         if !s.get("remote_desk").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Some(crate::desk::WHY_OFF.to_string());
         }
-        if cfg!(target_os = "macos") {
-            return Some("the desktop view does not work on a Mac yet".to_string());
-        }
+        #[cfg(target_os = "macos")]
+        return crate::desk_mac::why();
+        #[cfg(not(target_os = "macos"))]
         crate::desk::ensure(|| Self::dispatch_on_idle(crate::desk::open_display).unwrap_or_else(Err)).err()
     }
 
     fn desk_info(&self) -> (i32, i32, String) {
+        #[cfg(target_os = "macos")]
+        return crate::desk_mac::info();
+        #[cfg(not(target_os = "macos"))]
         crate::desk::info()
     }
 

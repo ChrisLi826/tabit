@@ -22,6 +22,25 @@ class TestComputers(unittest.TestCase):
             for x in lines:
                 self.assertRegex(x, r"herePc\(\)|pcOf\(", x.strip()[:120])
 
+    def test_the_desktop_of_another_computer(self):
+        # every question of the view says whose desktop it is
+        self.assertEqual([x for x in self.src.splitlines() if '"api/desk/' in x and '"api/desk/state"' not in x], [])
+        url = re.search(r"const deskUrl = .*?\n", self.src).group(0)
+        ask = re.search(r"async function deskAsk\(pc\) \{.*?\n\}\n", self.src, re.S).group(0)
+        script = url + ask + r"""
+let says; const api = async () => says;
+const no = () => process.exit(2);
+(async () => {
+  says = { ok: true, pc: "mac-1" }; if (!(await deskAsk("mac-1")).ok) no();
+  for (says of [{ ok: true }, { ok: true, pc: "other" }]) { let threw = false; try { await deskAsk("mac-1"); } catch (_e) { threw = true; } if (!threw) no(); }
+})();
+const got = [deskUrl("tap", ""), deskUrl("tap", "mac-1"), deskUrl("live", "", "have=a&wait=1"), deskUrl("live", "mac-1", "have=a&wait=1")];
+const want = ["api/desk/tap", "api/desk/tap?pc=mac-1", "api/desk/live?have=a&wait=1", "api/desk/live?have=a&wait=1&pc=mac-1"];
+if (JSON.stringify(got) !== JSON.stringify(want)) { console.error(got); process.exit(1); }
+"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
+
     def test_names_in_ids(self):
         take = lambda pat: re.search(pat, self.src, re.S).group(0)
         script = "\n".join([

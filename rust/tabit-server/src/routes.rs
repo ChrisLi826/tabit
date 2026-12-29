@@ -603,7 +603,7 @@ impl AppRouter {
             let (w, h, ime) = if why.is_none() { self.bridge.desk_info() } else { (0, 0, String::new()) };
             writer.send_json(
                 200,
-                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime, "here": from_here(req) }),
+                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime, "here": from_here(req), "mac": cfg!(target_os = "macos") }),
             );
             return;
         }
@@ -663,6 +663,7 @@ impl AppRouter {
         };
         match self.bridge.desk_input(&input) {
             Ok(missed) if op == "type" => (200, json!({ "ok": true, "missed": missed, "ime": self.bridge.desk_info().2 })),
+            Ok(via) if op == "tap" && !via.is_empty() => (200, json!({ "ok": true, "via": via })),
             // the page shows which input method is on now
             Ok(_) if crate::desk::is_ime_switch(&input) => (200, json!({ "ok": true, "ime": self.bridge.desk_info().2 })),
             Ok(_) => (200, json!({ "ok": true })),

@@ -116,7 +116,8 @@ says so when it finds one; tabit never changes your Claude settings.
 
 For a folder that brings its own script `setup/kb_organize.sh`; without one this is not offered. A second tick, off by default,
 because it uses tokens. tabit starts the script every day at 06:00, and the long version on Sunday. When tabit was not open then, it is made up for once, about
-5 minutes after tabit starts. **Tidy now** starts the short one by hand. The **New** list and Settings show how it ended.
+5 minutes after tabit starts. **Tidy now** starts the short one by hand. When two of your
+computers share the notes, turn it on at one of them. The **New** list and Settings show how it ended.
 
 You pick the account, the model for weekdays and the one for Sunday. What you saved and did not sync yet goes along: the script keeps it
 in the history, looks for passwords in its own way, and sends it. Unlike the note writer above, **this AI has full access to this computer**,

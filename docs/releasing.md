@@ -72,17 +72,22 @@ out (`v2.3.4` → `v2.4.0`, `v2.3.4` → `v2.3.4.1`).
    send updating users down a path that fails. Pre-release tags
    (`vX.Y.Z-dev.N`) become pre-releases titled `· Develop Preview`.
 
-   A second job then builds `tabit-macos-arm64.tar.gz` on a Mac, installs and
-   opens it there, and adds it to the release with its checksum in
-   `tabit-macos-arm64.tar.gz.sha256`. It must never touch `SHA256SUMS`, which
-   every Linux update reads. A Mac's own update reads those two files: keep
-   their names, and it skips a release that has no Mac file.
+   Then, on the Mac that has the key "tabit signing":
+   `scripts/release-macos.sh vX.Y.Z`. It builds the tag, packs
+   `tabit-macos-arm64.dmg` (to download by hand) and
+   `tabit-macos-arm64.tar.gz` with its checksum (what a Mac's own update
+   reads: keep those two names), adds them to the draft, looks that all files
+   are there, shows the release and marks it latest. Until then the draft
+   waits, and the release before it stays the latest. It never touches
+   `SHA256SUMS`, which every Linux update reads. Only that key will do: macOS
+   ties the rights people gave tabit to it.
 
-   A third job, `publish`, looks that all four files are there, shows the
-   release and marks it latest. When the Mac job fails (GitHub may have no free
-   Mac) the draft waits and the release before it stays the latest: run the
-   failed job again. To give Linux the release without a Mac file, publish the
-   draft by hand; the README's Mac link is then dead until the file is there.
+   The app holds GTK, VTE, tmux and their libraries, as named in
+   `scripts/mac-libs.json`. `scripts/mac-libs.py --update` takes Homebrew's
+   newest: do that now and then for security fixes, and try the app after it.
+
+   To give Linux the release without a Mac file, publish the draft by hand;
+   the README's Mac link is then dead until the file is there.
 
 5. Confirm four places spell the **same** `vX.Y.Z · Name` string:
    - `APP_CODENAME` in `tabit.py`

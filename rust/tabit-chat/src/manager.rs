@@ -199,11 +199,13 @@ pub enum RouteOutcome {
 }
 
 /// What a member that has not heard the group yet is told first (Python's
-/// BRIEF, word for word: `from_group` knows a group's line by its start).
+/// BRIEF: `from_group` knows a group's line by its start. Where a line to a
+/// member goes is said here, see ROSTER_TEMPLATE).
 pub const BRIEF: &str = "You are in a group chat called \"{title}\" with these members: {names}. \
 You are \"{me}\". Messages arrive as \"[name]: text\"; \"user\" is the person. \
 Your replies to these messages show in the group. To talk to another \
-member, start a line of your reply with @name and a colon (\"@name: ...\"). \
+member, start a line in the last message of a turn, never between tool calls, \
+with @name and a colon (\"@name: ...\"). \
 To only mention a member, write its name without @. Only talk to them \
 when you need them: do not answer just to say thanks.";
 
@@ -657,10 +659,10 @@ mod tests {
     }
 
     #[test]
-    fn brief_is_pythons_word_for_word() {
+    fn brief_says_who_is_there_and_where_a_line_to_one_goes() {
         let want = "You are in a group chat called \"Team\" with these members: alice, bob. You are \"bob\". \
 Messages arrive as \"[name]: text\"; \"user\" is the person. Your replies to these messages show in the group. \
-To talk to another member, start a line of your reply with @name and a colon (\"@name: ...\"). \
+To talk to another member, start a line in the last message of a turn, never between tool calls, with @name and a colon (\"@name: ...\"). \
 To only mention a member, write its name without @. Only talk to them when you need them: do not answer just to say thanks.";
         assert_eq!(brief("Team", &["alice".into(), "bob".into()], "bob"), want);
     }

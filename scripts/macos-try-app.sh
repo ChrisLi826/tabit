@@ -23,6 +23,8 @@ check() { # words, then the command
     if "$@" > /dev/null 2>&1; then echo "ok    $what"; else echo "FAIL  $what"; bad=1; fi
 }
 gone() { [ ! -e "$1" ]; }
+# with no words it asks nothing and ends; dyld would kill it before that
+loads() { DYLD_PRINT_LIBRARIES=1 perl -e 'alarm 3; exec @ARGV' "$1" 2>&1 | grep -q libgtk-3; }
 unmarked() { ! xattr -r "$1" | grep -q quarantine; }
 sum_fits() { (cd "$dist" && shasum -a 256 -c "$name.tar.gz.sha256"); }
 
@@ -50,6 +52,7 @@ for way in curl browser; do
     check "no download mark is left on the app" unmarked "$app"
     check "no download mark is left on the commands" unmarked "$HOME/.local/bin"
     check "the command runs" "$HOME/.local/bin/tabit" --version
+    check "the password window finds its libraries" loads "$HOME/.local/share/tabit/sudo_askpass"
     for f in .local/bin/tty_shim .local/bin/tabit-tabs .local/share/tabit/sudo_askpass \
         .local/share/tabit/grok_status_hook .local/share/tabit/chat.html .local/share/tabit/kb.js; do
         check "there is $f" test -s "$HOME/$f"

@@ -361,10 +361,12 @@ same as a menu in a Claude tab: a tap presses that option's number in the tab.
 
 ## Tabs talk to each other
 
-A Claude tab can send a message to another Claude tab. When a line of its
-reply starts with `@name` and a colon (`@name: ...`), tabit types the whole
-reply into that tab, marked `[from @me]`; the other tab answers the same way,
-with a line that starts with `@me:`. Without the colon, `@name` only mentions
+A Claude tab can send a message to another Claude tab. When a line of its last
+message in a turn starts with `@name` and a colon (`@name: ...`), tabit types
+that whole message into that tab, marked `[from @me]`; the other tab answers the same way,
+with a line that starts with `@me:`. A line written
+between two tool calls may not go: newer models hand on those words as a
+summary, so each tab is told to put it at the end. Without the colon, `@name` only mentions
 the tab (`@beta agrees with me`) and nothing is sent: a tab often names
 another when it tells you what the other said. Each tab's name is its tab name made into one word (`[Claude] LPR`
 is `@claude-lpr`; two of the same name get `-2`, `-3`).
@@ -544,6 +546,9 @@ the **same Tailscale account**, each Tabit Chat shows the chats of all of them
   shows one computer alone. With one computer the page looks as before.
 - **Open a chat** of another computer and use it as one of your own: read,
   write, answer, send files (they go to that computer), stop, rename, close.
+- **Its desktop**: when the desktop view is on there (its own Settings ›
+  Remote), the head of its part has a screen button. It shows that computer's
+  screen, to click and type on, through the computer whose page you opened.
 - **A computer that is off** turns grey and says when it was seen last. One not
   seen for 14 days is no longer shown.
 - New chats, groups, the Planner and the usage bars are those of the computer

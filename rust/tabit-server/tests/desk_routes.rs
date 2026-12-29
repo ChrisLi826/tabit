@@ -137,7 +137,7 @@ fn desk_switch_off_gives_the_reason_and_403() {
     assert_eq!(st.status, 200);
     assert_eq!(
         st.json(),
-        json!({ "ok": false, "why": "the desktop view is off (Settings > Remote)", "w": 0, "h": 0, "ime": "", "here": false })
+        json!({ "ok": false, "why": "the desktop view is off (Settings > Remote)", "w": 0, "h": 0, "ime": "", "here": false, "mac": cfg!(target_os = "macos") })
     );
     let f = get(&s.sock, "/api/desk/frame?w=960");
     assert_eq!(f.status, 403);
@@ -156,7 +156,7 @@ fn desk_state_and_frame_when_on() {
     let (b, s) = mock("deskon", true, true);
     assert_eq!(
         get(&s.sock, "/api/desk/state").json(),
-        json!({ "ok": true, "why": "", "w": 1920, "h": 1080, "ime": "xkb:us::eng", "here": false })
+        json!({ "ok": true, "why": "", "w": 1920, "h": 1080, "ime": "xkb:us::eng", "here": false, "mac": cfg!(target_os = "macos") })
     );
     let jpeg = b.desk_jpeg.lock().unwrap().clone();
     let hash = frame_hash(&jpeg);

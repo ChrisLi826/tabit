@@ -75,7 +75,65 @@ pub fn menu_bar() {
     }
 }
 
+#[link(name = "ServiceManagement", kind = "framework")]
+extern "C" {}
+
+/// The app's own entry in System Settings > General > Login Items, where the
+/// user can switch it off too.
+unsafe fn login_item() -> Id {
+    send(objc_getClass(c"SMAppService".as_ptr()), c"mainAppService")
+}
+
+/// SMAppServiceStatus: 1 is on, 2 is asked for but not allowed there.
+unsafe fn login_status() -> isize {
+    let f: extern "C" fn(Id, Id) -> isize = std::mem::transmute(objc_msgSend as *const ());
+    f(login_item(), sel_registerName(c"status".as_ptr()))
+}
+
+pub fn starts_at_login() -> bool {
+    unsafe { login_status() == 1 }
+}
+
+pub fn set_start_at_login(on: bool) -> Result<(), String> {
+    if !std::env::current_exe().and_then(std::fs::canonicalize).is_ok_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/")) {
+        return Err("only tabit.app can do this".into());
+    }
+    unsafe {
+        let mut err: Id = std::ptr::null_mut();
+        let f: extern "C" fn(Id, Id, *mut Id) -> i8 = std::mem::transmute(objc_msgSend as *const ());
+        let what = if on { c"registerAndReturnError:" } else { c"unregisterAndReturnError:" };
+        let ok = f(login_item(), sel_registerName(what.as_ptr()), &mut err) != 0;
+        // switched off there by the user: only the user can switch it on again
+        if on && login_status() == 2 {
+            return Err("macOS keeps it off. Turn tabit on in System Settings > General > Login Items.".into());
+        }
+        if ok {
+            return Ok(());
+        }
+        let words = if err.is_null() { err } else { send(send(err, c"localizedDescription"), c"UTF8String") };
+        Err(if words.is_null() { "macOS refused it".into() } else { CStr::from_ptr(words.cast()).to_string_lossy().into_owned() })
+    }
+}
+
 /// Command+H.
 pub fn hide() {
     unsafe { send1(app(), c"hide:", std::ptr::null_mut()) };
+}
+
+#[cfg(test)]
+mod tests {
+    /// By hand: this test program as the main program of a throwaway app.
+    #[test]
+    #[ignore = "it changes this Mac's Login Items"]
+    fn real_login_item() {
+        super::set_start_at_login(true).unwrap();
+        assert!(super::starts_at_login());
+        super::set_start_at_login(false).unwrap();
+        assert!(!super::starts_at_login());
+    }
+
+    #[test]
+    fn a_program_that_is_no_app_is_told() {
+        assert!(super::set_start_at_login(true).unwrap_err().contains("tabit.app"));
+    }
 }

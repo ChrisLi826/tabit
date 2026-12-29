@@ -1176,6 +1176,11 @@ where
         let merged = load_settings(&cfg_path);
         on_save(&merged);
         crate::settings_extra::after_save();
+        // macOS asks on this screen, so now and not when a phone opens the view
+        #[cfg(target_os = "macos")]
+        if merged.get("remote_desk").and_then(|v| v.as_bool()).unwrap_or(false) {
+            std::thread::spawn(crate::desk_mac::why);
+        }
     } else {
         if resp == RESP_RESTART {
             let ch = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };

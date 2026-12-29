@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_app;
 mod accounts;
 mod ai_dialog;
 mod ai_launch;
@@ -10,6 +12,8 @@ mod ai_sessions;
 mod app;
 mod bridge_impl;
 mod desk;
+#[cfg(target_os = "macos")]
+mod desk_mac;
 mod groups_ui;
 mod kb_setup;
 mod phone_setup;
@@ -639,6 +643,20 @@ pub(crate) fn present_main_window() {
 
 /// Python's dialog when the running tabit could not be asked to show.
 fn show_already_running_dialog() {
+    show_warning(
+        "tabit is already running",
+        concat!(
+            "Could not signal the existing process.\n",
+            "If you do not see the window, end the old process and remove ",
+            "the lock, then start again:\n",
+            "  killall -9 tabit 2>/dev/null; ",
+            "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
+        ),
+    );
+}
+
+/// A warning before there is a window; it returns when it was read.
+fn show_warning(text: &str, detail: &str) {
     use tabit_vte::gtk::{
         cstr, gtk_dialog_run, gtk_message_dialog_format_secondary_text, gtk_message_dialog_new,
         GTK_BUTTONS_OK, GTK_MESSAGE_WARNING,
@@ -647,14 +665,7 @@ fn show_already_running_dialog() {
         return;
     }
     let fmt = cstr("%s");
-    let text = cstr("tabit is already running");
-    let detail = cstr(concat!(
-        "Could not signal the existing process.\n",
-        "If you do not see the window, end the old process and remove ",
-        "the lock, then start again:\n",
-        "  killall -9 tabit 2>/dev/null; ",
-        "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
-    ));
+    let (text, detail) = (cstr(text), cstr(detail));
     unsafe {
         let d = gtk_message_dialog_new(
             std::ptr::null_mut(),
@@ -687,6 +698,23 @@ fn main() -> ExitCode {
     // before any thread starts: set_var is not safe beside other threads
     ensure_user_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    let own = mac_app::Own::start();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "--settle") {
+        return match own.settle() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tabit: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "--desk-allowed") {
+        desk_mac::say_allowed();
+        return ExitCode::SUCCESS;
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("tabit v{} (native Rust GTK3+VTE)", tabit_core::version::APP_VERSION);
         return ExitCode::SUCCESS;
@@ -717,6 +745,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(target_os = "macos")]
+    if let Err(e) = own.settle() {
+        eprintln!("tabit: {e}");
+        show_warning("tabit cannot start from here", &e);
+        return ExitCode::FAILURE;
+    }
     // tmux servers that already run get the PATH set above; before any tab
     ensure_tmux_path();
     // AI tabs need these files (claude --settings, the status line, Grok's
@@ -727,6 +761,8 @@ fn main() -> ExitCode {
         eprintln!("tabit: cannot open GTK display");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "macos")]
+    own.loaded();
     app::touch_hooks_dir();
     let no_remote = args.iter().any(|a| a == "--no-remote");
     TabitApp::launch(no_remote);

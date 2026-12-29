@@ -149,64 +149,6 @@ jobs:
             gh release upload "$TAG" "$ASSET" "$SUMS" --clobber
           fi
 
-  # After the Linux job, which makes the draft. SHA256SUMS is the Linux
-  # updater's, so the Mac's checksum is in a file of its own.
-  build-macos-arm64:
-    needs: build-linux-x86_64
-    runs-on: macos-15
-    timeout-minutes: 40
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ needs.build-linux-x86_64.outputs.tag }}
-          persist-credentials: false
-
-      - name: Install the window parts
-        run: brew install gtk+3 vte3 tmux adwaita-icon-theme librsvg
-
-      - name: Build and pack
-        run: |
-          cargo build --release --manifest-path rust/Cargo.toml --workspace
-          bash scripts/package-macos.sh
-
-      - name: Install the pack, open it, remove it
-        run: bash scripts/macos-try-app.sh dist/tabit-macos-arm64.tar.gz
-
-      - name: Upload to the GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.build-linux-x86_64.outputs.tag }}
-        run: |
-          gh release upload "$TAG" dist/tabit-macos-arm64.tar.gz \
-            dist/tabit-macos-arm64.tar.gz.sha256 --clobber
-
-  # All files are there: show it, and make it the Stable channel's newest.
-  # So a download link never points at a release that lacks its file. When
-  # the Mac job fails the draft waits: run that job again.
-  publish:
-    needs: [build-linux-x86_64, build-macos-arm64]
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Publish the draft
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build-linux-x86_64.outputs.tag }}
-          PRERELEASE: ${{ needs.build-linux-x86_64.outputs.prerelease }}
-        run: |
-          have="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          for f in tabit-linux-x86_64.tar.gz SHA256SUMS tabit-macos-arm64.tar.gz tabit-macos-arm64.tar.gz.sha256; do
-            grep -qxF "$f" <<< "$have" || { echo "$f is not in the release" >&2; exit 1; }
-          done
-          # built again for a release that is out already: leave it as it is,
-          # an old one must not become the newest
-          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || exit 0
-          if [ "$PRERELEASE" = "true" ]; then
-            gh release edit "$TAG" --draft=false
-          else
-            gh release edit "$TAG" --draft=false --latest
-          fi
+  # The Mac's files are packed on the Mac that has the signing key
+  # (scripts/release-macos.sh <tag>): what people allow tabit in macOS counts
+  # for that key. That script also shows the draft once all files are there.

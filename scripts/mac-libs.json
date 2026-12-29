@@ -1,0 +1,436 @@
+{
+ "adwaita-icon-theme": {
+  "version": "51.0",
+  "license": "LGPL-3.0-or-later OR CC-BY-SA-3.0",
+  "home": "https://developer.gnome.org",
+  "url": "https://ghcr.io/v2/homebrew/core/adwaita-icon-theme/blobs/sha256:f40942bda19569a8dfc6b9c89c2fc7b7e1d89231fa2f0e0478166b08a91b23fa",
+  "sha256": "f40942bda19569a8dfc6b9c89c2fc7b7e1d89231fa2f0e0478166b08a91b23fa"
+ },
+ "at-spi2-core": {
+  "version": "2.62.2",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://www.freedesktop.org/wiki/Accessibility/AT-SPI2/",
+  "url": "https://ghcr.io/v2/homebrew/core/at-spi2-core/blobs/sha256:74f5f3b01e5c4e1ee0dd30db7d1aebb5d12b361bc8ee55faeedb0a0bc1611efe",
+  "sha256": "74f5f3b01e5c4e1ee0dd30db7d1aebb5d12b361bc8ee55faeedb0a0bc1611efe"
+ },
+ "brotli": {
+  "version": "1.2.1",
+  "license": "MIT",
+  "home": "https://github.com/google/brotli",
+  "url": "https://ghcr.io/v2/homebrew/core/brotli/blobs/sha256:7b92f3978056e44ac3f4bb6f5fc1ec31278a6b5972706236e8988e7c255cb3d4",
+  "sha256": "7b92f3978056e44ac3f4bb6f5fc1ec31278a6b5972706236e8988e7c255cb3d4"
+ },
+ "ca-certificates": {
+  "version": "2026-12-03",
+  "license": "MPL-2.0",
+  "home": "https://curl.se/docs/caextract.html",
+  "url": "https://ghcr.io/v2/homebrew/core/ca-certificates/blobs/sha256:82eb52f6bfef137aa2110e1b6fd0f4cdc85f38e135d145859370693332c4c36b",
+  "sha256": "82eb52f6bfef137aa2110e1b6fd0f4cdc85f38e135d145859370693332c4c36b"
+ },
+ "cairo": {
+  "version": "1.18.6",
+  "license": "LGPL-2.1-only OR MPL-1.1",
+  "home": "https://cairographics.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/cairo/blobs/sha256:2eb1ea8f47088a4bddf68c052eef3ef5e52a5bc1369118d432db6bea2e363853",
+  "sha256": "2eb1ea8f47088a4bddf68c052eef3ef5e52a5bc1369118d432db6bea2e363853"
+ },
+ "dbus": {
+  "version": "1.16.6",
+  "license": "AFL-2.1 OR GPL-2.0-or-later",
+  "home": "https://wiki.freedesktop.org/Software/dbus/",
+  "url": "https://ghcr.io/v2/homebrew/core/dbus/blobs/sha256:9a0ebaaff8c5d166dd947d3763cd43284dcb767034f03a64cb3ace48414f5320",
+  "sha256": "9a0ebaaff8c5d166dd947d3763cd43284dcb767034f03a64cb3ace48414f5320"
+ },
+ "fontconfig": {
+  "version": "2.19.0",
+  "license": "HPND-sell-variant AND Unicode-3.0 AND MIT-Modern-Variant AND MIT AND LicenseRef-Homebrew-public-domain",
+  "home": "https://wiki.freedesktop.org/Software/fontconfig/",
+  "url": "https://ghcr.io/v2/homebrew/core/fontconfig/blobs/sha256:083daa6aa2c348f4c1267b298175b0c97254a1fce34d081a8652ecc1a215c20e",
+  "sha256": "083daa6aa2c348f4c1267b298175b0c97254a1fce34d081a8652ecc1a215c20e"
+ },
+ "freetype": {
+  "version": "2.15.0",
+  "license": "FTL",
+  "home": "https://www.freetype.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/freetype/blobs/sha256:74ee3577ff475f019e379070f89dca205e9d90742fe18623722ea455482a4d05",
+  "sha256": "74ee3577ff475f019e379070f89dca205e9d90742fe18623722ea455482a4d05"
+ },
+ "fribidi": {
+  "version": "1.0.18",
+  "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+  "home": "https://github.com/fribidi/fribidi",
+  "url": "https://ghcr.io/v2/homebrew/core/fribidi/blobs/sha256:a6b2601a1cfa7c14ecc0b98a2018a5ec1b11a8ca939918442b770964abf601ca",
+  "sha256": "a6b2601a1cfa7c14ecc0b98a2018a5ec1b11a8ca939918442b770964abf601ca"
+ },
+ "gdk-pixbuf": {
+  "version": "2.44.8",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://gtk.org",
+  "url": "https://ghcr.io/v2/homebrew/core/gdk-pixbuf/blobs/sha256:78528797c7e12036f457417018122651f151ad84e40e5a94dab06ab4c928ab90",
+  "sha256": "78528797c7e12036f457417018122651f151ad84e40e5a94dab06ab4c928ab90"
+ },
+ "gettext": {
+  "version": "1.0",
+  "license": "GPL-3.0-or-later AND LGPL-2.1-or-later",
+  "home": "https://www.gnu.org/software/gettext/",
+  "url": "https://ghcr.io/v2/homebrew/core/gettext/blobs/sha256:98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331",
+  "sha256": "98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331"
+ },
+ "giflib": {
+  "version": "6.1.3",
+  "license": "MIT",
+  "home": "https://giflib.sourceforge.net/",
+  "url": "https://ghcr.io/v2/homebrew/core/giflib/blobs/sha256:cfd0ce71b021f10c57fe01270b77703a82c56032afd078a48d7ad48c603ae0de",
+  "sha256": "cfd0ce71b021f10c57fe01270b77703a82c56032afd078a48d7ad48c603ae0de"
+ },
+ "glib": {
+  "version": "2.90.3",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://docs.gtk.org/glib/",
+  "url": "https://ghcr.io/v2/homebrew/core/glib/blobs/sha256:501f09d5ec7a42388a5add8e346d8d94ee160a6bcd8cc1dc18cfda7b1441d9e9",
+  "sha256": "501f09d5ec7a42388a5add8e346d8d94ee160a6bcd8cc1dc18cfda7b1441d9e9"
+ },
+ "gmp": {
+  "version": "6.3.0",
+  "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+  "home": "https://gmplib.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/gmp/blobs/sha256:b30bf31c50c294e0981d2a7cb4c149e9c43f50f3cf4f7f552c3dcf9da66b95b5",
+  "sha256": "b30bf31c50c294e0981d2a7cb4c149e9c43f50f3cf4f7f552c3dcf9da66b95b5"
+ },
+ "gnutls": {
+  "version": "3.8.14",
+  "license": "LGPL-2.1-or-later AND GPL-3.0-only",
+  "home": "https://gnutls.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/gnutls/blobs/sha256:0f91625c5ac8e6d4542de6eb8b484fa78074dc9b23c01afa7471cd08f2d9791f",
+  "sha256": "0f91625c5ac8e6d4542de6eb8b484fa78074dc9b23c01afa7471cd08f2d9791f"
+ },
+ "graphene": {
+  "version": "1.10.8",
+  "license": "MIT",
+  "home": "https://ebassi.github.io/graphene/",
+  "url": "https://ghcr.io/v2/homebrew/core/graphene/blobs/sha256:11188e7d35c1a2c58483be14dc3ab2699d1829b8a1f4819abb00cdf566e6ce2f",
+  "sha256": "11188e7d35c1a2c58483be14dc3ab2699d1829b8a1f4819abb00cdf566e6ce2f"
+ },
+ "graphite2": {
+  "version": "1.3.15",
+  "license": "MIT OR MPL-2.0 OR LGPL-2.1-or-later OR GPL-2.0-or-later",
+  "home": "https://graphite.sil.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/graphite2/blobs/sha256:bcbf8282acc59c6ed6a0c9a7cf076935735c21de1495bb4e22c3d6bf32f31ee0",
+  "sha256": "bcbf8282acc59c6ed6a0c9a7cf076935735c21de1495bb4e22c3d6bf32f31ee0"
+ },
+ "gsettings-desktop-schemas": {
+  "version": "51.0",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://download.gnome.org/sources/gsettings-desktop-schemas/",
+  "url": "https://ghcr.io/v2/homebrew/core/gsettings-desktop-schemas/blobs/sha256:d70b0494de9d764c4f893a22f75a736aa97b8de37b9de51da36a0789f134f1a9",
+  "sha256": "d70b0494de9d764c4f893a22f75a736aa97b8de37b9de51da36a0789f134f1a9"
+ },
+ "gtk+3": {
+  "version": "3.24.52",
+  "license": "LGPL-2.0-or-later",
+  "home": "https://gtk.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/gtkx3/blobs/sha256:1e73c5fefdf1c6395fd3398eafbb484a70fc0059750973ced3c8b3ac9eb7bd01",
+  "sha256": "1e73c5fefdf1c6395fd3398eafbb484a70fc0059750973ced3c8b3ac9eb7bd01"
+ },
+ "gtk4": {
+  "version": "4.24.2",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://gtk.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/gtk4/blobs/sha256:7fabebf916e8e6c2db85ab180c048f816c0f1d88c225c3212081f4b8a7f1b769",
+  "sha256": "7fabebf916e8e6c2db85ab180c048f816c0f1d88c225c3212081f4b8a7f1b769"
+ },
+ "harfbuzz": {
+  "version": "15.2.0",
+  "license": "MIT",
+  "home": "https://github.com/harfbuzz/harfbuzz",
+  "url": "https://ghcr.io/v2/homebrew/core/harfbuzz/blobs/sha256:2ff0502456c4f74bed13cba420f13e25e4ddf511f91259958eeda940df48475e",
+  "sha256": "2ff0502456c4f74bed13cba420f13e25e4ddf511f91259958eeda940df48475e"
+ },
+ "hicolor-icon-theme": {
+  "version": "0.18",
+  "license": "GPL-2.0-only",
+  "home": "https://wiki.freedesktop.org/Software/icon-theme/",
+  "url": "https://ghcr.io/v2/homebrew/core/hicolor-icon-theme/blobs/sha256:76779247990b538d304e98b042fde85677491e428d0381a59383264ce8ef199f",
+  "sha256": "76779247990b538d304e98b042fde85677491e428d0381a59383264ce8ef199f"
+ },
+ "icu4c@79": {
+  "version": "79.1",
+  "license": "Unicode-3.0",
+  "home": "https://icu.unicode.org/home",
+  "url": "https://ghcr.io/v2/homebrew/core/icu4c/79/blobs/sha256:7d05da26db392a008abe89706adcf8b089e08d3431535ac95a5c984ceda88153",
+  "sha256": "7d05da26db392a008abe89706adcf8b089e08d3431535ac95a5c984ceda88153"
+ },
+ "jemalloc": {
+  "version": "5.4.0",
+  "license": "BSD-2-Clause",
+  "home": "https://jemalloc.net/",
+  "url": "https://ghcr.io/v2/homebrew/core/jemalloc/blobs/sha256:100f278db6678ee5e3487e6e56c679759739195010755498d2c25d5f9013b6f9",
+  "sha256": "100f278db6678ee5e3487e6e56c679759739195010755498d2c25d5f9013b6f9"
+ },
+ "jpeg-turbo": {
+  "version": "3.2.2",
+  "license": "IJG AND Zlib AND BSD-3-Clause",
+  "home": "https://www.libjpeg-turbo.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/jpeg-turbo/blobs/sha256:547c7e2f314deaf41889c8f331770dc8a988a0e02f00d6f8884face966d0c1c3",
+  "sha256": "547c7e2f314deaf41889c8f331770dc8a988a0e02f00d6f8884face966d0c1c3"
+ },
+ "json-c": {
+  "version": "0.19",
+  "license": "MIT",
+  "home": "https://github.com/json-c/json-c/wiki",
+  "url": "https://ghcr.io/v2/homebrew/core/json-c/blobs/sha256:5624048dbb067f1a6d3784081029c3d738edeefd57188ce6724bb93d01aa53aa",
+  "sha256": "5624048dbb067f1a6d3784081029c3d738edeefd57188ce6724bb93d01aa53aa"
+ },
+ "libdatrie": {
+  "version": "0.2.14",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://github.com/tlwg/libdatrie",
+  "url": "https://ghcr.io/v2/homebrew/core/libdatrie/blobs/sha256:59dcf66f922dd1edaa379fb0ef30034585a7a1760ad0887c95afc0ff00ea667c",
+  "sha256": "59dcf66f922dd1edaa379fb0ef30034585a7a1760ad0887c95afc0ff00ea667c"
+ },
+ "libepoxy": {
+  "version": "1.5.10",
+  "license": "MIT",
+  "home": "https://github.com/anholt/libepoxy",
+  "url": "https://ghcr.io/v2/homebrew/core/libepoxy/blobs/sha256:8567ad4e5598374741b4762cbbff1a2aa57cf97947b4742304c49613b0abd419",
+  "sha256": "8567ad4e5598374741b4762cbbff1a2aa57cf97947b4742304c49613b0abd419"
+ },
+ "libevent": {
+  "version": "2.1.13",
+  "license": "BSD-3-Clause",
+  "home": "https://libevent.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libevent/blobs/sha256:55344e687f9be992ae9dca23aad5bf6f3bbaa9e63031915cd2738da11787500b",
+  "sha256": "55344e687f9be992ae9dca23aad5bf6f3bbaa9e63031915cd2738da11787500b"
+ },
+ "libidn2": {
+  "version": "2.3.8",
+  "license": "(GPL-2.0-or-later OR LGPL-3.0-or-later) AND (Unicode-TOU AND Unicode-DFS-2016) AND GPL-3.0-or-later AND LGPL-2.1-or-later AND FSFAP-no-warranty-disclaimer",
+  "home": "https://www.gnu.org/software/libidn/#libidn2",
+  "url": "https://ghcr.io/v2/homebrew/core/libidn2/blobs/sha256:1eb02bfa40ec00b7ea64d8608fcf2115069d99de5a35eb3e2b3ac444a695ea46",
+  "sha256": "1eb02bfa40ec00b7ea64d8608fcf2115069d99de5a35eb3e2b3ac444a695ea46"
+ },
+ "libpng": {
+  "version": "1.6.59",
+  "license": "libpng-2.0",
+  "home": "https://www.libpng.org/pub/png/libpng.html",
+  "url": "https://ghcr.io/v2/homebrew/core/libpng/blobs/sha256:4a19305bc04b5f483175715848091471f7b710e941c2c8c8f38ad15187758be8",
+  "sha256": "4a19305bc04b5f483175715848091471f7b710e941c2c8c8f38ad15187758be8"
+ },
+ "librsvg": {
+  "version": "2.63.5",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://wiki.gnome.org/Projects/LibRsvg",
+  "url": "https://ghcr.io/v2/homebrew/core/librsvg/blobs/sha256:56650ad19a086d9a6d4a6e0f5fb9ef08fe88de46832a48a4321a1b1a9ac6d3ec",
+  "sha256": "56650ad19a086d9a6d4a6e0f5fb9ef08fe88de46832a48a4321a1b1a9ac6d3ec"
+ },
+ "libtasn1": {
+  "version": "4.21.0",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://www.gnu.org/software/libtasn1/",
+  "url": "https://ghcr.io/v2/homebrew/core/libtasn1/blobs/sha256:973e0fd7d529808f53fa9ae281020bcbcc750a1dff60e5e5bc37c0da274cca5e",
+  "sha256": "973e0fd7d529808f53fa9ae281020bcbcc750a1dff60e5e5bc37c0da274cca5e"
+ },
+ "libthai": {
+  "version": "0.1.30",
+  "license": "LGPL-2.1-or-later",
+  "home": "https://linux.thai.net/projects/libthai",
+  "url": "https://ghcr.io/v2/homebrew/core/libthai/blobs/sha256:428726b804e7bb80faef7381ba27b0be1a0087e54746d0f355c0af7575220ac6",
+  "sha256": "428726b804e7bb80faef7381ba27b0be1a0087e54746d0f355c0af7575220ac6"
+ },
+ "libtiff": {
+  "version": "4.7.2",
+  "license": "libtiff",
+  "home": "https://libtiff.gitlab.io/libtiff/",
+  "url": "https://ghcr.io/v2/homebrew/core/libtiff/blobs/sha256:e971adc15ce3387a9c68a10ff1cf431755faf0e86b9d3a6daf668efc2f6f31d8",
+  "sha256": "e971adc15ce3387a9c68a10ff1cf431755faf0e86b9d3a6daf668efc2f6f31d8"
+ },
+ "libunistring": {
+  "version": "1.5",
+  "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+  "home": "https://www.gnu.org/software/libunistring/",
+  "url": "https://ghcr.io/v2/homebrew/core/libunistring/blobs/sha256:5001abe192babcfaf0f97ad322e2e59958d0d991de3da9f2e941b24924b8a2b8",
+  "sha256": "5001abe192babcfaf0f97ad322e2e59958d0d991de3da9f2e941b24924b8a2b8"
+ },
+ "libx11": {
+  "version": "1.8.14",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libx11/blobs/sha256:fdc6503c67fb5814bf7de665629b8dbda0807eda7b07d3c2668807768b4ae103",
+  "sha256": "fdc6503c67fb5814bf7de665629b8dbda0807eda7b07d3c2668807768b4ae103"
+ },
+ "libxau": {
+  "version": "1.0.12",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxau/blobs/sha256:e8a5fedbd9e5c49f10006171decc5b1e56c48fbd4267e7668f813e47c0da984f",
+  "sha256": "e8a5fedbd9e5c49f10006171decc5b1e56c48fbd4267e7668f813e47c0da984f"
+ },
+ "libxcb": {
+  "version": "1.17.0",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxcb/blobs/sha256:cce8d9e12c3f0b2fdbffbb3f7ba02f7e25cf3fa495b3e759d34a6264599543b3",
+  "sha256": "cce8d9e12c3f0b2fdbffbb3f7ba02f7e25cf3fa495b3e759d34a6264599543b3"
+ },
+ "libxdmcp": {
+  "version": "1.1.5",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxdmcp/blobs/sha256:b09a915dae5b45371a86f20a4ccce13c16c7a8eadc843b665e91bc5b2d2143ce",
+  "sha256": "b09a915dae5b45371a86f20a4ccce13c16c7a8eadc843b665e91bc5b2d2143ce"
+ },
+ "libxext": {
+  "version": "1.3.7",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxext/blobs/sha256:71225436c92940977248a28433951e8e26732d3a9eed954ce1999a770f93f98e",
+  "sha256": "71225436c92940977248a28433951e8e26732d3a9eed954ce1999a770f93f98e"
+ },
+ "libxfixes": {
+  "version": "6.0.2",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxfixes/blobs/sha256:20bde00fb1c5b48ad54118acc702fd226efd28585e058c7ecdbff8ce8b6fb34a",
+  "sha256": "20bde00fb1c5b48ad54118acc702fd226efd28585e058c7ecdbff8ce8b6fb34a"
+ },
+ "libxi": {
+  "version": "1.8.4",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxi/blobs/sha256:e4baaa8a0d044d9b85a9df2705e0c6ae53478c5f5a2a96d5b9de46794b721443",
+  "sha256": "e4baaa8a0d044d9b85a9df2705e0c6ae53478c5f5a2a96d5b9de46794b721443"
+ },
+ "libxrender": {
+  "version": "0.9.13",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxrender/blobs/sha256:d281b755455ee77f28bcf83c93501b525d7eb2c7a4b8eb8fdf640ee2c6e4b69b",
+  "sha256": "d281b755455ee77f28bcf83c93501b525d7eb2c7a4b8eb8fdf640ee2c6e4b69b"
+ },
+ "libxtst": {
+  "version": "1.2.6",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/libxtst/blobs/sha256:1c3749e2a12829869eb8b6a85feb805cb0abcbb7ad928cdf7c706de4d9a5a75e",
+  "sha256": "1c3749e2a12829869eb8b6a85feb805cb0abcbb7ad928cdf7c706de4d9a5a75e"
+ },
+ "lz4": {
+  "version": "1.12.0",
+  "license": "BSD-2-Clause",
+  "home": "https://lz4.github.io/lz4/",
+  "url": "https://ghcr.io/v2/homebrew/core/lz4/blobs/sha256:e2405182df5da832736e4540e80eea06b9494a8bd6befe6729b8d9c9e7d3b701",
+  "sha256": "e2405182df5da832736e4540e80eea06b9494a8bd6befe6729b8d9c9e7d3b701"
+ },
+ "lzo": {
+  "version": "2.10",
+  "license": "GPL-2.0-or-later",
+  "home": "https://www.oberhumer.com/opensource/lzo/",
+  "url": "https://ghcr.io/v2/homebrew/core/lzo/blobs/sha256:6bb0401c41a18fd37071ec9591fe053a808f07552ff7ea22542faa470eb8e589",
+  "sha256": "6bb0401c41a18fd37071ec9591fe053a808f07552ff7ea22542faa470eb8e589"
+ },
+ "ncurses": {
+  "version": "6.6",
+  "license": "X11-distribute-modifications-variant",
+  "home": "https://invisible-island.net/ncurses/announce.html",
+  "url": "https://ghcr.io/v2/homebrew/core/ncurses/blobs/sha256:3fe0a6d4482023f880e9542af63e9229c6fcd7456b46e88b5d2d4703eb2ec943",
+  "sha256": "3fe0a6d4482023f880e9542af63e9229c6fcd7456b46e88b5d2d4703eb2ec943"
+ },
+ "nettle": {
+  "version": "4.0",
+  "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+  "home": "https://www.lysator.liu.se/~nisse/nettle/",
+  "url": "https://ghcr.io/v2/homebrew/core/nettle/blobs/sha256:01050aa13ce3825fc1b81f1a3c5994a165301b9d5223a9fb9015d122bde5ca3e",
+  "sha256": "01050aa13ce3825fc1b81f1a3c5994a165301b9d5223a9fb9015d122bde5ca3e"
+ },
+ "openssl@4": {
+  "version": "4.1.1",
+  "license": "Apache-2.0",
+  "home": "https://openssl-library.org",
+  "url": "https://ghcr.io/v2/homebrew/core/openssl/4/blobs/sha256:5113ce59c9aa7434c1bc3fd30e0c6d8d37454e345d1dba5fbe2d0492a88fc8b9",
+  "sha256": "5113ce59c9aa7434c1bc3fd30e0c6d8d37454e345d1dba5fbe2d0492a88fc8b9"
+ },
+ "p11-kit": {
+  "version": "0.26.6",
+  "license": "BSD-3-Clause",
+  "home": "https://p11-glue.github.io/p11-glue/p11-kit.html",
+  "url": "https://ghcr.io/v2/homebrew/core/p11-kit/blobs/sha256:5d529f086a87a2d2e6dc22b48e43502943cbd900bc2e3350a32b1337078eabb2",
+  "sha256": "5d529f086a87a2d2e6dc22b48e43502943cbd900bc2e3350a32b1337078eabb2"
+ },
+ "pango": {
+  "version": "1.59.0",
+  "license": "LGPL-2.0-or-later",
+  "home": "https://www.gtk.org/docs/architecture/pango",
+  "url": "https://ghcr.io/v2/homebrew/core/pango/blobs/sha256:5b6ff64dcceaf3e971b903dce9b9e0eba6eb44da3092159ea334237b10d27761",
+  "sha256": "5b6ff64dcceaf3e971b903dce9b9e0eba6eb44da3092159ea334237b10d27761"
+ },
+ "pcre2": {
+  "version": "10.50",
+  "license": "BSD-3-Clause",
+  "home": "https://www.pcre.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/pcre2/blobs/sha256:5b3afb3d71d965685599d42dbebd99fdef88dcbd21a016589bbdb1bbfec9e6d0",
+  "sha256": "5b3afb3d71d965685599d42dbebd99fdef88dcbd21a016589bbdb1bbfec9e6d0"
+ },
+ "pixman": {
+  "version": "0.46.4",
+  "license": "MIT",
+  "home": "https://cairographics.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/pixman/blobs/sha256:86f5fc013d2b22bbe41c1c14661287bf8e8e4c3ac95cd05b08b886d24918fe34",
+  "sha256": "86f5fc013d2b22bbe41c1c14661287bf8e8e4c3ac95cd05b08b886d24918fe34"
+ },
+ "simdutf": {
+  "version": "9.6.0",
+  "license": "Apache-2.0 OR MIT",
+  "home": "https://simdutf.github.io/simdutf/",
+  "url": "https://ghcr.io/v2/homebrew/core/simdutf/blobs/sha256:82531503fca193a279da5d4b950f5a3a2e2bbcf9a1e970c0f16cb96479fa4b50",
+  "sha256": "82531503fca193a279da5d4b950f5a3a2e2bbcf9a1e970c0f16cb96479fa4b50"
+ },
+ "tmux": {
+  "version": "3.8a",
+  "license": "ISC",
+  "home": "https://tmux.github.io/",
+  "url": "https://ghcr.io/v2/homebrew/core/tmux/blobs/sha256:1094f24ca51c4f4cf659a57c065fdd4b38042173067719083873977d4cdf36fd",
+  "sha256": "1094f24ca51c4f4cf659a57c065fdd4b38042173067719083873977d4cdf36fd"
+ },
+ "utf8proc": {
+  "version": "2.12.0",
+  "license": "MIT AND Unicode-DFS-2015",
+  "home": "https://juliastrings.github.io/utf8proc/",
+  "url": "https://ghcr.io/v2/homebrew/core/utf8proc/blobs/sha256:19202e7aa4183f5fec9335ed196fd804e36c9ac3323040752df86aaec74f8724",
+  "sha256": "19202e7aa4183f5fec9335ed196fd804e36c9ac3323040752df86aaec74f8724"
+ },
+ "vte3": {
+  "version": "0.84.3",
+  "license": "LGPL-2.0-or-later",
+  "home": "https://wiki.gnome.org/Apps/Terminal/VTE",
+  "url": "https://ghcr.io/v2/homebrew/core/vte3/blobs/sha256:7ce429bd534279a14084498f8c231761bda26a6a3768c70a55e70c53a33ddca6",
+  "sha256": "7ce429bd534279a14084498f8c231761bda26a6a3768c70a55e70c53a33ddca6"
+ },
+ "webp": {
+  "version": "1.6.0",
+  "license": "BSD-3-Clause",
+  "home": "https://developers.google.com/speed/webp/",
+  "url": "https://ghcr.io/v2/homebrew/core/webp/blobs/sha256:3f5c1ccc592312b2170bc1ea673f902aa65fc479aa9a4c308ff0b1b1a35315fe",
+  "sha256": "3f5c1ccc592312b2170bc1ea673f902aa65fc479aa9a4c308ff0b1b1a35315fe"
+ },
+ "xorgproto": {
+  "version": "2026.1",
+  "license": "MIT",
+  "home": "https://www.x.org/",
+  "url": "https://ghcr.io/v2/homebrew/core/xorgproto/blobs/sha256:8327b24ee8a0d4b3cd9dfb6d49eb20a80484c0f25535be6e726d1b908f444514",
+  "sha256": "8327b24ee8a0d4b3cd9dfb6d49eb20a80484c0f25535be6e726d1b908f444514"
+ },
+ "xz": {
+  "version": "5.8.5",
+  "license": "0BSD AND GPL-2.0-or-later",
+  "home": "https://tukaani.org/xz/",
+  "url": "https://ghcr.io/v2/homebrew/core/xz/blobs/sha256:b0519a63e2489668884ccf7260a35a8357f65c72b44659ef993f424bcdd428bd",
+  "sha256": "b0519a63e2489668884ccf7260a35a8357f65c72b44659ef993f424bcdd428bd"
+ },
+ "zstd": {
+  "version": "1.6.0",
+  "license": "(BSD-3-Clause OR GPL-2.0-only) AND BSD-2-Clause AND MIT",
+  "home": "https://meta.github.io/zstd/",
+  "url": "https://ghcr.io/v2/homebrew/core/zstd/blobs/sha256:7c49194de54641895c5c965446472552d4619e30170eb8fd9d10eef223919730",
+  "sha256": "7c49194de54641895c5c965446472552d4619e30170eb8fd9d10eef223919730"
+ }
+}
