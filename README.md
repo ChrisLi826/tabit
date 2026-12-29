@@ -111,6 +111,9 @@ in a terminal.
 - **Planner**: your own to-dos and dates in one Markdown file, with its
   own AI chat that keeps it and tells you what is coming up. A card can
   have sub-items to tick off one by one.
+- **Your other computers**: with tabit on more than one, all their chats are in
+  one list, and an AI tab can write to one on another computer. They find each
+  other through your own Tailscale account.
 - **Desktop**: see this computer's whole screen and click, type and press
   keys on it, for when you are away and must sign in again somewhere. Off
   until you turn it on at the computer, in **Settings… → Remote** (X11
@@ -209,7 +212,7 @@ Command key does what Ctrl does in tabit's shortcuts.
   them start.
 - Not on a Mac yet: the Desktop view, the daily tidy of the notes, and
   starting tabit when you log in.
-- Not tried yet: Remote over Tailscale, serial cables.
+- Not tried yet: serial cables.
 
 ## Requirements
 
