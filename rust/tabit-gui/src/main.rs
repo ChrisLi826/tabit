@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_app;
 mod accounts;
 mod ai_dialog;
 mod ai_launch;
@@ -690,6 +692,18 @@ fn main() -> ExitCode {
     ensure_user_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
+    let own = mac_app::Own::start();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "--settle") {
+        return match own.settle() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tabit: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
     if args.first().is_some_and(|a| a == "--desk-allowed") {
         desk_mac::say_allowed();
         return ExitCode::SUCCESS;
@@ -724,6 +738,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(target_os = "macos")]
+    if let Err(e) = own.settle() {
+        eprintln!("tabit: {e}");
+        if init_gtk() {
+            own.loaded();
+            tabit_vte::gtk::show_message(std::ptr::null_mut(), tabit_vte::gtk::GTK_MESSAGE_WARNING, "tabit cannot start", Some(&e));
+        }
+        return ExitCode::FAILURE;
+    }
     // tmux servers that already run get the PATH set above; before any tab
     ensure_tmux_path();
     // AI tabs need these files (claude --settings, the status line, Grok's
@@ -734,6 +757,8 @@ fn main() -> ExitCode {
         eprintln!("tabit: cannot open GTK display");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "macos")]
+    own.loaded();
     app::touch_hooks_dir();
     let no_remote = args.iter().any(|a| a == "--no-remote");
     TabitApp::launch(no_remote);

@@ -123,8 +123,8 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          cargo build --release --manifest-path rust/Cargo.toml --workspace
-          bash scripts/package-macos.sh
+          MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --release --manifest-path rust/Cargo.toml --workspace
+          TABIT_TRY=1 bash scripts/package-macos.sh
           bash scripts/macos-try-app.sh dist/tabit-macos-arm64.tar.gz
 
       - name: Open tabit and use it
@@ -151,12 +151,4 @@ jobs:
         with:
           name: macos-try-${{ matrix.os }}
           path: out
-          retention-days: 7
-
-      # what the Release workflow would add, for when it finds no free Mac
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: pack-${{ matrix.os }}
-          path: dist/tabit-macos-arm64.tar.gz*
           retention-days: 7

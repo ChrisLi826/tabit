@@ -2,7 +2,6 @@
 # Used on GitHub's Mac by macos-try.yml, as its last step: puts Homebrew out
 # of the way, then installs the packed tabit as on a Mac that never had it.
 #   scripts/macos-try-brew.sh dist/tabit-macos-arm64.tar.gz
-# That Mac asks for no password, so typing one is not tried here.
 if [ "$(uname)" != Darwin ] || [ "$GITHUB_ACTIONS" != true ]; then
     echo "only for GitHub's Mac" >&2
     exit 1
@@ -19,73 +18,40 @@ check() { # words, then the command
     shift
     if "$@" > /dev/null 2>&1; then echo "ok    $what"; else echo "FAIL  $what"; bad=1; fi
 }
-gone() { [ ! -e "$1" ]; }
-lacks() { ! grep -q "$1" "$2"; }
+lacks_ok() { ! "$@"; }
 
 sudo mv /opt/homebrew /opt/homebrew-away || exit 1
 sudo rm -f /etc/paths.d/homebrew
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/a-new
-# Homebrew's installer asks nothing when it sees these
-unset CI CARGO_HOME RUSTUP_HOME
-export NONINTERACTIVE=
+unset CARGO_HOME RUSTUP_HOME
 mkdir -p "$HOME"
 tar -C "$HOME" -xzf "$dist/$name.tar.gz" || exit 1
 cd "$HOME/$name" || exit 1
 app=$HOME/Applications/tabit.app
 check "there is no brew" test -z "$(command -v brew)"
+check "there is no tmux" test -z "$(command -v tmux)"
 
-echo "--- nobody to ask"
-./install.sh < /dev/null > "$out/brew-nobody.txt" 2>&1
-check "it stops (rc $?)" grep -q "tabit needs Homebrew: see https://brew.sh" "$out/brew-nobody.txt"
-check "it did not ask" lacks "Install Homebrew now" "$out/brew-nobody.txt"
-check "nothing was installed" gone /opt/homebrew
-
-cat > "$HOME/answer.exp" << 'EXPECT'
-# expect answer.exp <what to answer>: gives install.sh a terminal
-# seconds without a new line
-set timeout 240
-spawn ./install.sh
-expect {
-    -re {Install Homebrew now} { send "[lindex $argv 0]\r" }
-    timeout { exit 98 }
-    eof { exit 99 }
-}
-expect {
-    -re {Press [^\n]*RETURN} { send "\r"; exp_continue }
-    -re {\[y/n\]} { exit 96 }
-    -re {\n} { exp_continue }
-    timeout { exit 97 }
-    eof
-}
-catch wait result
-exit [lindex $result 3]
-EXPECT
-
-echo "--- the answer is no"
-expect "$HOME/answer.exp" n > "$out/brew-no.txt" 2>&1
-rc=$?
-check "it stops with an error (rc $rc)" test $rc = 1
-check "it says where to get it" grep -q "tabit needs Homebrew: see https://brew.sh" "$out/brew-no.txt"
-check "nothing was installed" gone /opt/homebrew
-
-echo "--- the answer is yes"
-start=$(date +%s)
-expect "$HOME/answer.exp" y > "$out/brew-yes.txt" 2>&1
-rc=$?
-echo "it took $(($(date +%s) - start)) seconds"
-check "it ends well (rc $rc)" test $rc = 0
-check "Homebrew's installer could ask" grep -q "Press .*RETURN" "$out/brew-yes.txt"
-check "it did not run without questions" lacks "non-interactive mode" "$out/brew-yes.txt"
-check "it asked no second time" lacks "\[y/n\]" "$out/brew-yes.txt"
-check "brew is there" test -x /opt/homebrew/bin/brew
-check "the app is whole" codesign --verify --strict "$app"
+./install.sh < /dev/null || bad=1
+check "the app is whole" codesign --verify --deep --strict "$app"
 check "the command runs" "$HOME/.local/bin/tabit" --version
+check "the window test" "$app/Contents/MacOS/tabit" --smoke-test-layout
+check "its own tmux runs" "$app/Contents/Helpers/tmux" -V
+
+echo "--- the disk image"
+hdiutil attach -nobrowse -readonly "$dist/$name.dmg" || bad=1
+check "it does not run from there" lacks_ok "/Volumes/tabit/tabit.app/Contents/MacOS/tabit" --settle
+mkdir -p "$HOME/Drag"
+cp -R /Volumes/tabit/tabit.app "$HOME/Drag/"
+hdiutil detach /Volumes/tabit
+rm -rf "$HOME/.local"
+check "dragged, it puts its files in place" "$HOME/Drag/tabit.app/Contents/MacOS/tabit" --settle
+check "the command is the dragged one" grep -q /Drag/ <(readlink "$HOME/.local/bin/tabit")
+
 open --env HOME="$HOME" "$app" || bad=1
 sleep 10
 pid=$(pgrep -f "$app/Contents/MacOS/tabit" | head -1)
 check "the Finder's way opens it (pid $pid)" test -n "$pid"
 screencapture -x "$out/app-new.png" || echo "no picture"
 [ -n "$pid" ] && kill "$pid"
-tail -12 "$out/brew-yes.txt"
 [ $bad = 0 ] && echo "all ok"
 exit $bad

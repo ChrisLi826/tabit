@@ -186,33 +186,31 @@ May ask for your sudo password for apt.
 ### macOS (trial)
 
 tabit runs on a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer.
-It is new and was tried on a test machine only, so expect rough edges, and
-please [open an issue](https://github.com/ChrisLi826/tabit/issues) when you
-meet one. In Terminal:
+It is new, so expect rough edges, and please
+[open an issue](https://github.com/ChrisLi826/tabit/issues) when you meet one.
 
-```sh
-curl -fL https://github.com/ChrisLi826/tabit/releases/latest/download/tabit-macos-arm64.tar.gz | tar xz
-cd tabit-macos-arm64
-./install.sh      # brew packages + ~/Applications/tabit.app + ~/.local/bin/tabit
-```
+1. Download [tabit-macos-arm64.dmg](https://github.com/ChrisLi826/tabit/releases/latest/download/tabit-macos-arm64.dmg),
+   open it, and drag **tabit** to **Applications**.
+2. Open tabit. The app has no paid Apple signature, so macOS stops it the first
+   time: go to **System Settings > Privacy & Security**, scroll down, and choose
+   **Open Anyway**. This is needed once.
 
-It needs [Homebrew](https://brew.sh), a free tool that installs programs on a
-Mac. When it is missing, `install.sh` asks first and then starts Homebrew's
-own installer, which asks for your Mac password.
+All it needs is inside the app. The Command key does what Ctrl does in tabit's
+shortcuts.
 
-Then open **tabit** in the Applications folder of your home folder. The
-Command key does what Ctrl does in tabit's shortcuts.
-
-- To update: **Check for Updates** in Settings, or run the same lines again.
-  v3.1.1.5 and older cannot update themselves on a Mac: use the lines there.
-- To remove it: `./install.sh --uninstall`. Your chats and settings stay.
-- The app has no paid Apple signature. If you download the file with a
-  browser, start the installer with `bash install.sh`; it takes the
-  browser's "downloaded" mark off tabit's own programs, so that macOS lets
-  them start.
-- Not on a Mac yet: the Desktop view, the daily tidy of the notes, and
-  starting tabit when you log in.
-- Not tried yet: serial cables.
+- To update: **Check for Updates** in Settings.
+- To remove it: drag the app to the Trash. Your chats and settings stay in
+  `~/.local/share/tabit` and `~/.config/tabit`.
+- Without a browser, in Terminal. This one asks nothing the first time:
+  ```sh
+  curl -fL https://github.com/ChrisLi826/tabit/releases/latest/download/tabit-macos-arm64.tar.gz | tar xz
+  ./tabit-macos-arm64/install.sh      # ~/Applications/tabit.app + ~/.local/bin/tabit
+  ```
+- The Desktop view needs **Screen Recording** and **Accessibility** in System
+  Settings > Privacy & Security; then restart tabit. The AI tabs run inside
+  tabit, so they get the same rights.
+- Not on a Mac yet: the daily tidy of the notes, and starting tabit when you
+  log in. Not tried yet: serial cables.
 
 ## Requirements
 
