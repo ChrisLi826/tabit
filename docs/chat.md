@@ -551,8 +551,13 @@ the **same Tailscale account**, each Tabit Chat shows the chats of all of them
   screen, to click and type on, through the computer whose page you opened.
 - **A computer that is off** turns grey and says when it was seen last. One not
   seen for 14 days is no longer shown.
-- New chats, groups, the Planner and the usage bars are those of the computer
-  whose page you opened.
+- **A new chat there** (after 3.1.3): ＋ asks **On** which computer. The logins,
+  models, tab groups, folders and past conversations in the form are then that
+  computer's. Only the computer whose page you opened needs this version.
+- **The usage bars** show the logins of each computer under its name, or of the
+  one picked in the row of names. Tap a name to fold its bars, a bar to see
+  only the chats of that login.
+- Groups and the Planner are those of the computer whose page you opened.
 - **AI tabs can write to each other** across computers: a line that starts with
   `@computer/tab:`, such as `@macbook-air/build: please test it`, is typed into
   that tab, and its answer comes back the same way. As on one computer, they

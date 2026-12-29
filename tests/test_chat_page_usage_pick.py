@@ -40,7 +40,8 @@ console.log("ok");
     def test_chats_and_groups_with_a_picked_login_stay(self):
         src = _page()
         code = re.search(r"^const useKey = .*?\nconst picked = .*?\n", src, re.M | re.S).group(0)
-        script = code + r"""
+        pc = re.search(r"^const pcOf = .*?\n", src, re.M).group(0)
+        script = pc + code + r"""
 function eq(a, b) { if (a !== b) { console.error(a, "!=", b); process.exit(1); } }
 const chats = [{ id: "a", account: "" }, { id: "b", account: "Personal" }, { id: "g", tab: { cli: "grok" }, account: "" }];
 const uses = new Map(chats.map((c) => [c.id, chatUse(c)]));
@@ -53,11 +54,18 @@ eq(picked({ members: [{ id: "gone" }] }, uses), false);
 only.add("grok/");
 eq(picked({ members: [{ id: "a" }, { id: "g" }] }, uses), true);
 eq(picked(chats[2], uses), true);
+// a login of the same name on another computer is another login
+const far = { id: "mac-1~a", tab: { cli: "claude" }, account: "Personal" };
+eq(picked(far, uses), false);
+only.clear(); only.add(useAt("mac-1", "claude/Personal"));
+eq(picked(far, uses), true); eq(picked(chats[1], uses), false);
+eq(useSplit("mac-1~claude/Personal").join("|"), "mac-1|claude/Personal");
+eq(useSplit("claude/a~b").join("|"), "|claude/a~b"); eq(useSplit("").join("|"), "|");
 console.log("ok");
 """
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
-        self.assertIn("(!only.size || picked(r, uses))", src)
+        self.assertIn("!only.size || picked(r, uses)", src)
 
     def test_each_login_counts_its_chats(self):
         src = _page()
@@ -75,7 +83,7 @@ console.log("ok");
 """
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
-        self.assertIn("usageHtml(data.usage, useCount(data.chats))", src)
+        self.assertIn("usageHtml(x.data.usage, useCount(x.data.chats), x.pc)", src)
         self.assertIn('$("usage").addEventListener("click"', src)
 
 

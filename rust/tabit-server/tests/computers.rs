@@ -202,6 +202,53 @@ fn the_other_computers_chats_are_listed_and_used_from_here() {
 }
 
 #[test]
+fn a_new_chat_is_started_on_the_other_computer() {
+    let (desk, mac, wire) = pair("new");
+    let v = look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
+    assert_eq!(v["new"], json!(true));
+    let data = &v["computers"][0]["data"];
+    // what the form asks for is that computer's own, its usage too
+    for k in ["usage", "accounts", "clis", "models", "efforts"] {
+        assert!(data[k].is_array(), "{k}: {data}");
+    }
+    assert!(data.get("groups").is_none());
+
+    // its folders: seen, and a new one made
+    let (s, v) = get(&desk, &format!("/api/dirs?path={}&pc=mac", mac.base.display()));
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = post(&desk, "/api/dirs/new?pc=mac", json!({ "parent": mac.base.display().to_string(), "name": "work" }));
+    assert_eq!(s, 200, "{v}");
+    assert!(mac.base.join("work").is_dir() && !desk.base.join("work").exists());
+    let (s, v) = post(&desk, "/api/chats/sessions?pc=mac", json!({ "cli": "nosuch", "cwd": "~" }));
+    assert_eq!(s, 400, "its own answer comes back: {v}");
+
+    let (s, v) = post(&desk, "/api/chats?pc=mac", json!({ "title": "made from the desk", "cwd": path_in(&mac, "work") }));
+    assert_eq!(s, 200, "{v}");
+    let id = v["chat"]["id"].as_str().unwrap().to_string();
+    let there = id.strip_prefix("mac~").expect("the computer's name is in front").to_string();
+    let titles = |t: &Box_| get(t, "/api/chats").1["chats"].as_array().unwrap().iter().filter(|c| c["title"] == "made from the desk").count();
+    assert_eq!((titles(&mac), titles(&desk)), (1, 0));
+    assert_eq!(get(&mac, &format!("/api/chats/{there}")).1["meta"]["title"], "made from the desk");
+    assert_eq!(get(&desk, &format!("/api/chats/{id}")).1["meta"]["title"], "made from the desk");
+    // what went over: no name of a computer, or the other one would look for it
+    let asked = wire.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|a| a == "POST mac.t.ts.net/api/chats"), "{asked:?}");
+    assert!(asked.iter().all(|a| !a.contains("pc=")), "{asked:?}");
+
+    // not a computer of ours, not from a page of another site, not when it is off here
+    assert_eq!(post(&desk, "/api/chats?pc=evil.example", json!({ "title": "x" })).0, 404);
+    assert_eq!(ask(&desk, "POST", "/api/chats?pc=mac", "Content-Type: application/json\r\n", b"{}").0, 403);
+    desk.bridge.computers_on.store(false, Ordering::Relaxed);
+    assert_eq!(post(&desk, "/api/chats?pc=mac", json!({ "title": "x" })).0, 404);
+    assert_eq!(titles(&desk), 0);
+    done([desk, mac]);
+}
+
+fn path_in(t: &Box_, name: &str) -> String {
+    t.base.join(name).display().to_string()
+}
+
+#[test]
 fn files_go_to_the_computer_of_the_chat() {
     let (desk, mac, _wire) = pair("files");
     look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
