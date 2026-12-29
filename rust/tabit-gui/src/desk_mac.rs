@@ -35,8 +35,13 @@ static LINK: Mutex<Option<Arc<Link>>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
 static STARTS: AtomicU64 = AtomicU64::new(0);
 
+/// It is inside the tabit.app that runs; a tabit started from elsewhere (a
+/// build, a test) takes the installed one.
 fn app() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Applications/tabit Desktop.app")
+    const INSIDE: &str = "Contents/Helpers/tabit Desktop.app";
+    let own = std::env::current_exe().and_then(|e| e.canonicalize()).ok();
+    let own = own.and_then(|e| Some(e.ancestors().nth(3)?.join(INSIDE))).filter(|a| a.is_dir());
+    own.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Applications/tabit.app").join(INSIDE))
 }
 
 /// The program at the other end of the line.
@@ -162,10 +167,13 @@ pub fn why() -> Option<String> {
     };
     if !ASKED.swap(true, Ordering::Relaxed) {
         let _ = ask_on(&l, &l.eyes, &json!({ "op": "ask" }));
+        // it is inside tabit.app, where nobody finds it: show it in Finder,
+        // to drag it into macOS's list
+        let _ = Command::new("/usr/bin/open").arg("-R").arg(app()).status();
     }
     // a program is told "no" until it ends: the next look starts a new one
     drop_link(&l);
-    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and allow \"tabit Desktop\" (in the Applications folder of your home folder) in {what}. Then open this page again."))
+    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and allow \"tabit Desktop\" in {what}. If it is not in the list, drag it there: it is inside tabit.app, and Finder shows it on the Mac. Then open this page again."))
 }
 
 /// The picture's size and the input method in use.

@@ -204,11 +204,12 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   the page. One that had already left the phone may still arrive: the page
   then tells you to look at the screen first.
 - **On a Mac** (a test for now) a small program of its own, **tabit Desktop**
-  (in `~/Applications`, beside tabit),
+  (inside tabit.app),
   sees the screen and presses the keys. macOS must allow it once, in System
   Settings > Privacy & Security: **Screen Recording** for the picture, and for
   the input **Accessibility**, which macOS 27.3 calls **System & App Protection
-  Override**. There, add tabit Desktop and choose **Override System
+  Override**. There, add tabit Desktop (Finder shows it: drag it into the
+  list) and choose **Override System
   Protections**: macOS warns that it could then read and change all your data.
   tabit itself, and the programs in its tabs,
   do not get these. An update of tabit leaves it as it is, unless the update

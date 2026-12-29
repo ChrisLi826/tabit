@@ -1,7 +1,6 @@
 #!/bin/bash
 # Install tabit on a Mac for the current user. install.sh starts this one.
-#   ./install.sh              tabit.app and tabit Desktop.app in ~/Applications,
-#                             and the tabit command
+#   ./install.sh              tabit.app in ~/Applications, and the tabit command
 #   ./install.sh --uninstall  remove them (settings, chats and the planner stay)
 # It needs an Apple Silicon Mac, macOS 15 and Homebrew (https://brew.sh),
 # which it offers to install.
@@ -10,14 +9,14 @@ cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo "This one is for a Mac: run ./install.sh" >&2; exit 1; }
 
 app="$HOME/Applications/tabit.app"
-desk="$HOME/Applications/tabit Desktop.app"
+desk="Contents/Helpers/tabit Desktop.app"
 share="$HOME/.local/share/tabit"
 bin="$HOME/.local/bin"
 pages="chat.html remote.html settings.js kb.html kb.js tabit_chrome.toml grok_status_hook.py
     tabit.svg tabit-app.svg tabit-remote.svg tabit-remote-app.svg"
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -rf "$app" "$desk"
+    rm -rf "$app"
     rm -f "$bin/tabit" "$bin/tabit-tabs" "$bin/tty_shim"
     # the chats, the planner and the AI accounts are in this folder too
     if cd "$share" 2> /dev/null; then
@@ -139,25 +138,26 @@ cat > "$new/Info.plist" << PLIST
 </dict>
 </plist>
 PLIST
-xattr -cr "$work/tabit.app"
-codesign --force --sign - "$work/tabit.app"
-
-# the desktop view's own program, signed when it was packed: what you allow it
-# in macOS counts for that signature. One of the same version stays as it is
-desk_new="./tabit Desktop.app"
-if [ $from != . ]; then
-    desk_new="$work/tabit Desktop.app"
-    bash scripts/mac-desktop-app.sh "$desk_new"
-fi
+# the desktop view's own program goes inside. It was signed when it was packed:
+# what you allow it in macOS counts for that signature. One of the same
+# version is taken over from the tabit that is here
 desk_version() { defaults read "$1/Contents/Info" CFBundleVersion 2> /dev/null; }
-if [ "$(desk_version "$desk")" != "$(desk_version "$(cd "$desk_new" && pwd -P)")" ] ||
-    ! codesign --verify --strict "$desk" 2> /dev/null; then
-    cp -R "$desk_new" "$work/desk"
-    xattr -cr "$work/desk"
-    codesign --verify --strict "$work/desk"
-    rm -rf "$desk"
-    mv "$work/desk" "$desk"
+if [ $from = . ]; then
+    want=$(desk_version "$PWD/tabit Desktop.app")
+else
+    want=$("$from/tabit_desktop" --version)
 fi
+mkdir -p "$new/Helpers"
+if [ "$(desk_version "$app/$desk")" = "$want" ] && codesign --verify --strict "$app/$desk" 2> /dev/null; then
+    cp -R "$app/$desk" "$work/tabit.app/$desk"
+elif [ $from = . ]; then
+    cp -R "tabit Desktop.app" "$work/tabit.app/$desk"
+else
+    bash scripts/mac-desktop-app.sh "$work/tabit.app/$desk"
+fi
+xattr -cr "$work/tabit.app"
+codesign --verify --strict "$work/tabit.app/$desk"
+codesign --force --sign - "$work/tabit.app"
 
 [ ! -d "$app" ] || mv "$app" "$old"
 mv "$work/tabit.app" "$app"

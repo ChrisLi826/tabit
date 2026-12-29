@@ -28,7 +28,8 @@ fn peer(s: &UnixStream) -> Option<PathBuf> {
 }
 
 /// Any program can start this one and name a socket. Only the installed tabit
-/// is obeyed. (A program that may change tabit's own files gets past this.)
+/// is obeyed, never one beside this program: a copy of it keeps what macOS
+/// allows it. (A program that may change tabit's own files gets past this.)
 fn is_tabit(s: &UnixStream) -> bool {
     if cfg!(debug_assertions) {
         return true;        // the tests
@@ -41,11 +42,10 @@ fn is_tabit(s: &UnixStream) -> bool {
         }
         std::ffi::CStr::from_ptr((*p).pw_dir).to_string_lossy().into_owned()
     };
-    let want = PathBuf::from(home).join("Applications/tabit.app/Contents/MacOS/tabit");
-    match (peer(s), want.canonicalize()) {
-        (Some(p), Ok(w)) => p.canonicalize().is_ok_and(|p| p == w),
-        _ => false,
-    }
+    let Some(p) = peer(s).and_then(|p| p.canonicalize().ok()) else { return false };
+    [PathBuf::from(home).join("Applications"), PathBuf::from("/Applications")]
+        .iter()
+        .any(|a| a.join("tabit.app/Contents/MacOS/tabit").canonicalize().is_ok_and(|w| w == p))
 }
 
 /// One question. The picture's bytes come beside the answer.

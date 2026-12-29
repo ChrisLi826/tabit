@@ -11,7 +11,7 @@
 
 /// Raise it with every change to this program: the installer leaves a "tabit
 /// Desktop" of the same version alone, and only a new version reaches the user.
-const VERSION: &str = "4";
+const VERSION: &str = "5";
 
 #[cfg(target_os = "macos")]
 mod hands;
