@@ -361,10 +361,12 @@ same as a menu in a Claude tab: a tap presses that option's number in the tab.
 
 ## Tabs talk to each other
 
-A Claude tab can send a message to another Claude tab. When a line of its
-reply starts with `@name` and a colon (`@name: ...`), tabit types the whole
-reply into that tab, marked `[from @me]`; the other tab answers the same way,
-with a line that starts with `@me:`. Without the colon, `@name` only mentions
+A Claude tab can send a message to another Claude tab. When a line of its last
+message in a turn starts with `@name` and a colon (`@name: ...`), tabit types
+that message into that tab, marked `[from @me]`; the other tab answers the same way,
+with a line that starts with `@me:`. A line written
+between two tool calls may not go: newer models hand on those words as a
+summary, so each tab is told to put it at the end. Without the colon, `@name` only mentions
 the tab (`@beta agrees with me`) and nothing is sent: a tab often names
 another when it tells you what the other said. Each tab's name is its tab name made into one word (`[Claude] LPR`
 is `@claude-lpr`; two of the same name get `-2`, `-3`).

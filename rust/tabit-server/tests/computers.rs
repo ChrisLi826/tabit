@@ -395,6 +395,8 @@ fn an_ai_tab_writes_to_one_on_another_computer_and_gets_an_answer() {
     }
     assert!(d.roster().contains("You are the AI tab @tabit-release") && d.roster().contains("other computers there are: @mac/mac-build."), "{}", d.roster());
     assert!(m.roster().contains("@desk/tabit-release"), "{}", m.roster());
+    // words between tool calls can come as a summary: the line has to be in the last ones
+    assert!(d.roster().contains("last message of a turn") && d.roster().contains("Never between tool calls"), "{}", d.roster());
 
     // there, and marked with where it is from; the chat here shows that it went
     d.say(&desk, "All done here.\n@mac/mac-build: please build it\n@types/node: not a name");

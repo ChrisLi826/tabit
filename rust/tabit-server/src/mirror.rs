@@ -26,11 +26,15 @@ const MIRROR_TAIL: u64 = 1 << 20; // the first look reads this many bytes from t
 const MIRROR_STEP: usize = 4 * 1024 * 1024;
 const MIRROR_FIRST: usize = 300; // ... and keeps at most this many events of them
 
-// Python's ROSTER, word for word: it is what each Claude tab is told once
+// Python's ROSTER: it is what each Claude tab is told once. Changed here: where
+// the line goes. What a newer model writes between tool calls is kept as a
+// summary in other words (`narration`), about one time in three, and an
+// @name: line in it is gone.
 const ROSTER_TEMPLATE: &str = "You are the AI tab @{me} in tabit, on this computer. Other AI tabs you can \
-talk to: {others}. To send one a message, start a line of your reply with \
-@name and a colon (\"@name: ...\"): tabit types your reply into that \
-tab, marked [from @{me}]. To only mention a tab, write its name without @. \
+talk to: {others}. To send one a message, start a line in the last message of a turn with \
+@name and a colon (\"@name: ...\"): tabit types that message into that \
+tab, marked [from @{me}]. Never between tool calls: such a line can get lost. \
+To wait for an answer, end your turn: the answer starts a new one. To only mention a tab, write its name without @. \
 A message that starts with [from @name] came from that tab (another AI, not \
 the user); answer it the same way, with a line that starts with @name and a \
 colon. Only do this when you need another tab to act; do not reply with \
