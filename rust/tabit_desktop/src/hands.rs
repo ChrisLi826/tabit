@@ -60,6 +60,12 @@ extern "C" {
     fn CGEventSetLocation(e: Ref, at: Point);
     fn CGEventPost(tap: u32, e: Ref);
     static kCGColorSpaceSRGB: Ref;
+    fn AXUIElementCreateSystemWide() -> Ref;
+    fn AXUIElementCopyElementAtPosition(all: Ref, x: f32, y: f32, out: *mut Ref) -> i32;
+    fn AXUIElementCopyAttributeValue(e: Ref, name: Ref, out: *mut Ref) -> i32;
+    fn AXUIElementPerformAction(e: Ref, action: Ref) -> i32;
+    fn AXUIElementGetPid(e: Ref, pid: *mut i32) -> i32;
+    fn AXUIElementSetMessagingTimeout(e: Ref, seconds: f32) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -403,10 +409,60 @@ fn mouse(kind: u32, at: Point, button: u32, clicks: i64) -> Result<(), Failed> {
     post(e)
 }
 
+// ---- The Dock ----
+
+fn cf_text(s: &std::ffi::CStr) -> Option<Held> {
+    Held::of(unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), UTF8) })
+}
+
+/// The Dock's icon at a place, None for anything else there.
+fn dock_icon(at: Point) -> Option<Held> {
+    unsafe {
+        let all = Held::of(AXUIElementCreateSystemWide())?;
+        AXUIElementSetMessagingTimeout(all.0, 1.0);
+        let mut e = ptr::null();
+        if AXUIElementCopyElementAtPosition(all.0, at.x as f32, at.y as f32, &mut e) != 0 {
+            return None;
+        }
+        let e = Held::of(e)?;
+        let (mut pid, mut path) = (0, [0u8; 1024]);
+        if AXUIElementGetPid(e.0, &mut pid) != 0 {
+            return None;
+        }
+        let n = libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
+        if !path[..usize::try_from(n).unwrap_or(0)].ends_with(b"/Dock.app/Contents/MacOS/Dock") {
+            return None;
+        }
+        let mut role = ptr::null();
+        AXUIElementCopyAttributeValue(e.0, cf_text(c"AXRole")?.0, &mut role);
+        let role = Held::of(role)?;
+        (CFEqual(role.0, cf_text(c"AXDockItem")?.0) != 0).then_some(e)
+    }
+}
+
+/// Open the Dock's icon at a place, or its menu, with the pointer left where
+/// it is: when the pointer comes, the Dock makes its icons bigger and moves
+/// them, and another one is there by the time of the click. False: no icon is
+/// there, or it does not take this.
+fn press_dock(at: Point, menu: bool) -> bool {
+    let Some(icon) = dock_icon(at) else { return false };
+    cf_text(if menu { c"AXShowMenu" } else { c"AXPress" }).is_some_and(|a| {
+        // an open menu keeps the Dock from answering: it did take it
+        const NO_ANSWER: i32 = -25204;
+        matches!(unsafe { AXUIElementPerformAction(icon.0, a.0) }, 0 | NO_ANSWER)
+    })
+}
+
 /// `presses` 1 with `double` is the second half of a double click.
 pub fn tap(fx: f64, fy: f64, button: u32, presses: u32, double: bool) -> Result<(), Failed> {
     let _one = HANDS.lock().unwrap_or_else(|e| e.into_inner());
     let at = point(fx, fy);
+    if double && presses == 1 && dock_icon(at).is_some() {
+        return Ok(());        // the first half opened it
+    }
+    if press_dock(at, button == 3) {
+        return Ok(());
+    }
     let (down, up, b) = if button == 3 { (3, 4, 1) } else { (1, 2, 0) };
     mouse(5, at, 0, 0)?;
     std::thread::sleep(Duration::from_millis(20));
