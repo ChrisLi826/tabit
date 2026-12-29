@@ -179,9 +179,9 @@ impl Shared {
                 if !me.alive.load(Ordering::Acquire) || me.gen.load(Ordering::Acquire) != gen {
                     return;
                 }
-                // the socket of now: the server may have started after Settings opened
-                let sock = crate::remote_setup::sock_now();
-                me.show_panel(tailscale::panel(&SystemRunner, &sock), note.clone(), gen);
+                // the door of now: the server may have started after Settings opened
+                let door = crate::remote_setup::door_now();
+                me.show_panel(tailscale::panel(&SystemRunner, &door), note.clone(), gen);
             }
         });
     }

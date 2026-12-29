@@ -16,9 +16,9 @@
 //! - `state(r) -> TsState {state, text, notes}`: the status line. `state` is
 //!   one of missing, daemon (tailscaled not answering), ok, offline,
 //!   starting, off, login (NeedsLogin), approve (NeedsMachineAuth), other.
-//! - `panel(r, sock) -> Panel {state, url, online, needs_login, error}`:
+//! - `panel(r, door) -> Panel {state, url, online, needs_login, error}`:
 //!   the status for a panel; `url` is `https://<host>/` when Serve already
-//!   maps https:443 "/" to `sock`, else "".
+//!   maps https:443 "/" to `door`, else "".
 //! - `accounts(r) -> (Option<String>, Vec<String>)`: the account in use and
 //!   the others known here (`tailscale switch --list`).
 //! - `login(r, askpass, user, timeout, on_url, cancel) -> Result<(), String>`:
@@ -39,8 +39,8 @@
 //!   `setup.agreed == Some(false)`: turn Remote off (`remote_enabled: false`).
 //!   `cancel` says Remote was turned off meanwhile: setup stops, and a
 //!   login still waiting in `tailscale up` is ended (checked every 0.1 s).
-//! - `publish(r, sock, setup, ui, askpass) -> Outcome`: `tailscale serve --bg
-//!   unix:<sock>` (skipped when already mapped); on "must be root" (Tailscale
+//! - `publish(r, door, setup, ui, askpass) -> Outcome`: `tailscale serve --bg
+//!   <door>` (skipped when already mapped); on "must be root" (Tailscale
 //!   1.106+) it asks for the password once per `SetupState` with the prompt
 //!   `SERVE_PROMPT`. `Outcome::Online {url, owner}` on success; `owner` is the
 //!   only login Remote may let in. A Serve not enabled for the tailnet times
@@ -137,9 +137,9 @@ pub fn serve_unpublish() -> Result<(), String> {
 }
 
 /// Turn off HTTPS:443 Serve only when `tailscale serve status --json` confirms
-/// that `:443` `/` is currently mapped to `sock` (so existing unrelated Serve
+/// that `:443` `/` is currently mapped to `door` (so existing unrelated Serve
 /// mappings on this host are never disturbed).
-pub fn unpublish_if_ours(r: &dyn Runner, sock: &Path) {
+pub fn unpublish_if_ours(r: &dyn Runner, door: &str) {
     let Ok(out) = r.run(&argv(&["tailscale", "serve", "status", "--json"]), &[], Duration::from_secs(10)) else {
         return;
     };
@@ -149,7 +149,7 @@ pub fn unpublish_if_ours(r: &dyn Runner, sock: &Path) {
     let Ok(st) = serde_json::from_str::<Value>(&out.stdout) else {
         return;
     };
-    if !serve_url_of(&st, sock).is_empty() {
+    if !serve_url_of(&st, door).is_empty() {
         let _ = r.run(&argv(&["tailscale", "serve", "--https=443", "off"]), &[], Duration::from_secs(20));
     }
 }
@@ -575,16 +575,15 @@ pub fn state(r: &dyn Runner) -> TsState {
 }
 
 /// `https://<host>/` when `tailscale serve status --json` already sends this
-/// host's https:443 "/" to `sock`, else "".
-pub fn serve_url_of(st: &Value, sock: &Path) -> String {
-    let want = format!("unix:{}", sock.display());
+/// host's https:443 "/" to `door`, else "".
+pub fn serve_url_of(st: &Value, door: &str) -> String {
     let Some(web) = st.get("Web").and_then(|v| v.as_object()) else {
         return String::new();
     };
     for (hostport, w) in web {
         let proxy = w.get("Handlers").and_then(|h| h.get("/")).and_then(|r| r.get("Proxy")).and_then(|v| v.as_str());
         if let (Some(host), Some(p)) = (hostport.strip_suffix(":443"), proxy) {
-            if p == want {
+            if p == door {
                 return format!("https://{host}/");
             }
         }
@@ -592,12 +591,33 @@ pub fn serve_url_of(st: &Value, sock: &Path) -> String {
     String::new()
 }
 
-fn serve_url(r: &dyn Runner, sock: &Path) -> String {
+/// What Serve is told to reach tabit's socket.
+pub fn socket_door(sock: &Path) -> String {
+    format!("unix:{}", sock.display())
+}
+
+/// Whether tabit answers at its own address. Serve can take an address that
+/// it cannot reach, and then answers 502 itself; any other answer, or none
+/// (no certificate yet, no curl), says nothing against it. Not through a
+/// proxy: its 502 would be about something else.
+fn unreachable(r: &dyn Runner, url: &str) -> bool {
+    r.run(&argv(&["curl", "-q", "-s", "-o", "/dev/null", "-m", "5", "--noproxy", "*", "-w", "%{http_code}", url]), &[], Duration::from_secs(8))
+        .is_ok_and(|o| o.stdout.trim() == "502")
+}
+
+fn online(r: &dyn Runner, url: String, owner: String) -> Outcome {
+    if unreachable(r, &url) {
+        return failed("Tailscale answers at tabit's address, but it cannot reach tabit on this computer (502)", true);
+    }
+    Outcome::Online { url, owner }
+}
+
+fn serve_url(r: &dyn Runner, door: &str) -> String {
     r.run(&argv(&["tailscale", "serve", "status", "--json"]), &[], Duration::from_secs(10))
         .ok()
         .filter(|o| o.code.is_some())
         .and_then(|o| serde_json::from_str::<Value>(&o.stdout).ok())
-        .map(|v| serve_url_of(&v, sock))
+        .map(|v| serve_url_of(&v, door))
         .unwrap_or_default()
 }
 
@@ -681,7 +701,7 @@ pub fn still_up(r: &dyn Runner) -> Option<Result<String, String>> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     pub state: TsState,
-    /// `https://<host>/` when Serve already passes it on to `sock`, else "".
+    /// `https://<host>/` when Serve already passes it on to `door`, else "".
     pub url: String,
     /// Tailscale is up and connected (state "ok").
     pub online: bool,
@@ -691,10 +711,10 @@ pub struct Panel {
     pub error: Option<String>,
 }
 
-pub fn panel(r: &dyn Runner, sock: &Path) -> Panel {
+pub fn panel(r: &dyn Runner, door: &str) -> Panel {
     let st = state(r);
     let online = st.state == "ok";
-    let url = if online { serve_url(r, sock) } else { String::new() };
+    let url = if online { serve_url(r, door) } else { String::new() };
     let error = match st.state.as_str() {
         "missing" | "daemon" | "other" => Some(st.text.clone()),
         _ => None,
@@ -1179,10 +1199,10 @@ fn prepare_steps(
     Ok(None)
 }
 
-/// Publish `sock` at `https://<host>/` with Tailscale Serve (Python
+/// Publish `door` (`socket_door`, or `TabitServer::open_serve_door`) at `https://<host>/` with Tailscale Serve (Python
 /// `_remote_start.publish`, after prepare). Asks for the password once when
 /// Tailscale serves a unix socket only for root (1.106+).
-pub fn publish(r: &dyn Runner, sock: &Path, setup: &mut SetupState, ui: &mut dyn SetupUi, askpass: Option<&Path>) -> Outcome {
+pub fn publish(r: &dyn Runner, door: &str, setup: &mut SetupState, ui: &mut dyn SetupUi, askpass: Option<&Path>) -> Outcome {
     // who may look: this login only, not everyone on the tailnet
     let owner = match status_json(r) {
         Ok((Some(st), _)) => owner(&st),
@@ -1195,11 +1215,11 @@ pub fn publish(r: &dyn Runner, sock: &Path, setup: &mut SetupState, ui: &mut dyn
     };
     // set up already (by sudo once): nothing to send, and a newer Tailscale
     // would refuse the same setup from us
-    let mut url = serve_url(r, sock);
+    let mut url = serve_url(r, door);
     if !url.is_empty() {
-        return Outcome::Online { url, owner };
+        return online(r, url, owner);
     }
-    let cmd = vec!["tailscale".into(), "serve".into(), "--bg".into(), format!("unix:{}", sock.display())];
+    let cmd = vec!["tailscale".into(), "serve".into(), "--bg".into(), door.into()];
     let o = match r.run(&cmd, &[], Duration::from_secs(20)) {
         Ok(o) => o,
         Err(e) => return failed(e, true),
@@ -1237,7 +1257,7 @@ pub fn publish(r: &dyn Runner, sock: &Path, setup: &mut SetupState, ui: &mut dyn
     }
     if ok {
         ui.pending(None);
-        return Outcome::Online { url, owner };
+        return online(r, url, owner);
     }
     if Regex::new(r"(?i)denied|must be root|operator").unwrap().is_match(&out) {
         // a minute changes nothing, so say it once
