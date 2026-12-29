@@ -6,7 +6,8 @@
 //! uses, so the other one needs nothing new, and lets us in because the
 //! question comes from the same Tailscale login.
 //!
-//! - Nothing is asked while no page looks at the list.
+//! - While no page looks at the list they are asked every five minutes, for
+//!   the names of their tabs: an AI tab here can write to one there.
 //! - Only computers on our own list are asked, never an address from a page.
 //! - One hop: a question that came from another tabit is never passed on, or
 //!   two of them would ask each other forever.
@@ -35,7 +36,8 @@ pub const HOP: &str = "X-Tabit-Peer";
 const LOOK: Duration = Duration::from_secs(60);
 /// How often a computer with a tabit is asked for its chats, while a page looks.
 const ASK: Duration = Duration::from_secs(4);
-/// How often one without a tabit is tried again.
+/// How often one without a tabit is tried again, and all of them are asked
+/// while no page looks.
 const TRY: Duration = Duration::from_secs(300);
 /// Lost looks in a row before a computer counts as off.
 const LOST: u32 = 2;
@@ -165,6 +167,8 @@ struct Pc {
     tabit: bool,
     lost: u32,
     seen: f64,
+    /// What its AI tabs are called there (@name), in order.
+    names: Vec<String>,
     /// Why its chats cannot be shown, in its own words.
     note: String,
     /// Its `/api/chats`, with our names for the ids.
@@ -179,8 +183,8 @@ impl Pc {
         self.up && self.lost < LOST
     }
 
-    fn due(&self) -> bool {
-        let every = if self.tabit { ASK } else { TRY };
+    fn due(&self, every: Duration) -> bool {
+        let every = if self.tabit { every } else { TRY };
         self.up && !self.asking && self.asked.is_none_or(|t| t.elapsed() >= every)
     }
 }
@@ -188,6 +192,8 @@ impl Pc {
 #[derive(Default)]
 struct State {
     me: String,
+    /// Our own name in Tailscale, as the others know us.
+    my_id: String,
     pcs: BTreeMap<String, Pc>,
     looked: Option<Instant>,
     looking: bool,
@@ -205,9 +211,10 @@ fn now() -> f64 {
 }
 
 /// The user's other computers in `tailscale status --json`: (id, name, host,
-/// os, on), and our own name. Not a phone, not a tagged machine, not one
+/// os, on), and our own (id, name). Not a phone, not a tagged machine, not one
 /// that somebody else shared.
-fn own_computers(st: &Value) -> (String, Vec<(String, String, String, String, bool)>) {
+#[allow(clippy::type_complexity)]
+fn own_computers(st: &Value) -> ((String, String), Vec<(String, String, String, String, bool)>) {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let me = st.get("Self").cloned().unwrap_or(Value::Null);
     let user = me.get("UserID").and_then(Value::as_i64);
@@ -233,11 +240,12 @@ fn own_computers(st: &Value) -> (String, Vec<(String, String, String, String, bo
             out.push((id, name, host, os, is("Online")));
         }
     }
-    (named(&me).1, out)
+    let (my_id, my_name, _) = named(&me);
+    ((my_id, my_name), out)
 }
 
 /// The other computer's list as ours: its name in front of every id that a
-/// page sends back.
+/// page sends back. Its groups and its usage stay with it.
 fn ours(mut data: Value, pc: &str) -> Value {
     let put = |v: &mut Value| {
         if let Some(id) = v.as_str() {
@@ -245,25 +253,34 @@ fn ours(mut data: Value, pc: &str) -> Value {
         }
     };
     let planner = data.get("planner").cloned().unwrap_or(Value::Null);
-    for kind in ["chats", "groups"] {
-        let Some(rows) = data.get_mut(kind).and_then(Value::as_array_mut) else { continue };
+    if let Some(all) = data.as_object_mut() {
+        all.remove("groups");
+        all.remove("usage");
+    }
+    let rows = data.get_mut("chats").and_then(Value::as_array_mut).into_iter().flatten();
+    for r in rows {
         // its planner's chat lives in its own Planner
-        rows.retain(|r| r.get("id").is_none_or(|id| *id != planner || planner == json!("")));
-        for r in rows {
-            if let Some(id) = r.get_mut("id") {
-                put(id);
-            }
-            if let Some(id) = r.get_mut("tab").and_then(|t| t.get_mut("id")) {
-                put(id);
-            }
-            for m in r.get_mut("members").and_then(Value::as_array_mut).into_iter().flatten() {
-                if let Some(id) = m.get_mut("id") {
-                    put(id);
-                }
-            }
+        if planner != json!("") && r.get("id") == Some(&planner) {
+            r["default"] = json!(true);
+        }
+        if let Some(id) = r.get_mut("id") {
+            put(id);
+        }
+        if let Some(id) = r.get_mut("tab").and_then(|t| t.get_mut("id")) {
+            put(id);
         }
     }
     data
+}
+
+/// (chat id, @name) of each AI tab in a tabit's list; not its planner's.
+fn tab_names(list: &Value) -> Vec<(String, String)> {
+    let planner = list.get("planner").and_then(Value::as_str).unwrap_or("");
+    let rows = list.get("chats").and_then(Value::as_array).into_iter().flatten();
+    rows.filter(|r| r.get("tab").is_some_and(Value::is_object))
+        .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r.get("at")?.as_str()?.to_string())))
+        .filter(|(id, at)| id != planner && !at.is_empty())
+        .collect()
 }
 
 /// Which computer a request is for, and what to ask there; None: this one.
@@ -294,7 +311,8 @@ impl Computers {
         for (id, k) in kept.as_object().into_iter().flatten() {
             let seen = k.get("seen").and_then(Value::as_f64).unwrap_or(0.0);
             let name = k.get("name").and_then(Value::as_str).unwrap_or(id).to_string();
-            st.pcs.insert(id.clone(), Pc { name, tabit: true, seen, ..Pc::default() });
+            let names = k.get("tabs").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
+            st.pcs.insert(id.clone(), Pc { name, tabit: true, seen, names, ..Pc::default() });
         }
         Arc::new(Self { wire, file, st: Mutex::new(st) })
     }
@@ -305,14 +323,14 @@ impl Computers {
 
     fn keep(&self, st: &State) {
         let all: serde_json::Map<String, Value> =
-            st.pcs.iter().filter(|(_, p)| p.tabit).map(|(id, p)| (id.clone(), json!({ "name": p.name, "seen": p.seen.round() }))).collect();
+            st.pcs.iter().filter(|(_, p)| p.tabit).map(|(id, p)| (id.clone(), json!({ "name": p.name, "seen": p.seen.round(), "tabs": p.names }))).collect();
         let _ = tabit_core::config::write_json_atomic(&self.file, &Value::Object(all), Some(0o600));
     }
 
     /// What the list shows of the other computers. It never waits: it says
     /// what is known, and asks for news on threads. "busy": more comes soon.
     pub fn view(self: &Arc<Self>) -> Value {
-        self.look();
+        self.look(ASK);
         let st = self.st();
         let shown: Vec<Value> = st
             .pcs
@@ -331,10 +349,16 @@ impl Computers {
         json!({ "me": st.me, "computers": shown, "busy": busy })
     }
 
-    fn look(self: &Arc<Self>) {
+    /// Now and then, with no page open: which computers there are, and what
+    /// their tabs are called.
+    pub fn nudge(self: &Arc<Self>) {
+        self.look(TRY);
+    }
+
+    fn look(self: &Arc<Self>, every: Duration) {
         let first = {
             let mut st = self.st();
-            let due = !st.looking && st.looked.is_none_or(|t| t.elapsed() >= LOOK);
+            let due = !st.looking && st.looked.is_none_or(|t| t.elapsed() >= every.max(LOOK));
             st.looking |= due;
             due
         };
@@ -342,10 +366,58 @@ impl Computers {
             let me = Arc::clone(self);
             std::thread::spawn(move || {
                 me.took_status(me.wire.status());
-                me.ask_due();
+                me.ask_due(every);
             });
         }
-        self.ask_due();
+        self.ask_due(every);
+    }
+
+    /// The user's other computers, by their short names.
+    pub fn ids(&self) -> Vec<String> {
+        self.st().pcs.keys().cloned().collect()
+    }
+
+    /// Every AI tab on them, as a tab here writes to it: "pc/name".
+    pub fn tabs(&self) -> Vec<String> {
+        let st = self.st();
+        st.pcs.iter().filter(|(_, p)| p.tabit).flat_map(|(id, p)| p.names.iter().map(move |n| format!("{id}/{n}"))).collect()
+    }
+
+    /// Type `text` into the tab `name` on `pc`, from the tab `me` here. It
+    /// waits for the other computer. `hops`: how many such messages came
+    /// before it with no word from the user.
+    pub fn tell(&self, pc: &str, name: &str, me: &str, text: &str, hops: usize) -> Result<(), String> {
+        let (host, pc_name, my_id) = {
+            let st = self.st();
+            let p = st.pcs.get(pc).ok_or("no such computer")?;
+            (p.host.clone(), p.name.clone(), st.my_id.clone())
+        };
+        if host.is_empty() || my_id.is_empty() {
+            return Err(format!("{pc_name} is off, or Tailscale is"));
+        }
+        let ask = |method: &str, target: &str, body: &[u8]| {
+            let mut headers = vec![(HOP, "1".to_string())];
+            if method == "POST" {
+                headers.push(("X-Tabit", "1".into()));
+                headers.push(("Content-Type", "application/json".into()));
+            }
+            let a = self.wire.ask(&host, &Ask { method, target, headers, body, seconds: Some(20) }).ok_or(format!("{pc_name} does not answer"))?;
+            let status = a.status;
+            let v: Value = a.all().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+            if status == 200 {
+                return Ok(v);
+            }
+            Err(v.get("error").and_then(Value::as_str).map_or_else(|| format!("{pc_name} says {status}"), str::to_string))
+        };
+        // as its tabs are called now
+        let list = ask("GET", "/api/chats", b"")?;
+        let tabs = tab_names(&list);
+        let Some((id, _)) = tabs.iter().find(|(_, n)| n == name) else {
+            let have: Vec<String> = tabs.iter().take(12).map(|(_, n)| format!("@{pc}/{n}")).collect();
+            return Err(format!("no such tab there. There are: {}", have.join(", ")));
+        };
+        let msg = json!({ "text": format!("[from @{my_id}/{me}]: {text}"), "hops": hops });
+        ask("POST", &format!("/api/chats/{}/send", pct_encode(id)), msg.to_string().as_bytes()).map(|_| ())
     }
 
     fn took_status(&self, status: Option<Value>) {
@@ -353,9 +425,9 @@ impl Computers {
         st.looking = false;
         st.looked = Some(Instant::now());
         // no answer (Tailscale is off): nobody is up
-        let (me, found) = status.as_ref().map(own_computers).unwrap_or_default();
-        if !me.is_empty() {
-            st.me = me;
+        let ((my_id, me), found) = status.as_ref().map(own_computers).unwrap_or_default();
+        if !my_id.is_empty() {
+            (st.my_id, st.me) = (my_id, me);
         }
         let listed: Vec<&String> = found.iter().map(|f| &f.0).collect();
         // one that left the account is not ours any more
@@ -367,12 +439,12 @@ impl Computers {
         }
     }
 
-    fn ask_due(self: &Arc<Self>) {
+    fn ask_due(self: &Arc<Self>, every: Duration) {
         let due: Vec<(String, String, String)> = {
             let mut st = self.st();
             st.pcs
                 .iter_mut()
-                .filter(|(_, p)| p.due())
+                .filter(|(_, p)| p.due(every))
                 .map(|(id, p)| {
                     p.asking = true;
                     (id.clone(), p.host.clone(), p.hash.clone())
@@ -400,12 +472,14 @@ impl Computers {
         let Some(p) = st.pcs.get_mut(id) else { return };
         p.asking = false;
         p.asked = Some(Instant::now());
-        let before = (p.tabit, p.seen);
+        let before = (p.tabit, p.seen, p.names.clone());
         match got {
             Some((204, ..)) if p.data.is_some() => (p.lost, p.seen) = (0, now()),
             Some((200, hash, v)) if v.get("chats").is_some_and(Value::is_array) => {
                 (p.tabit, p.lost, p.seen) = (true, 0, now());
                 p.note.clear();
+                p.names = tab_names(&v).into_iter().map(|(_, n)| n).collect();
+                p.names.sort();
                 p.data = Some(ours(v, id));
                 // an older tabit sends no hash: any word that is not empty
                 p.hash = if hash.is_empty() { "-".into() } else { hash };
@@ -423,7 +497,7 @@ impl Computers {
             }
         }
         // written when a computer is new, and at most once an hour after that
-        if p.tabit && (!before.0 || p.seen - before.1 > 3600.0) {
+        if p.tabit && (!before.0 || p.seen - before.1 > 3600.0 || p.names != before.2) {
             self.keep(&st);
         }
     }
@@ -553,7 +627,7 @@ mod tests {
         } });
         let (me, mut got) = own_computers(&st);
         got.sort();
-        assert_eq!(me, "desk");
+        assert_eq!(me, ("desk".to_string(), "desk".to_string()));
         let t = |a: &str, b: &str, c: &str, d: &str, e: bool| (a.to_string(), b.to_string(), c.to_string(), d.to_string(), e);
         assert_eq!(got, [t("box", "box", "box.t.ts.net", "linux", false), t("mac", "Ann's Mac", "mac.t.ts.net", "macOS", true)]);
         assert!(own_computers(&json!({ "Peer": { "a": peer(7, "x", "x.t.ts.net.", "linux", json!({})) } })).1.is_empty(), "who we are is not known");

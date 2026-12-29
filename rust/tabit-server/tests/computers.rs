@@ -2,6 +2,7 @@
 //! with a way between them that needs neither Tailscale nor curl.
 
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
@@ -12,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tabit_server::bridge::mock::MockBridge;
 use tabit_server::computers::{Answer, Ask, Computers, Wire};
-use tabit_server::{AppRouter, ChatService, ServerConfig, TabitServer};
+use tabit_server::{AppRouter, ChatService, MirrorPoller, ServerConfig, TabitBridge, TabitServer};
 
 const OWNER: &str = "me@example.com";
 const KEY: &str = "kkkkkkkkkkkkkkkkkkkkkkkk";
@@ -46,7 +47,7 @@ impl Wire for Fake {
 
     fn ask(&self, host: &str, ask: &Ask) -> Option<Answer> {
         self.asked.lock().unwrap().push(format!("{} {host}{}", ask.method, ask.target));
-        assert_eq!(host, "mac.t.ts.net");
+        assert!(["mac.t.ts.net", "desk.t.ts.net"].contains(&host), "{host}");
         let mut s = UnixStream::connect(self.sock.lock().unwrap().as_ref()?).ok()?;
         let mut head = format!("{} {} HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: {OWNER}\r\n", ask.method, ask.target);
         for (k, v) in &ask.headers {
@@ -83,6 +84,8 @@ fn tabit(label: &str, wire: Option<Arc<Fake>>) -> Box_ {
     let mut router = AppRouter::new(bridge.clone(), chat.clone());
     // never the real Tailscale of the computer that runs the tests
     router.computers = Computers::new(wire.unwrap_or_default(), base.join("computers.json"));
+    chat.set_computers(Arc::clone(&router.computers));
+    bridge.computers_on.store(true, Ordering::Relaxed);
     let router = Arc::new(router);
     let server = TabitServer::start(
         Arc::clone(&router),
@@ -106,7 +109,7 @@ fn ask(t: &Box_, method: &str, target: &str, more: &str, body: &[u8]) -> (u16, V
     let a = Answer::read(open(t, method, target, more, body)).expect("an answer");
     let (status, headers, mut out) = (a.status, a.headers, Vec::new());
     let mut from = a.body;
-    from.read_to_end(&mut out).unwrap();
+    let _ = from.read_to_end(&mut out); // refused before the body was read: cut off after the answer
     (status, headers, out)
 }
 
@@ -306,6 +309,123 @@ fn a_question_goes_one_hop_only() {
     assert_eq!(wire.asked.lock().unwrap().len(), n);
     // and an id with two names in it does not travel on
     assert_eq!(get(&desk, "/api/chats/mac~desk~x").0, 404);
+    done([desk, mac]);
+}
+
+/// One side of a talk between AI tabs: a tab "claude" with a transcript, and
+/// what the mirror keeps between its looks.
+struct Side {
+    b: Arc<dyn TabitBridge>,
+    says: PathBuf,
+    rosters: PathBuf,
+    missed: HashMap<String, usize>,
+    written: HashMap<String, String>,
+    seen: HashSet<String>,
+}
+
+impl Side {
+    fn new(t: &Box_, title: &str) -> Side {
+        let says = t.base.join("says.jsonl");
+        std::fs::write(&says, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n").unwrap();
+        let mut tabs = t.bridge.tabs.lock().unwrap();
+        let tab = tabs.get_mut("tab-1").unwrap();
+        (tab.title, tab.transcript) = (title.into(), says.display().to_string());
+        drop(tabs);
+        Side { b: t.bridge.clone(), says, rosters: t.base.join("rosters"), missed: HashMap::new(), written: HashMap::new(), seen: HashSet::new() }
+    }
+
+    fn tick(&mut self, t: &Box_) {
+        MirrorPoller::tick_once(&self.b, &t.chat, Some(&self.rosters), &mut self.missed, &mut self.written, &mut self.seen);
+    }
+
+    /// The AI in the tab says this.
+    fn say(&mut self, t: &Box_, text: &str) {
+        let line = json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } });
+        let mut f = std::fs::OpenOptions::new().append(true).open(&self.says).unwrap();
+        writeln!(f, "{line}").unwrap();
+        self.tick(t);
+    }
+
+    fn roster(&self) -> String {
+        std::fs::read_to_string(self.rosters.join("tab-1.roster")).unwrap_or_default()
+    }
+}
+
+fn typed(t: &Box_) -> Vec<String> {
+    t.bridge.sent.lock().unwrap().iter().filter(|(id, op, _)| id == "tab-1" && op == "send").map(|(_, _, x)| x.clone()).collect()
+}
+
+fn wait(what: &str, ok: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    while !ok() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn events(t: &Box_, kind: &str) -> Vec<Value> {
+    let id = t.chat.mirrored_targets()[0].0.clone();
+    let all = t.chat.chat_history(false, &id, u64::MAX >> 1).1["events"].as_array().cloned().unwrap_or_default();
+    all.into_iter().filter(|e| e["t"] == kind).collect()
+}
+
+#[test]
+fn an_ai_tab_writes_to_one_on_another_computer_and_gets_an_answer() {
+    let (desk, mac, _wire) = pair("talk");
+    // the mac's own way back to the desk
+    let back = Arc::new(Fake::default());
+    *back.sock.lock().unwrap() = Some(desk.base.join("r.sock"));
+    let peer = json!({ "UserID": 7, "HostName": "desk", "DNSName": "desk.t.ts.net.", "OS": "linux", "Online": true });
+    *back.status.lock().unwrap() = json!({ "Self": { "UserID": 7, "HostName": "Ann's Mac", "DNSName": "mac.t.ts.net." }, "Peer": { "a": peer } });
+    mac.chat.set_computers(Computers::new(back, mac.base.join("back.json")));
+    let (mut d, mut m) = (Side::new(&desk, "Tabit Release"), Side::new(&mac, "Mac Build"));
+    // both have their tab before they first look at each other
+    for (s, t) in [(&mut d, &desk), (&mut m, &mac)] {
+        t.bridge.computers_on.store(false, Ordering::Relaxed);
+        s.tick(t);
+        t.bridge.computers_on.store(true, Ordering::Relaxed);
+    }
+    for _ in 0..40 {
+        d.tick(&desk);
+        m.tick(&mac);
+        if d.roster().contains("@mac/mac-build") && m.roster().contains("@desk/tabit-release") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(d.roster().contains("You are the AI tab @tabit-release") && d.roster().contains("other computers there are: @mac/mac-build."), "{}", d.roster());
+    assert!(m.roster().contains("@desk/tabit-release"), "{}", m.roster());
+
+    // there, and marked with where it is from; the chat here shows that it went
+    d.say(&desk, "All done here.\n@mac/mac-build: please build it\n@types/node: not a name");
+    wait("the message is typed on the mac", || typed(&mac).len() == 1);
+    assert_eq!(typed(&mac)[0], "[from @desk/tabit-release]: All done here.\n@mac/mac-build: please build it\n@types/node: not a name");
+    wait("the relay shows", || events(&desk, "relay").iter().any(|e| e["to"] == "mac/mac-build"));
+    // and back
+    m.say(&mac, "@desk/tabit-release: it builds");
+    wait("the answer is typed here", || typed(&desk).len() == 1);
+    assert_eq!(typed(&desk)[0], "[from @mac/mac-build]: @desk/tabit-release: it builds");
+
+    // they cannot go on for ever without the user: 6 in all
+    for n in 0..5 {
+        let (t, s, to) = if n % 2 == 0 { (&desk, &mut d, "@mac/mac-build: more") } else { (&mac, &mut m, "@desk/tabit-release: more") };
+        s.say(t, to);
+        thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(typed(&desk).len() + typed(&mac).len(), 6, "{:?} {:?}", typed(&desk), typed(&mac));
+    assert!(!events(&desk, "notice").is_empty(), "it says why it stopped");
+
+    // a name that is not there is said, with those that are
+    desk.chat.handle_chats_api("POST", &[&desk.chat.mirrored_targets()[0].0, "send"], &json!({ "text": "go on" }));
+    d.say(&desk, "@mac/nobody: hello");
+    wait("why it could not go", || events(&desk, "error").iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("@mac/nobody") && t.contains("@mac/mac-build"))));
+    // switched off: such a line stays here, and no name is given out
+    desk.bridge.computers_on.store(false, Ordering::Relaxed);
+    let n = typed(&mac).len();
+    d.say(&desk, "@mac/mac-build: hello");
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(typed(&mac).len(), n);
+    assert!(!d.roster().contains("@mac/"));
     done([desk, mac]);
 }
 

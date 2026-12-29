@@ -4319,6 +4319,7 @@ impl TabitApp {
                                 "ai_notify_urgency": crate::settings_extra::urgency_name(self.settings.get("ai_notify_urgency")),
                                 "ai_sleep_on_pressure": self.settings.get("ai_sleep_on_pressure").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "update_check": self.settings.get("update_check").and_then(|v| v.as_bool()).unwrap_or(true),
+                                "chat_computers": self.settings.get("chat_computers").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "remote_files": self.setting_on("remote_files"),
                                 "remote_desk": self.setting_on("remote_desk"),
                             },
@@ -5218,7 +5219,7 @@ fn plain_name(s: &str) -> bool {
 
 fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
     m.iter().all(|(k, v)| match k.as_str() {
-        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" | "ai_notify" | "ai_sleep_on_pressure" | "update_check"
+        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" | "ai_notify" | "ai_sleep_on_pressure" | "update_check" | "chat_computers"
         | "kb_on" | "kb_ai" | "kb_tidy" => v.is_boolean(),
         // the server lets these two in only from this computer (`HERE_ONLY`)
         "remote_files" | "remote_desk" => v.is_boolean(),

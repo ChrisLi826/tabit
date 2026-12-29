@@ -19,6 +19,7 @@ const HOST_LABELS = {
   ai_notify: "Show a message on the computer when an agent finishes or needs you",
   ai_sleep_on_pressure: "Memory low: put idle AI tabs to sleep, longest idle first",
   update_check: "Look for a new version once a week",
+  chat_computers: "Show the chats of my other computers (same Tailscale account)",
 };
 const HERE_LABELS = {
   remote_files: "Files and notes can be opened from the phone",

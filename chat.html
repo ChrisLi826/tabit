@@ -77,6 +77,23 @@
   #scroller #cards { flex: none; overflow: visible; }
   #top { display: flex; flex-direction: column; flex: none; transform-origin: 50% 100%;
          opacity: calc(1 - var(--fold, 0)); transform: scale(calc(1 - .45 * var(--fold, 0))); }
+  /* the user's other computers: their names to pick from, and a part of the
+     list for each, with a head that folds it */
+  #pcs { display: flex; gap: 8px; margin: 8px 14px 0; overflow-x: auto; scrollbar-width: none; flex: none; }
+  #pcs::-webkit-scrollbar { display: none; }
+  #pcs[hidden] { display: none; }
+  #pcs button { flex: none; max-width: 62vw; padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                border: 1px solid var(--dim); border-radius: 99px; background: none; color: var(--fg); font-size: calc(14px * var(--fs, 1)); }
+  #pcs button.on { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+  #pcs button.off { opacity: .5; }
+  #pcs button b { margin-left: 6px; }
+  .pchead { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 12px 2px 4px; cursor: pointer; user-select: none; font-size: calc(17px * var(--fs, 1)); }
+  .pchead > svg { flex: none; width: 19px; height: 19px; }
+  .pchead .pc-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pchead .pc-w { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
+  .pchead b { flex: none; padding: 1px 7px; background: var(--fg); color: var(--bg); font-size: calc(13px * var(--fs, 1)); border-radius: 6px; }
+  .pchead .pc-f { flex: none; width: 1em; color: var(--dim); text-align: center; }
+  .pcsec.off .card { opacity: .45; filter: grayscale(1); }
   .card { display: flex; gap: 14px; align-items: center; border-radius: 16px; padding: 11px 8px; cursor: pointer; user-select: none; transition: background .12s; }
   .card:active { background: #ffffff0f; }
   .av { position: relative; flex: none; width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
@@ -910,6 +927,16 @@
     align-content: start;
   }
   body.metro #cards .empty { grid-column: 1 / -1; }
+  body.metro #cards.many { display: block; }
+  body.metro .pcsec {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: max-content;
+    grid-auto-flow: row dense;
+    gap: 8px;
+  }
+  body.metro .pchead { grid-column: 1 / -1; font-weight: 300; }
+  body.metro .pchead b, body.metro #pcs button { border-radius: 0; }
   body.metro .card.mtile {
     position: relative;
     display: flex;
@@ -1934,7 +1961,7 @@
   }
   @container list (max-width: 339px) {
     body.metro #usage { grid-template-columns: minmax(0, 1fr); }
-    body.metro #cards { display: flex; flex-direction: column; }
+    body.metro #cards:not(.many), body.metro .pcsec { display: flex; flex-direction: column; }
     body.metro .card.mtile { flex: none; min-height: 92px; height: auto; gap: 6px; }
     body.metro .card.mtile .t-body { flex: 1 0 auto; min-height: auto; overflow: visible; }
     body.metro .card.mtile.wide { grid-column: span 1; }
@@ -2486,6 +2513,7 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
     <div id="usage"></div>
     <div id="pltoday" role="button" tabindex="0" title="open the Planner" hidden></div>
     <div id="tabs"><button data-k="chats" class="on">Chats</button><button data-k="groups">Groups</button><button id="deskbtn" type="button" title="Desktop: see this computer's screen, tap to click, type" aria-label="Desktop" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg></button><a id="kbbtn" href="kb" title="Your notes: links, search, map" aria-label="Your notes" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5zM12 6.5v13"/></svg></a></div>
+    <div id="pcs" role="group" aria-label="computers" hidden></div>
     </div>
     <div id="cards"></div>
     </div>
@@ -2704,6 +2732,16 @@ const usingBadge = (r) => {
 };
 const groupBadge = (tab) => tab && tab.group ? `<span class="badge"><i class="gdot" style="background:${groupColorHex(tab.color) || "var(--dim)"}"></i>${esc(tab.group)}</span>` : "";
 const base = (k) => (k === "groups" ? "api/chat-groups" : "api/chats");
+// the user's other computers with a tabit (api/computers). A chat there has the
+// computer's name in front of its id ("macbook-air~3f2a"), and so has its tab:
+// tabit passes on what is asked for one
+let pcs = { me: "", computers: [], busy: false };
+const pcOf = (id) => { const s = String(id || ""), i = s.indexOf("~"); return i > 0 ? s.slice(0, i) : ""; };
+const pcById = (pc) => pcs.computers.find((p) => p.id === pc);
+// the lists a chat belongs to: chats, logins and models of its computer
+const cfgOf = (id) => (pcOf(id) ? (pcById(pcOf(id)) || {}).data || null : cfg);
+// a path is one on the computer of the open chat
+const herePc = () => { const pc = cur && pcOf(cur.id); return pc ? `&pc=${encodeURIComponent(pc)}` : ""; };
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json", "X-Tabit": "1" }, body: JSON.stringify(body) });
@@ -2730,7 +2768,7 @@ async function poll(path, first) {
 }
 
 // --- a little Markdown: what Claude writes, never raw HTML ------------------
-const pathLink = (c, label) => `<a class="path" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(c)}&amp;render=1">${label || `<code>${c}</code>`}</a>`;
+const pathLink = (c, label) => `<a class="path" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(c)}&amp;render=1${esc(herePc())}">${label || `<code>${c}</code>`}</a>`;
 function inline(raw) {
   // `code` is set aside first, so **bold** may hold it; a path in plain text
   // opens the file too (home and /tmp: what the file view shows), without a
@@ -3312,7 +3350,29 @@ if (CSS.supports("font", "-apple-system-body") && matchMedia("(hover: hover) and
   };
   frame();
 }
-let lastCardsKey = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
+// the parts of the list: this computer ("~"), then the others. Groups, and the
+// chats of a picked login, are this computer's
+const PC_HERE = "~";
+const pcShown = () => (kind === "chats" && !only.size ? pcs.computers : []);
+let pcPick = "";                                  // the one that is shown; "": all
+const pcFold = new Set((() => { try { return JSON.parse(localStorage.getItem("pcfold")) || []; } catch (_e) { return []; } })());
+const pcAsks = (rows) => rows.filter((r) => r.asks || r.state === "waiting" || pwFor(r).length).length;
+const PC_ICON = (os) => METRO_SVG(/^mac/i.test(os || "") ? '<rect x="4" y="5" width="16" height="11"/><path d="M2 19h20"/>' : '<rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/>');
+function pcsHtml(own) {
+  const chip = (id, name, rows, off) => {
+    const n = pcAsks(rows);
+    return `<button type="button" data-pc="${esc(id)}" class="${pcPick === id ? "on" : ""}${off ? " off" : ""}" aria-pressed="${pcPick === id}" title="${esc(name)}">${esc(name)}${n ? `<b>! ${n}</b>` : ""}</button>`;
+  };
+  return chip("", "All", []) + chip(PC_HERE, pcs.me || "This computer", own) + pcs.computers.map((p) => chip(p.id, p.name, (p.on && p.data && p.data.chats) || [], !p.on)).join("");
+}
+function pcHeadHtml(p, rows) {
+  const id = p ? p.id : PC_HERE, off = p && !p.on, seen = off ? timeAgo(p.seen) : "";
+  const asks = off ? 0 : pcAsks(rows), news = off ? 0 : rows.filter((r) => r.state === "ready" || r.unseen).length;
+  const word = !p ? "this computer" : off ? `off · seen ${seen === "now" ? "just now" : seen + " ago"}` : p.note || (p.data ? "" : "…");
+  return `<div class="pchead" data-pc="${esc(id)}" role="button" tabindex="0" aria-expanded="${!pcFold.has(id)}" title="${pcFold.has(id) ? "tap to open" : "tap to fold"}">${PC_ICON(p ? p.os : "")}` +
+    `<span class="pc-n">${esc(p ? p.name : pcs.me || "This computer")}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
+}
+let lastCardsKey = "", lastPcsHtml = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
 const sinceClock = (html) => html.replace(/(--flip-at:|--ring-off:|animation-delay:)-\d+ms/g, "");
 function renderList(data, keep = listScroll().scrollTop) {
   if (!data) return;
@@ -3325,21 +3385,33 @@ function renderList(data, keep = listScroll().scrollTop) {
   }
   $("usage").classList.toggle("only", only.size > 0);
   // how many wait for you, in the browser tab's name
-  const need = (data.chats || []).filter((r) => r.asks || r.state === "waiting" || pwFor(r).length).length;
+  const need = pcAsks([...(data.chats || []), ...pcs.computers.flatMap((p) => (p.on && p.data && p.data.chats) || [])]);
   document.title = (need ? `(${need}) ` : "") + "tabit chat";
   const q = $("q").value.trim().toLowerCase();
   const uses = new Map((data.chats || []).map((c) => [c.id, chatUse(c)]));
   const all = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
     .filter((r) => !r.default && !(kind === "chats" && r.id === data.planner) && (!only.size || picked(r, uses)));
-  const rows = q ? all.filter((r) => `${r.title} ${r.last_user || ""} ${r.last || ""}`.toLowerCase().includes(q)) : all;
+  const found = (l) => (q ? l.filter((r) => `${r.title} ${r.last_user || ""} ${r.last || ""}`.toLowerCase().includes(q)) : l);
+  // with other computers: a part for each, the picked one alone
+  const others = pcShown();
+  const pcsNew = others.length ? pcsHtml(all) : "";
+  if (pcsNew !== lastPcsHtml) { lastPcsHtml = pcsNew; $("pcs").innerHTML = pcsNew; }
+  $("pcs").hidden = !others.length;
+  if (pcPick && pcPick !== PC_HERE && !pcById(pcPick)) pcPick = "";
+  const parts = !others.length ? null : [{ p: null, all }, ...others.map((p) => ({ p, all: ((p.data && p.data.chats) || []).filter((r) => !r.default) }))]
+    .filter((x) => !pcPick || pcPick === (x.p ? x.p.id : PC_HERE))
+    .map((x) => ({ ...x, id: x.p ? x.p.id : PC_HERE, rows: found(x.all) }))
+    .filter((x) => !q || x.rows.length);
+  const rows = parts ? parts.flatMap((x) => x.rows) : found(all);
+  $("cards").classList.toggle("many", !!parts);
   if ((q || only.size) && !rows.length) { lastCardsKey = ""; $("cards").innerHTML = '<div class="empty">Nothing found.</div>'; return; }
-  if (!rows.length) {
+  if (!rows.length && !parts) {
     lastCardsKey = "";
     $("cards").innerHTML = `<div class="empty"><div class="big">${kind === "chats" ? "💬" : "👥"}</div>${kind === "chats" ? "No chats yet.<br>Tap ＋ to start one." : "No groups yet. A group puts several chats in one room.<br>Tap ＋ (you need two chats first)."}</div>`;
     return;
   }
   const metro = document.body.classList.contains("metro");
-  const cardsHtml = rows.map((r0) => {
+  const cardHtml = (r0) => {
     const r = pwFor(r0).length ? { ...r0, asks: (r0.asks || 0) + 1, ask_text: "a command asks for a password" } : r0;
     if (metro) return metroTileHtml(r);
     const badges = (kind === "chats" && r.mode === "bypass" ? '<span class="badge m-bypass">bypass</span>' : "") +
@@ -3351,20 +3423,24 @@ function renderList(data, keep = listScroll().scrollTop) {
         ${stateLine(r) ? `<div class="sub last ${stateLine(r)[0]}">${stateLine(r)[1]}</div>` : `<div class="sub last">${esc(r.last) || "&nbsp;"}</div>`}
         ${badges ? `<div class="meta">${badges}</div>` : ""}
       </div></div>`;
-  });
+  };
+  // each part: its head, then its chats, when it is open (a search opens all)
+  const open = (x) => q || pcPick || !pcFold.has(x.id);
+  const secs = parts && parts.map((x) => [pcHeadHtml(x.p, x.all), ...(open(x) ? x.rows.map(cardHtml) : [])]);
+  const cardsHtml = secs ? secs.flat() : rows.map(cardHtml);
   // the same chats in the same order: only the cards that changed are drawn again.
   // What only says how far a movement is (sinceClock) is not a change.
   const nowMs = Date.now(), at = (el) => { for (const [k, n] of [["--bg-off", 950], ["--ring-off", 2400]]) el.style.setProperty(k, `-${nowMs % n}ms`); };
   const keys = cardsHtml.map(sinceClock);
-  const cardsKey = (metro ? "m:" : "c:") + kind + ":" + rows.map((r) => r.id).join();
+  const cardsKey = (metro ? "m:" : "c:") + kind + ":" + (parts ? parts.map((x) => `${x.id}${x.p && !x.p.on ? "-" : "+"}[${open(x) ? x.rows.map((r) => r.id).join() : "folded"}]`).join() : rows.map((r) => r.id).join());
   if (cardsKey !== lastCardsKey) {
     lastCardsKey = cardsKey;
     at($("cards"));
-    $("cards").innerHTML = cardsHtml.join("");
+    $("cards").innerHTML = secs ? secs.map((s, i) => `<section class="pcsec${parts[i].p && !parts[i].p.on ? " off" : ""}">${s.join("")}</section>`).join("") : cardsHtml.join("");
     listScroll().scrollTop = keep;
   } else keys.forEach((k, i) => {
     if (k === lastKeys[i]) return;
-    const t = document.createElement("template"), old = $("cards").children[i], had = old.contains(document.activeElement);
+    const t = document.createElement("template"), old = $("cards").querySelectorAll(".card, .pchead")[i], had = old.contains(document.activeElement);
     t.innerHTML = cardsHtml[i];
     const el = t.content.firstElementChild;
     at(el); old.replaceWith(el);
@@ -3372,9 +3448,22 @@ function renderList(data, keep = listScroll().scrollTop) {
   });
   lastKeys = keys;
 }
+// the other computers' chats, beside our own list and never in its way. tabit
+// says "busy" while it asks them for the first time, or after something was
+// done there: then it is asked again soon
+let pcTimer = null;
+async function loadComputers() {
+  clearTimeout(pcTimer);
+  const was = pcs;
+  try { pcs = await poll("api/computers"); } catch (_e) { return; }      // one lost look keeps them
+  if (pcs !== was && cfg && $("cards").offsetParent) renderList(cfg);
+  if (pcs !== was && cur && cur.meta && pcOf(cur.id)) header(cur);      // its computer has a name now
+  if (pcs.busy) pcTimer = setTimeout(loadComputers, 700);
+}
 let lostList = false;
 async function loadList() {
   let data;
+  loadComputers();
   const keep = listScroll().scrollTop;
   const colorSeqBefore = acctColorSeq;
   const first = performance.now() < 5000 ? window.firstList : null; window.firstList = null;      // the one the page's head asked for
@@ -3403,13 +3492,25 @@ $("scroller").addEventListener("scroll", () => {
   top.style.setProperty("--fold", Math.min(1, $("scroller").scrollTop / h).toFixed(3));
 }, { passive: true });
 $("cards").addEventListener("click", (e) => {
+  const h = e.target.closest(".pchead");
+  if (h) {
+    if (!pcFold.delete(h.dataset.pc)) pcFold.add(h.dataset.pc);
+    try { localStorage.setItem("pcfold", JSON.stringify([...pcFold])); } catch (_e) { /* folded until the page closes */ }
+    if (cfg) renderList(cfg);
+    return;
+  }
   const c = e.target.closest(".card");
   const dots = c && e.target.closest("[data-more]");
   if (dots) { dots.classList.add("busy"); settings({ kind, id: c.dataset.id }).finally(() => dots.classList.remove("busy")); return; }
   if (c) location.hash = (kind === "chats" ? "#c/" : "#g/") + c.dataset.id;
 });
 $("cards").addEventListener("keydown", (e) => {
-  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".card")) { e.preventDefault(); e.target.click(); }
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".card, .pchead")) { e.preventDefault(); e.target.click(); }
+});
+$("pcs").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  pcPick = b.dataset.pc;
+  if (cfg) renderList(cfg, 0);
 });
 $("usage").addEventListener("click", (e) => {
   const u = e.target.closest("[data-use]"); if (!u) return;
@@ -3446,7 +3547,7 @@ function toList() {
 }
 function route() {
   noteDepth(); kbdTouch = -1e9;
-  const m = location.hash.match(/^#([cg])\/(\w+)$/);
+  const m = location.hash.match(/^#([cg])\/([\w~-]+)$/);
   closeStream(); screenClose();
   deskClose();
   clearInterval(planTimer); planTimer = null; $("plan").classList.remove("on"); $("pltoday").classList.remove("here");
@@ -4611,7 +4712,7 @@ function openTalk(k, id) {
   $("exitedbar").hidden = true; $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab";
   $("text").value = localStorage.getItem("draft:" + id) || ""; grow();
   // its name and picture at once, from the list
-  const row = ((k === "chats" ? cfg?.chats : cfg?.groups) || []).find((x) => x.id === id);
+  const row = ((k === "chats" ? cfgOf(id)?.chats : cfg?.groups) || []).find((x) => x.id === id);
   if (row) { cur.meta = { ...row }; cur.state = row.state || "idle"; header(cur); }
   setMissed(cur, 0);
   connect();
@@ -4637,6 +4738,7 @@ function connect() {
         $("conn").textContent = out.error || `HTTP ${res.status}`;
         return;
       }
+      if (pcOf(me.id)) $("conn").textContent = (await res.json().catch(() => ({}))).error || "Reconnecting…";      // that computer is off
       throw new Error("not yet");
     }).catch(() => {
       me.retry = (me.retry || 0) + 1;
@@ -4654,6 +4756,7 @@ function take(me, d) {
   me.state = d.state;
   me.bg = d.bg;
   me.meta = d.meta;
+  if (pcOf(me.id) && d.meta.tab) d.meta.tab.id = `${pcOf(me.id)}~${d.meta.tab.id}`;
   // seen here: a new reply, or one beside background work that still runs
   if ((d.state === "ready" || (d.state === "background" && d.unseen)) && d.meta.tab && !document.hidden)
     api(`api/tabs/${encodeURIComponent(d.meta.tab.id)}/ack`, {}).catch(() => {});
@@ -4800,7 +4903,8 @@ function header(me) {
   // the bubble on the picture says the state; only "waiting for you" is said here too
   const asks = me.state === "waiting" || (me.pending && me.pending.size);
   p.hidden = false; p.className = "pill" + (asks ? " waiting" : "");
-  p.textContent = asks ? "waiting for you"
+  const pc = pcOf(me.id);
+  p.textContent = asks ? "waiting for you" : pc ? (pcById(pc) || {}).name || pc
     : me.kind === "chats" ? (m.tab ? m.tab.group || "tab" : m.mode) : `${(m.members || []).length} chats`;
   const chips = $("chips");
   if (me.kind === "groups") {
@@ -4966,7 +5070,7 @@ function drawOne(me, ev) {
   switch (ev.t) {
     case "user":
       if (fromTab(ev.text)) {            // another AI tab typed it, not the user
-        const [name, text] = fromTab(ev.text), c = (cfg?.chats || []).find((x) => x.at === name);
+        const [name, text] = fromTab(ev.text), c = (cfgOf(cur.id)?.chats || []).find((x) => x.at === name);
         return div("b ai", `<div class="who" style="color:${colorOf(name)}">${c ? emo(face(c)) : "🤖"} ${esc(name)}</div>${md(text)}`);
       }
       if (ev.text && ev.text.startsWith(HANDOFF_HEAD)) {   // the recent messages, handed to another AI
@@ -5471,7 +5575,7 @@ function atNames() {
       : Object.values(cur.members).map((a) => ({ name: a, title: "", r: {} }));
   }
   // in a chat: the other tabs, by the names tabs call each other by
-  return (cfg?.chats || []).filter((c) => c.at && c.id !== cur.id).map((c) => ({ name: c.at, title: c.title, r: c }));
+  return (cfgOf(cur.id)?.chats || []).filter((c) => c.at && c.id !== cur.id).map((c) => ({ name: c.at, title: c.title, r: c }));
 }
 // /: the AI's own commands and the skills its tab has (Codex runs a skill
 // as $name); loaded when first asked for, once per chat
@@ -5748,7 +5852,7 @@ async function postUpload(name, blob, onRetry) {
   // buffer up to 10 MB once so iOS Safari does not lose the File handle across retries
   const payload = blob && blob.size <= 10 * 1024 * 1024 && typeof blob.arrayBuffer === "function"
     ? await blob.arrayBuffer() : blob;
-  const url = `api/upload?name=${encodeURIComponent(name)}`;
+  const url = `api/upload?name=${encodeURIComponent(name)}${herePc()}`;      // its path is typed into the chat: the file goes where the chat is
   let last;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -6098,7 +6202,7 @@ async function profile(t = cur) {
       const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${k}</div>` +
         groups[k].map((f) => {
           const ic = `<span class="f-ic" aria-hidden="true">${f.action === "Write" ? METRO_ICONS.file : METRO_ICONS.pen}</span>`;
-          return `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1">${ic}<div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`;
+          return `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1${pcOf(t.id) ? "&amp;pc=" + esc(encodeURIComponent(pcOf(t.id))) : ""}">${ic}<div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`;
         }).join("")).join("");
       const stEl = $("p-stats"), el = $("p-lib");
       if (stEl) {
@@ -6130,7 +6234,14 @@ const settings = async (t = cur) => {
     try { t = { kind: t.kind, id: t.id, planner: t.planner, meta: (await api(`${base(t.kind)}/${t.id}`)).meta }; } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; }
   }
   const m = t.meta;
+  // a chat of another computer: its logins and models
+  if (pcOf(t.id) && !cfgOf(t.id)) await loadComputers();
+  if (pcOf(t.id) && !cfgOf(t.id)) { toast("That computer does not answer.", true); return; }
+  if (pcOf(t.id)) return settingsSheet(t, m, cfgOf(t.id));
   if (!cfg) { try { cfg = await api("api/chats"); } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; } }   // a chat opened straight from a link
+  return settingsSheet(t, m, cfg);
+};
+const settingsSheet = async (t, m, cfg) => {
   const done = () => { closeSheet(); loadList(); };
   const gone = () => { closeSheet(); if (cur && cur.id === t.id) location.hash = ""; else loadList(); };
   if (t.kind === "groups") {
@@ -6547,6 +6658,7 @@ function extractBubbleText(bubbleEl) {
   }
 }
 function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
+  const cfg = cfgOf(row.id);
   const st = rowKind === "groups" ? (row.state || "idle") : tileStateOf(row);
   const stLabel = rowKind === "groups"
     ? (st === "working" ? "WORKING" : st === "waiting" ? "ASK" : "GROUP")
@@ -6941,7 +7053,7 @@ function openContextForTarget(targetEl, clientX, clientY) {
   if (!targetEl || !targetEl.closest) return;
   const card = targetEl.closest("#cards .card");
   if (card) {
-    const list = (kind === "chats" ? cfg?.chats : cfg?.groups) || [];
+    const list = (kind === "chats" ? cfgOf(card.dataset.id)?.chats : cfg?.groups) || [];
     const row = list.find((x) => x.id === card.dataset.id);
     if (row) { openCardCtxMenu(row, kind, card, clientX, clientY); return; }
   }

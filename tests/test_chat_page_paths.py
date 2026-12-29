@@ -20,7 +20,7 @@ class TestPathLinks(unittest.TestCase):
         src = _page()
         esc = re.search(r"^const esc = .*$", src, re.M).group(0)
         code = re.search(r"^const pathLink = .*?\n\}\n", src, re.M | re.S).group(0)
-        script = esc + "\n" + code + r"""
+        script = esc + "\nconst herePc = () => '';\n" + code + r"""
 function linked(raw, path) {
   const out = inline(raw);
   const want = 'href="api/file?path=' + encodeURIComponent(path) + '&amp;render=1"';

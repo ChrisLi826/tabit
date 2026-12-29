@@ -132,6 +132,7 @@ fn send_live(writer: &mut StreamWriter, live: Option<crate::desk::DeskLive>) {
 impl AppRouter {
     pub fn new(bridge: Arc<dyn TabitBridge>, chat: Arc<ChatService>) -> Self {
         let computers = Computers::new(Arc::new(Curl), bridge.share_dir().join("computers.json"));
+        chat.set_computers(Arc::clone(&computers));
         Self {
             computers,
             bridge,

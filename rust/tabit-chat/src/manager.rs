@@ -587,6 +587,12 @@ mod tests {
     #[test]
     fn mentions_handoff_and_planner_work() {
         let text = "Shared intro line\n@bob: do part B\n@alice, @bob: sync together\nonly for both";
+        // "@pc/name" only for a computer that there is
+        let pcs = ["mac".to_string()];
+        let far = "@mac/build: a\n@Mac/Build, @bob: b\n@types/node: c\nsee @mac/build now\n@mac: d";
+        assert_eq!(crate::translate::mentions_on(far, &pcs), vec!["mac/build", "bob", "mac"]);
+        assert_eq!(mentions(far), vec!["mac"]);
+        assert_eq!(crate::translate::mention_body_on("hi\n@mac/build: a\n@types/node: c\n@bob: b", "mac/build", &pcs), "hi\n@mac/build: a\n@types/node: c");
         assert_eq!(mentions(text), vec!["bob", "alice"]);
         let for_bob = mention_body(text, "bob");
         assert!(for_bob.contains("Shared intro line"));

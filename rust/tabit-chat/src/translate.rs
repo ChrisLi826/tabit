@@ -1269,7 +1269,9 @@ pub fn handoff_text(
     Some(parts.join("\n\n"))
 }
 
-fn header_targets(line: &str) -> Option<Vec<String>> {
+/// `pcs`: the user's other computers. "@pc/name" is a tab on one of them;
+/// with any other word before the slash it is no name ("@types/node: ...").
+fn header_targets(line: &str, pcs: &[String]) -> Option<Vec<String>> {
     // Match `^ \s* (@name (sep @name)*) \s* [:：]` where @name is not followed by
     // `.`/`/`/`\`+non-space or more identifier chars.
     let s = line.trim_start();
@@ -1291,8 +1293,17 @@ fn header_targets(line: &str) -> Option<Vec<String>> {
         if name_end == 0 {
             return None;
         }
-        let name = &rest[..name_end];
+        let mut name = rest[..name_end].to_lowercase(); // Unicode, as Python's .lower()
         rest = &rest[name_end..];
+        if pcs.contains(&name) {
+            if let Some(there) = rest.strip_prefix('/') {
+                let end = there.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).unwrap_or(there.len());
+                if end > 0 {
+                    name = format!("{name}/{}", there[..end].to_lowercase());
+                    rest = &there[end..];
+                }
+            }
+        }
         if let Some(next) = rest.chars().next() {
             if matches!(next, '.' | '/' | '\\') {
                 let after_sep = &rest[next.len_utf8()..];
@@ -1301,7 +1312,7 @@ fn header_targets(line: &str) -> Option<Vec<String>> {
                 }
             }
         }
-        targets.push(name.to_lowercase()); // Unicode, as Python's .lower()
+        targets.push(name);
         // Skip optional separators (whitespace, commas) before next @ or colon.
         let mut saw_space_or_comma = false;
         while let Some(c) = rest.chars().next() {
@@ -1322,6 +1333,11 @@ fn header_targets(line: &str) -> Option<Vec<String>> {
 }
 
 pub fn mentions(text: &str) -> Vec<String> {
+    mentions_on(text, &[])
+}
+
+/// `mentions`, with the tabs on the computers `pcs` as "pc/name".
+pub fn mentions_on(text: &str, pcs: &[String]) -> Vec<String> {
     let mut named = Vec::new();
     let mut seen = HashSet::new();
     let mut in_code = false;
@@ -1333,7 +1349,7 @@ pub fn mentions(text: &str) -> Vec<String> {
         if in_code {
             continue;
         }
-        if let Some(targets) = header_targets(line) {
+        if let Some(targets) = header_targets(line, pcs) {
             for t in targets {
                 if seen.insert(t.clone()) {
                     named.push(t);
@@ -1345,6 +1361,10 @@ pub fn mentions(text: &str) -> Vec<String> {
 }
 
 pub fn mention_body(text: &str, name: &str) -> String {
+    mention_body_on(text, name, &[])
+}
+
+pub fn mention_body_on(text: &str, name: &str, pcs: &[String]) -> String {
     let want = name.to_ascii_lowercase();
     let mut in_code = false;
     let mut pre = Vec::new();
@@ -1355,7 +1375,7 @@ pub fn mention_body(text: &str, name: &str) -> String {
         if line.trim_start().starts_with("```") {
             in_code = !in_code;
         } else if !in_code {
-            if let Some(targets) = header_targets(line) {
+            if let Some(targets) = header_targets(line, pcs) {
                 seen = true;
                 active = targets.iter().any(|t| t == &want);
             }

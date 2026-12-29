@@ -583,6 +583,11 @@ impl TabitBridge for GtkTabitBridge {
         s.get("remote_send").and_then(|v| v.as_bool()).unwrap_or(false)
     }
 
+    fn computers_enabled(&self) -> bool {
+        let s = load_settings(&config_dir().join("settings.json"));
+        s.get("chat_computers").and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+
     fn files_enabled(&self) -> bool {
         let s = load_settings(&config_dir().join("settings.json"));
         s.get("remote_files").and_then(|v| v.as_bool()).unwrap_or(false)
