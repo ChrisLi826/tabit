@@ -233,8 +233,9 @@ fn the_screen_of_the_other_computer_is_seen_and_used_from_here() {
     assert_eq!(post(&desk, "/api/desk/tap?pc=mac", json!({ "x": 0.5, "y": 0.5 })).0, 403);
     *mac.bridge.desk_why.lock().unwrap() = None;
     let v = get(&desk, "/api/desk/state?pc=mac").1;
-    assert_eq!((&v["ok"], &v["here"]), (&json!(true), &json!(false)), "{v}");
-    assert_eq!(get(&desk, "/api/desk/state").1["ok"], false, "our own is still off");
+    assert_eq!((&v["ok"], &v["here"], &v["pc"]), (&json!(true), &json!(false), &json!("mac")), "{v}");
+    let own = get(&desk, "/api/desk/state").1;
+    assert_eq!((&own["ok"], own.get("pc")), (&json!(false), None), "our own is still off");
 
     // the picture comes as it is there, also to a page that takes gzip
     let (s, h, b) = ask(&desk, "GET", "/api/desk/live?have=&wait=0&pc=mac", "Accept-Encoding: gzip\r\n", b"");

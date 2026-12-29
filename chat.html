@@ -3463,7 +3463,7 @@ function pcDesks() {
     if (!p.on) { pcDesk.delete(p.id); continue; }
     if (had && now - had.at < 60000) continue;
     pcDesk.set(p.id, { ok: !!had && had.ok, at: now });
-    api(deskUrl("state", p.id)).then((st) => st.ok === true, () => false).then((ok) => {
+    deskAsk(p.id).then((st) => st.ok === true, () => false).then((ok) => {
       const was = pcDesk.get(p.id);
       if (!was || was.ok === ok) return;
       was.ok = ok;
@@ -3862,10 +3862,17 @@ function deskKeysFor(mac) {
     b.hidden = mac && shift;
   }
 }
+// the state of another computer's desktop. A tabit not restarted since its update knows no "pc" and
+// answers with its own screen: a tap meant for the other computer would land here
+async function deskAsk(pc) {
+  const st = await api(deskUrl("state", pc));
+  if (st.pc !== pc) throw new Error("tabit on the computer of this page must be restarted first: it would show its own screen.");
+  return st;
+}
 // another computer: a page just opened does not know it yet, so it is tried a few times
 async function deskFar(pc, gen) {
   for (let n = 0; ; n++) {
-    try { return await api(deskUrl("state", pc)); }
+    try { return await deskAsk(pc); }
     catch (e) { if (n === 3 || gen !== deskGen) return { ok: false, why: e.message }; }
     await new Promise((r) => setTimeout(r, 1200));
   }

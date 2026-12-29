@@ -584,11 +584,16 @@ impl Computers {
         if ctype.starts_with("application/json") {
             match serde_json::from_slice::<Value>(&body) {
                 Ok(mut v) => {
-                    // it only sees that we ask: a page open on that very
-                    // computer would click on itself
-                    let from = req.header("X-Forwarded-For").and_then(|f| f.rsplit(',').next()).map(str::trim);
-                    if path == "/api/desk/state" && from.is_some_and(|f| ips.iter().any(|ip| ip == f)) {
-                        v["here"] = json!(true);
+                    if path == "/api/desk/state" && v.is_object() {
+                        // whose it is: a tabit that knows no other computers
+                        // answers with its own desktop, and does not say this
+                        v["pc"] = json!(pc);
+                        // it only sees that we ask: a page open on that very
+                        // computer would click on itself
+                        let from = req.header("X-Forwarded-For").and_then(|f| f.rsplit(',').next()).map(str::trim);
+                        if from.is_some_and(|f| ips.iter().any(|ip| ip == f)) {
+                            v["here"] = json!(true);
+                        }
                     }
                     writer.send_json(status, &v);
                 }
