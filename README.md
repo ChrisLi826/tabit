@@ -212,8 +212,7 @@ shortcuts.
 - The Desktop view needs **Screen Recording** and **Accessibility** in System
   Settings > Privacy & Security; then restart tabit. The AI tabs run inside
   tabit, so they get the same rights.
-- Not on a Mac yet: the daily tidy of the notes, and starting tabit when you
-  log in. Not tried yet: serial cables.
+- Not tried yet on a Mac: serial cables.
 
 ## Requirements
 

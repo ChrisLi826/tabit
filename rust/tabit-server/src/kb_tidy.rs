@@ -26,7 +26,7 @@ const FIRST_LOOK: Duration = Duration::from_secs(5 * 60);
 const LOOK: Duration = Duration::from_secs(60);
 const AGAIN: Duration = Duration::from_secs(30 * 60);
 /// A run that takes longer than this hangs, and holds up the note keeper.
-const LIMIT: &str = "3h";
+const LIMIT: Duration = Duration::from_secs(3 * 3600);
 /// What the script says when another run of it is on, and `timeout` at its end.
 const BUSY: i32 = 75;
 const LATE: i32 = 124;
@@ -122,9 +122,15 @@ pub fn lock_file(share: &Path) -> PathBuf {
 
 /// Take that lock; it is given back when the file is dropped.
 pub fn lock(share: &Path) -> Option<Held> {
+    locked(share).map(Held)
+}
+
+/// The locked file itself: the lock lasts until the last program that has it
+/// open closes it.
+fn locked(share: &Path) -> Option<fs::File> {
     use std::os::fd::AsRawFd;
     let f = fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(lock_file(share)).ok()?;
-    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| Held(f))
+    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
 }
 
 /// The lock, given back when dropped. By name, not just by closing the file: a
@@ -203,23 +209,67 @@ fn ai_script(program: &str, who: &Who, path: &str) -> String {
     s
 }
 
+/// The command that runs `script` for at most `limit`, holds the lock as long
+/// as it lives, and does not end with tabit. What it says goes to `out`, how it
+/// ended to `code`: that one is written outside the lock, so that "someone else
+/// has it" is told too. None when it is known already that someone has it.
+#[cfg(not(target_os = "macos"))]
+fn on_its_own(files: &Files, script: &Path, out: &Path, code: &Path, limit: Duration) -> Option<Command> {
+    let mut c = Command::new("setsid");
+    let line = "flock -n -o -E \"$5\" \"$6\" timeout -k 60 \"$1\" bash \"$2\" >\"$3\" 2>&1; echo $? >\"$4.new\"; mv \"$4.new\" \"$4\"";
+    c.args(["-f", "sh", "-c", line, "sh"]).arg(limit.as_secs().to_string());
+    c.arg(script).arg(out).arg(code).arg(BUSY.to_string()).arg(lock_file(&files.share));
+    Some(c)
+}
+
+/// A Mac has no setsid, flock or timeout. The lock is taken here and handed
+/// on as file 9; the script is a group of programs of its own (`set -m`), so
+/// that the AI in it is stopped too when it takes too long.
+#[cfg(target_os = "macos")]
+fn on_its_own(files: &Files, script: &Path, out: &Path, code: &Path, limit: Duration) -> Option<Command> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    const LINE: &str = r#"set -m
+bash "$2" >"$3" 2>&1 9>&- &
+run=$!
+(sleep "$1"; : >"$4.late"; kill -TERM -$run; sleep 60; kill -KILL -$run) 9>&- &
+clock=$!
+wait $run
+c=$?
+kill -TERM -$clock
+[ -e "$4.late" ] && c="$5"
+rm -f "$4.late"
+exec 9>&-
+echo $c >"$4.new"
+mv "$4.new" "$4""#;
+    let lock = locked(&files.share)?;
+    let _ = fs::remove_file(format!("{}.late", code.display()));
+    let mut c = Command::new("/bin/sh");
+    // the outer one ends at once, so nobody has to wait for the inner one
+    c.args(["-c", "/bin/sh -c \"$0\" sh \"$@\" &", LINE]).arg(limit.as_secs().to_string());
+    c.arg(script).arg(out).arg(code).arg(LATE.to_string());
+    unsafe {
+        c.pre_exec(move || {
+            if libc::setsid() < 0 || libc::dup2(lock.as_raw_fd(), 9) < 0 || libc::fcntl(9, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Some(c)
+}
+
 /// Start the script on its own.
 fn start(files: &Files, dir: &Path, program: &str, who: &Who, run: &Now, asked: bool) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        // setsid, flock and timeout are not there
-        return Err("the daily tidy does not work on a Mac yet".into());
-    }
     let (ai, out, code) = (files.f("kb_tidy_ai.sh"), files.f("kb_tidy.out"), files.f("kb_tidy.code"));
     let _ = fs::remove_file(&code);
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
     if !write(&ai, ai_script(program, who, &path).as_bytes(), 0o700) || !write(&out, b"", 0o600) {
         return Err(format!("{} cannot be written", files.share.display()));
     }
-    let mut c = Command::new("setsid");
-    // the code is written outside the lock: also "someone else has it" is told
-    let line = "flock -n -o -E \"$5\" \"$6\" timeout -k 60 \"$1\" bash \"$2\" >\"$3\" 2>&1; echo $? >\"$4.new\"; mv \"$4.new\" \"$4\"";
-    c.args(["-f", "sh", "-c", line, "sh", LIMIT]);
-    c.arg(dir.join(SCRIPT)).arg(&out).arg(&code).arg(BUSY.to_string()).arg(lock_file(&files.share));
+    let Some(mut c) = on_its_own(files, &dir.join(SCRIPT), &out, &code, LIMIT) else {
+        return write(&code, BUSY.to_string().as_bytes(), 0o600).then_some(()).ok_or_else(|| "it did not start".into());
+    };
     c.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c.env("KB_DIR", dir).env("KB_AI_RUN", &ai).env("KB_ORGANIZE_MODE", if run.big { "big" } else { "small" });
     c.env("KB_ORGANIZE_MONTHLY", if run.month { "1" } else { "0" });
@@ -452,7 +502,6 @@ mod tests {
 
     /// The whole way with a stand-in script and AI, for each kind of program.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "the tidy is off there")]
     fn a_run_starts_the_script_and_keeps_its_last_words() {
         let d = scratch("run");
         let (kb, share) = (d.join("kb"), d.clone());
@@ -480,7 +529,7 @@ mod tests {
         assert_eq!(run_with("codex", "auto").last, "exec --ephemeral --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --color never - [do it]");
         assert_eq!(run_with("codex:work", "gpt-6").last, "exec --ephemeral --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --color never -m gpt-6 - [do it]");
         assert_eq!(run_with("agy", "gemini").last, "--dangerously-skip-permissions --model gemini -p do it []");
-        assert_eq!(fs::read_to_string(kb.join("mode")).unwrap().lines().next().unwrap(), format!("big 1 asked {}", kb.display()));
+        assert_eq!(fs::read_to_string(kb.join("mode")).unwrap().lines().next().unwrap(), format!("big 1 asked {}", kb.canonicalize().unwrap().display()));
         // one that fails: told, and the long one is still owed
         fs::write(kb.join("code"), "3").unwrap();
         let b = run_with("claude", "opus");
@@ -496,6 +545,35 @@ mod tests {
         let b = run_with("claude", "opus");
         assert_eq!((b.last.as_str(), b.day, b.last_at), ("", 1, 0));
         assert!(!files.f("kb_tidy_ai.sh").exists(), "nothing is left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// One that hangs is stopped with all it started, the lock is held until
+    /// then, and it is told.
+    #[test]
+    fn a_run_that_hangs_is_stopped() {
+        let d = scratch("late");
+        let script = d.join("kb").join(SCRIPT);
+        // the AI in it is a program of its own
+        fs::write(&script, "sleep 300 & echo $! > pid; wait\n").unwrap();
+        let (files, out, code) = (Files { share: d.clone() }, d.join("kb_tidy.out"), d.join("kb_tidy.code"));
+        let mut c = on_its_own(&files, &script, &out, &code, Duration::from_secs(1)).unwrap();
+        let from = Instant::now();
+        assert!(c.current_dir(&d).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+        drop(c);
+        assert!(from.elapsed() < Duration::from_millis(900), "it does not wait for the script");
+        while !d.join("pid").exists() && from.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(lock(&d).is_none(), "held while it runs");
+        while !code.exists() && from.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_to_string(&code).unwrap().trim(), LATE.to_string());
+        assert!(lock(&d).is_some(), "given back");
+        let pid: i32 = fs::read_to_string(d.join("pid")).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "what it started is stopped too");
         fs::remove_dir_all(&d).unwrap();
     }
 
