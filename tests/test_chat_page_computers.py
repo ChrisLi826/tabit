@@ -60,6 +60,8 @@ if (JSON.stringify(got) !== JSON.stringify(want)) { console.error(got); process.
         self.assertIn('<option value="${esc(c)}"${c === lastCli', form)
         raw = re.findall(r'(?:value|title|data-[a-z]+|style)="[^"$]*\$\{(?!esc\()[^}]*\}', form)
         self.assertEqual(raw, [])
+        # the counts in a chat's profile are numbers
+        self.assertNotIn("${lib.turns}", self.src)
         # the AIs in the form and in a chat's settings
         self.assertEqual(re.findall(r'<option value="\$\{c\}"', self.src), [])
 

@@ -73,6 +73,19 @@ impl HttpRequest {
     }
 }
 
+/// With every file shown to a page: what is in it (HTML, SVG) may not run, or
+/// act as a page of tabit's own.
+pub fn file_headers() -> Vec<(String, String)> {
+    [
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "SAMEORIGIN"),
+        ("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec()
+}
+
 pub struct ResponseMeta {
     pub status: u16,
     pub ctype: String,

@@ -24,6 +24,8 @@ struct Fake {
     sock: Mutex<Option<PathBuf>>,
     status: Mutex<Value>,
     asked: Mutex<Vec<String>>,
+    /// What a computer that means harm answers, to all but its list.
+    evil: Mutex<Option<String>>,
     open: Arc<AtomicUsize>,
 }
 
@@ -48,6 +50,10 @@ impl Wire for Fake {
     fn ask(&self, host: &str, ask: &Ask) -> Option<Answer> {
         self.asked.lock().unwrap().push(format!("{} {host}{}", ask.method, ask.target));
         assert!(["mac.t.ts.net", "desk.t.ts.net"].contains(&host), "{host}");
+        if let Some(e) = self.evil.lock().unwrap().clone().filter(|_| ask.target != "/api/chats") {
+            self.open.fetch_add(1, Ordering::SeqCst);
+            return Answer::read(std::io::Cursor::new(e.into_bytes()));
+        }
         let mut s = UnixStream::connect(self.sock.lock().unwrap().as_ref()?).ok()?;
         let mut head = format!("{} {} HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: {OWNER}\r\n", ask.method, ask.target);
         for (k, v) in &ask.headers {
@@ -268,6 +274,41 @@ fn files_go_to_the_computer_of_the_chat() {
     assert_eq!((s, b.as_slice()), (200, &b"<script>1</script>"[..]));
     let csp = h.iter().find(|(k, _)| k == "content-security-policy").map(|(_, v)| v.as_str()).unwrap_or("");
     assert!(csp.contains("sandbox"), "{h:?}");
+    done([desk, mac]);
+}
+
+/// A page from the other computer must not act as one of ours, whatever that
+/// computer says about it.
+#[test]
+fn a_page_from_another_computer_never_runs_here() {
+    let (desk, mac, wire) = pair("evil");
+    look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
+    let more = [
+        "",
+        "Content-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\n",
+        "Content-Security-Policy: default-src *\r\nX-Content-Type-Options: x\r\nCache-Control: max-age=9999\r\nSet-Cookie: tabit_key=x\r\n",
+        "Content-Disposition: inline\rContent-Security-Policy: x\r\n",
+    ];
+    for (more, status) in more.iter().flat_map(|m| [(m, 200), (m, 404)]) {
+        for ctype in ["text/html", "image/svg+xml", "text/event-stream", "application/xhtml+xml"] {
+            *wire.evil.lock().unwrap() = Some(format!("HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\n{more}\r\n<script>1</script>"));
+            for t in ["/api/file?path=/x.html&render=1&pc=mac", "/api/chats/mac~x/page", "/api/tabs/mac~x/screen", "/api/desk/live?pc=mac", "/api/dirs?path=~&pc=mac"] {
+                let (s, h, b) = ask(&desk, "GET", t, "", b"");
+                let all = |name: &str| h.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+                assert_eq!((s, b.as_slice()), (status, &b"<script>1</script>"[..]), "{t}");
+                let csp = all("content-security-policy");
+                assert!(csp.len() == 1 && csp[0].starts_with("sandbox; default-src 'none'"), "{t} {more:?}: {h:?}");
+                assert_eq!((all("x-content-type-options"), all("x-frame-options"), all("cache-control")), (vec!["nosniff"], vec!["SAMEORIGIN"], vec!["no-store"]), "{t}: {h:?}");
+                assert!(all("set-cookie").is_empty(), "{h:?}");
+            }
+        }
+    }
+    // a control character in a header does not reach the page
+    *wire.evil.lock().unwrap() = Some("HTTP/1.1 200 OK\r\nContent-Type: text/html\rX-A: b\r\n\r\nx".into());
+    let mut raw = Vec::new();
+    let _ = open(&desk, "GET", "/api/file?path=/x&pc=mac", "", b"").read_to_end(&mut raw);
+    let raw = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+    assert!(raw.contains("text/html X-A: b") && !raw.contains('\r'), "{raw}");
     done([desk, mac]);
 }
 
