@@ -363,7 +363,7 @@ same as a menu in a Claude tab: a tap presses that option's number in the tab.
 
 A Claude tab can send a message to another Claude tab. When a line of its last
 message in a turn starts with `@name` and a colon (`@name: ...`), tabit types
-that message into that tab, marked `[from @me]`; the other tab answers the same way,
+that whole message into that tab, marked `[from @me]`; the other tab answers the same way,
 with a line that starts with `@me:`. A line written
 between two tool calls may not go: newer models hand on those words as a
 summary, so each tab is told to put it at the end. Without the colon, `@name` only mentions

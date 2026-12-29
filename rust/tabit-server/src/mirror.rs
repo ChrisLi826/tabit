@@ -32,7 +32,7 @@ const MIRROR_FIRST: usize = 300; // ... and keeps at most this many events of th
 // @name: line in it is gone.
 const ROSTER_TEMPLATE: &str = "You are the AI tab @{me} in tabit, on this computer. Other AI tabs you can \
 talk to: {others}. To send one a message, start a line in the last message of a turn with \
-@name and a colon (\"@name: ...\"): tabit types that message into that \
+@name and a colon (\"@name: ...\"): tabit types that whole message into that \
 tab, marked [from @{me}]. Never between tool calls: such a line can get lost. \
 To wait for an answer, end your turn: the answer starts a new one. To only mention a tab, write its name without @. \
 A message that starts with [from @name] came from that tab (another AI, not \
