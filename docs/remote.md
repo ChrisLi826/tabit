@@ -213,7 +213,9 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   do not get these. An update of tabit leaves it as it is, unless the update
   brings a new tabit Desktop: then allow it again. The buttons send ⌘ in
   place of Ctrl. Text goes in without the clipboard, also while a Chinese
-  input method is on. Only the main screen shows.
+  input method is on. A tap on the Dock opens the icon you tapped and leaves
+  the pointer where it is, or the Dock would grow and move its icons. Only the
+  main screen shows.
 - The picture shows everything on the screen, also other programs' windows
   and a browser's own sign-in windows. The mouse pointer is not in it; a dot
   marks your last tap.

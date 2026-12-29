@@ -491,7 +491,7 @@ fn send_now(input: &DeskInput) -> Result<String, (u16, String)> {
         }
         *last = (*count == 1 && *button == 1).then(|| (Instant::now(), *x, *y));
         #[cfg(target_os = "macos")]
-        return crate::desk_mac::tap(*x, *y, *button, presses, *count > 1).map(|()| String::new());
+        return crate::desk_mac::tap(*x, *y, *button, presses, *count > 1);
     }
     with_conn(|x, c| {
         let out = match input {

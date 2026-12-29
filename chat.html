@@ -4087,7 +4087,9 @@ function deskClick(p, button, count) {
   m.style.left = p.x * 100 + "%"; m.style.top = p.y * 100 + "%";
   m.classList.toggle("r", button === 3); m.classList.add("on");
   clearTimeout(deskMarkT); deskMarkT = setTimeout(() => m.classList.remove("on"), 1000);
-  deskPost("tap", { x: p.x, y: p.y, button, count });
+  deskPost("tap", { x: p.x, y: p.y, button, count }).then((out) => {
+    if (out && out.via === "no-dock") deskSay("macOS does not let tabit Desktop look for the Dock's icons: a tap on the Dock may open the one beside it.", "warn");
+  });
 }
 // a tap clicks at once, a second quick one makes it a double click (the server knows the first was
 // sent), a still press of 500 ms right-clicks; a drag or a scroll clicks nothing

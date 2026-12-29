@@ -199,14 +199,15 @@ fn hand(q: &Value) -> Result<Value, Failed> {
 }
 
 /// `presses` 1 with `double` is the second half of a double click.
-pub fn tap(x: f64, y: f64, button: u32, presses: u32, double: bool) -> Result<(), Failed> {
-    hand(&json!({ "op": "tap", "x": x, "y": y, "button": button, "presses": presses, "double": double })).map(|_| ())
+pub fn tap(x: f64, y: f64, button: u32, presses: u32, double: bool) -> Result<String, Failed> {
+    hand(&json!({ "op": "tap", "x": x, "y": y, "button": button, "presses": presses, "double": double })).map(|a| a["via"].as_str().unwrap_or("").to_string())
 }
 
-/// Send one input that is not a tap. Ok: the characters that no key makes.
+/// Send one input. Ok: the characters that no key makes; of a tap, which way
+/// it went (`hands::tap`).
 pub fn send(input: &DeskInput) -> Result<String, Failed> {
     let a = match input {
-        DeskInput::Tap { x, y, button, count } => return tap(*x, *y, *button, *count, *count > 1).map(|()| String::new()),
+        DeskInput::Tap { x, y, button, count } => return tap(*x, *y, *button, *count, *count > 1),
         DeskInput::Scroll { x, y, dy } => hand(&json!({ "op": "scroll", "x": x, "y": y, "dy": dy })),
         DeskInput::Type { text, .. } => hand(&json!({ "op": "type", "text": text })),
         DeskInput::Key { .. } if is_ime_switch(input) => hand(&json!({ "op": "ime" })),

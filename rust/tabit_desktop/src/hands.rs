@@ -64,6 +64,7 @@ extern "C" {
     fn AXUIElementCopyElementAtPosition(all: Ref, x: f32, y: f32, out: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(e: Ref, name: Ref, out: *mut Ref) -> i32;
     fn AXUIElementPerformAction(e: Ref, action: Ref) -> i32;
+    fn AXValueGetValue(v: Ref, kind: u32, out: *mut c_void) -> u8;
     fn AXUIElementGetPid(e: Ref, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(e: Ref, seconds: f32) -> i32;
 }
@@ -71,6 +72,7 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(r: Ref);
+    fn CFRetain(r: Ref) -> Ref;
     fn CFEqual(a: Ref, b: Ref) -> u8;
     fn CFArrayGetCount(a: Ref) -> isize;
     fn CFArrayGetValueAtIndex(a: Ref, i: isize) -> Ref;
@@ -415,54 +417,140 @@ fn cf_text(s: &std::ffi::CStr) -> Option<Held> {
     Held::of(unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), UTF8) })
 }
 
-/// The Dock's icon at a place, None for anything else there.
-fn dock_icon(at: Point) -> Option<Held> {
+/// What a part of a program's window says about itself.
+fn ax(e: Ref, name: &std::ffi::CStr) -> Option<Held> {
+    let mut v = ptr::null();
+    unsafe { AXUIElementCopyAttributeValue(e, cf_text(name)?.0, &mut v) };
+    Held::of(v)
+}
+
+fn is(v: Option<Held>, text: &std::ffi::CStr) -> bool {
+    matches!((v, cf_text(text)), (Some(v), Some(t)) if unsafe { CFEqual(v.0, t.0) } != 0)
+}
+
+fn ax_area(e: Ref) -> Option<Area> {
+    // a CGSize is two numbers too
+    let (mut at, mut size) = (Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 });
+    let (p, s) = (ax(e, c"AXPosition")?, ax(e, c"AXSize")?);
+    let ok = unsafe { AXValueGetValue(p.0, 1, (&mut at as *mut Point).cast()) != 0 && AXValueGetValue(s.0, 2, (&mut size as *mut Point).cast()) != 0 };
+    ok.then_some(Area { x: at.x, y: at.y, w: size.x, h: size.y })
+}
+
+/// Which of the icons is nearest to a place beside them.
+fn nearest(icons: &[Area], at: Point) -> Option<usize> {
+    let away = |a: &Area| {
+        let out = |v: f64, from: f64, long: f64| (from - v).max(v - from - long).max(0.0);
+        out(at.x, a.x, a.w) + out(at.y, a.y, a.h)
+    };
+    (0..icons.len()).min_by(|a, b| away(&icons[*a]).total_cmp(&away(&icons[*b])))
+}
+
+enum Dock {
+    /// The icon there, or the nearest one.
+    Icon(Held),
+    /// The line between two parts of the Dock.
+    Line,
+    /// Not the Dock, or one of its menus.
+    No,
+    /// macOS does not let us ask.
+    Barred,
+}
+
+fn dock_at(at: Point) -> Dock {
     unsafe {
-        let all = Held::of(AXUIElementCreateSystemWide())?;
+        let Some(all) = Held::of(AXUIElementCreateSystemWide()) else { return Dock::No };
         AXUIElementSetMessagingTimeout(all.0, 1.0);
         let mut e = ptr::null();
-        if AXUIElementCopyElementAtPosition(all.0, at.x as f32, at.y as f32, &mut e) != 0 {
-            return None;
+        match AXUIElementCopyElementAtPosition(all.0, at.x as f32, at.y as f32, &mut e) {
+            0 => {}
+            API_DISABLED => return Dock::Barred,
+            _ => return Dock::No,
         }
-        let e = Held::of(e)?;
+        let Some(e) = Held::of(e) else { return Dock::No };
         let (mut pid, mut path) = (0, [0u8; 1024]);
         if AXUIElementGetPid(e.0, &mut pid) != 0 {
-            return None;
+            return Dock::No;
         }
         let n = libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
         if !path[..usize::try_from(n).unwrap_or(0)].ends_with(b"/Dock.app/Contents/MacOS/Dock") {
-            return None;
+            return Dock::No;
         }
-        let mut role = ptr::null();
-        AXUIElementCopyAttributeValue(e.0, cf_text(c"AXRole")?.0, &mut role);
-        let role = Held::of(role)?;
-        (CFEqual(role.0, cf_text(c"AXDockItem")?.0) != 0).then_some(e)
+        let icon = if is(ax(e.0, c"AXRole"), c"AXDockItem") {
+            e
+        } else if is(ax(e.0, c"AXRole"), c"AXList") {
+            // between two icons
+            let Some(all) = ax(e.0, c"AXChildren") else { return Dock::No };
+            let of: Vec<(Ref, Area)> = (0..CFArrayGetCount(all.0))
+                .map(|i| CFArrayGetValueAtIndex(all.0, i))
+                .filter(|c| is(ax(*c, c"AXRole"), c"AXDockItem") && !is(ax(*c, c"AXSubrole"), LINE))
+                .filter_map(|c| Some((c, ax_area(c)?)))
+                .collect();
+            let areas: Vec<Area> = of.iter().map(|x| x.1).collect();
+            let Some(icon) = nearest(&areas, at).and_then(|n| Held::of(CFRetain(of[n].0))) else { return Dock::No };
+            icon
+        } else {
+            return Dock::No;
+        };
+        if is(ax(icon.0, c"AXSubrole"), LINE) {
+            return Dock::Line;
+        }
+        Dock::Icon(icon)
     }
 }
 
-/// Open the Dock's icon at a place, or its menu, with the pointer left where
-/// it is: when the pointer comes, the Dock makes its icons bigger and moves
-/// them, and another one is there by the time of the click. False: no icon is
-/// there, or it does not take this.
-fn press_dock(at: Point, menu: bool) -> bool {
-    let Some(icon) = dock_icon(at) else { return false };
-    cf_text(if menu { c"AXShowMenu" } else { c"AXPress" }).is_some_and(|a| {
-        // an open menu keeps the Dock from answering: it did take it
-        const NO_ANSWER: i32 = -25204;
-        matches!(unsafe { AXUIElementPerformAction(icon.0, a.0) }, 0 | NO_ANSWER)
-    })
+const API_DISABLED: i32 = -25211;
+const LINE: &std::ffi::CStr = c"AXSeparatorDockItem";
+
+/// The Dock at a place; also in the strip between it and the screen's edge,
+/// where macOS counts a click as one on the Dock.
+fn dock(at: Point) -> Dock {
+    const STRIP: f64 = 10.0;
+    let found = dock_at(at);
+    if !matches!(found, Dock::No) {
+        return found;
+    }
+    let s = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let (left, right, low) = (at.x - s.x, s.x + s.w - at.x, s.y + s.h - at.y);
+    let inner = if low < STRIP {
+        Point { x: at.x, y: at.y - STRIP }
+    } else if left < STRIP {
+        Point { x: at.x + STRIP, y: at.y }
+    } else if right < STRIP {
+        Point { x: at.x - STRIP, y: at.y }
+    } else {
+        return found;
+    };
+    dock_at(inner)
 }
 
+/// Click at a place. Says how: "dock", "mouse", or "no-dock" (with the mouse,
+/// as macOS does not let us look for the Dock's icons).
+///
+/// An icon of the Dock is opened, or its menu, with the pointer left where it
+/// is: when the pointer comes, the Dock makes its icons bigger and moves
+/// them, and another one is there by the time of the click.
+///
 /// `presses` 1 with `double` is the second half of a double click.
-pub fn tap(fx: f64, fy: f64, button: u32, presses: u32, double: bool) -> Result<(), Failed> {
+pub fn tap(fx: f64, fy: f64, button: u32, presses: u32, double: bool) -> Result<&'static str, Failed> {
     let _one = HANDS.lock().unwrap_or_else(|e| e.into_inner());
     let at = point(fx, fy);
-    if double && presses == 1 && dock_icon(at).is_some() {
-        return Ok(());        // the first half opened it
-    }
-    if press_dock(at, button == 3) {
-        return Ok(());
-    }
+    let via = match dock(at) {
+        // the first half opened it
+        Dock::Icon(_) if double && presses == 1 => return Ok("dock"),
+        Dock::Icon(icon) => {
+            let what = cf_text(if button == 3 { c"AXShowMenu" } else { c"AXPress" }).ok_or((503, "macOS did not take the input".to_string()))?;
+            // an open menu keeps the Dock from answering: it did take it
+            const NO_ANSWER: i32 = -25204;
+            return match unsafe { AXUIElementPerformAction(icon.0, what.0) } {
+                0 | NO_ANSWER => Ok("dock"),
+                // never the mouse now: it would open another one
+                n => Err((503, format!("the Dock did not take the click ({n})"))),
+            };
+        }
+        Dock::Line if button != 3 => return Ok("dock"),
+        Dock::Line | Dock::No => "mouse",
+        Dock::Barred => "no-dock",
+    };
     let (down, up, b) = if button == 3 { (3, 4, 1) } else { (1, 2, 0) };
     mouse(5, at, 0, 0)?;
     std::thread::sleep(Duration::from_millis(20));
@@ -472,7 +560,7 @@ pub fn tap(fx: f64, fy: f64, button: u32, presses: u32, double: bool) -> Result<
         std::thread::sleep(Duration::from_millis(15));
         mouse(up, at, b, n)?;
     }
-    Ok(())
+    Ok(via)
 }
 
 /// The characters that belong together, so that an emoji of many parts goes
@@ -585,6 +673,15 @@ mod tests {
     #[test]
     fn an_emoji_of_many_parts_stays_whole() {
         assert_eq!(clusters("a測👨‍👩‍👧❤️👍🏽🇹🇼🇯🇵"), ["a", "測", "👨‍👩‍👧", "❤️", "👍🏽", "🇹🇼", "🇯🇵"]);
+    }
+
+    #[test]
+    fn a_tap_beside_the_icons_finds_the_nearest() {
+        let icon = |x: f64| Area { x, y: 700.0, w: 50.0, h: 50.0 };
+        let all = [icon(100.0), icon(160.0), icon(220.0)];
+        let at = |x: f64, y: f64| nearest(&all, Point { x, y });
+        assert_eq!([at(153.0, 720.0), at(158.0, 720.0), at(90.0, 760.0), at(400.0, 720.0), at(180.0, 720.0)], [Some(0), Some(1), Some(0), Some(2), Some(1)]);
+        assert_eq!(nearest(&[], Point { x: 0.0, y: 0.0 }), None);
     }
 
     #[test]

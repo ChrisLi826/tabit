@@ -70,7 +70,10 @@ fn answer(q: &Value) -> Result<(Value, Vec<u8>), (u16, String)> {
             let p = hands::grab().map_err(|e| (503, e))?;
             Ok((json!({ "w": p.w, "h": p.h, "bytes": p.pixels.len() }), p.pixels))
         }
-        "tap" => done(hands::tap(num("x"), num("y"), num("button") as u32, num("presses") as u32, q["double"] == true)),
+        "tap" => {
+            let via = hands::tap(num("x"), num("y"), num("button") as u32, num("presses") as u32, q["double"] == true)?;
+            plain(json!({ "via": via }))
+        }
         "scroll" => done(hands::scroll(num("x"), num("y"), num("dy") as i32)),
         "type" => {
             let missed = hands::type_text(q["text"].as_str().unwrap_or(""))?;
