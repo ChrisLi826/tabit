@@ -301,6 +301,27 @@ pub fn init_gtk() -> bool {
     ok
 }
 
+/// `init_gtk` for a test. On a Mac GTK makes every program an app with an icon
+/// in the Dock. A test run in a tab shares the tab's group of processes, so its
+/// icon stayed for as long as the tabs lived, and Force Quit on it ended every
+/// AI tab with it (2026-12-29).
+#[doc(hidden)]
+pub fn init_gtk_for_test() -> bool {
+    let ok = init_gtk();
+    #[cfg(target_os = "macos")]
+    if ok {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn TransformProcessType(psn: *const [u32; 2], to: u32) -> i32;
+        }
+        const THIS_PROCESS: [u32; 2] = [0, 2];
+        const NO_APP: u32 = 2;
+        let e = unsafe { TransformProcessType(&THIS_PROCESS, NO_APP) };
+        assert_eq!(e, 0, "the test would leave an icon in the Dock");
+    }
+    ok
+}
+
 pub fn pump_events() {
     unsafe {
         while gtk_events_pending() != 0 {
@@ -1109,7 +1130,7 @@ mod tests {
     #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn freeing_a_never_shown_terminal_logs_no_gobject_critical() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
-        if !init_gtk() {
+        if !init_gtk_for_test() {
             return;
         }
         // G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING
@@ -1137,7 +1158,7 @@ mod tests {
     #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn a_list_rebuilt_by_listbox_clear_can_select_its_old_row_again() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
-        if !init_gtk() {
+        if !init_gtk_for_test() {
             return;
         }
         let new_list = || unsafe {
@@ -1183,7 +1204,7 @@ mod tests {
     #[cfg_attr(target_os = "macos", ignore = "GTK works in the first thread only there: --smoke-test-layout")]
     fn console_output_cjk_box_ansi_rewrap_and_no_rwx_leak() {
         let _guard = GTK_TEST_LOCK.lock().unwrap();
-        if !init_gtk() {
+        if !init_gtk_for_test() {
             // Headless CI without Xvfb/Wayland cannot realize GTK widgets.
             return;
         }

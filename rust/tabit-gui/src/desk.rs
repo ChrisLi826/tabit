@@ -1022,7 +1022,7 @@ mod tests {
     #[ignore]
     fn desk_live_on_private_xvfb() {
         assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(":198"), "only on the private Xvfb :198");
-        assert!(tabit_vte::init_gtk());
+        assert!(tabit_vte::init_gtk_for_test());
         ensure(open_display).unwrap();
         let out = std::env::var("DESK_LIVE_OUT").unwrap();
         let width: i32 = std::env::var("DESK_LIVE_W").unwrap().parse().unwrap();
@@ -1073,7 +1073,7 @@ mod tests {
     #[ignore]
     fn desk_two_threads_on_private_xvfb() {
         assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(":198"), "only on the private Xvfb :198");
-        assert!(tabit_vte::init_gtk());
+        assert!(tabit_vte::init_gtk_for_test());
         ensure(open_display).unwrap();
         let secs: u64 = std::env::var("DESK_LIVE_SECS").unwrap().parse().unwrap();
         let until = Instant::now() + Duration::from_secs(secs);
