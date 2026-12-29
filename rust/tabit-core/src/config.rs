@@ -67,6 +67,7 @@ pub fn default_settings() -> Map<String, Value> {
         "update_channel": "stable",
         // Rust only: look for a new version once a week, at start
         "update_check": true,
+        "chat_computers": true,
     }) {
         Value::Object(m) => m,
         _ => unreachable!(),

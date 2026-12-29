@@ -51,6 +51,7 @@ class TestPageScript(unittest.TestCase):
 
     def test_post_upload_retries_transient_errors_and_stops_on_fatal(self):
         body = _upload_helpers() + """
+const herePc = () => "";          // a chat of this computer
 const _realSetTimeout = setTimeout;
 global.setTimeout = (fn, _ms) => _realSetTimeout(fn, 1);
 (async () => {

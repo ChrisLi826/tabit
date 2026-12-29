@@ -20,6 +20,16 @@ tabit serves the page through **Tailscale Serve**, so it travels only inside
 your own tailnet. Only your own Tailscale login gets in; other people on a
 shared tailnet get 403.
 
+Tailscale Serve hands the page over through a socket that only your user can
+open. The Tailscale app on a Mac runs in a sandbox and cannot open it, so there
+Serve comes in at `127.0.0.1`, the port of the link below, with a secret in the
+address that only Serve is told (`~/.config/tabit/remote-serve-key`). Another
+user of the same Mac who may read Tailscale's Serve settings can see that
+secret, so on a Mac that you share with people you do not trust, leave Remote
+off. After
+each start tabit opens its own address once: when Tailscale answers but does
+not reach tabit, Settings says so instead of "on".
+
 Open `https://<this-host>.<tailnet>.ts.net/terminal` on the other device (the
 address alone opens [Tabit Chat](chat.md) when typing is allowed). On a phone,
 **Share → Add to Home Screen** makes it an app. In Chrome or Edge, **Install**

@@ -660,10 +660,10 @@ DEFAULT_AI_CLIS = [
     {"cli": "agy", "try": ["-c", "--continue"]},
 ]
 # used when user types a CLI not in the list
-APP_VERSION = "v3.1.1.7"
+APP_VERSION = "v3.1.2"
 # Taiwan main dish of the major version + a fresh snack or drink, picked at
 # release time (no public future pool). Display: v2.0.2 · Danzai Noodles + Mango Shaved Ice
-APP_CODENAME = "Mutton Hot Pot + Red Bean Soup"
+APP_CODENAME = "Mutton Hot Pot + Small Sausage in Large Sausage"
 _VERSION_CODENAME_SEP = " · "
 UPDATE_CHANNELS = ("stable", "develop", "python")
 _TRUSTED_RELEASE_PREFIX = "https://github.com/ChrisLi826/tabit/"

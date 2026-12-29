@@ -44,6 +44,11 @@ pub trait TabitBridge: Send + Sync {
     /// Whether `/api/file` read-only document/image access is enabled.
     fn files_enabled(&self) -> bool;
 
+    /// Whether Tabit Chat shows the chats of the user's other computers.
+    fn computers_enabled(&self) -> bool {
+        true
+    }
+
     fn share_dir(&self) -> PathBuf;
     fn asset_dir(&self) -> PathBuf {
         self.share_dir()
@@ -110,6 +115,8 @@ pub mod mock {
     pub struct MockBridge {
         pub send_on: bool,
         pub files_on: bool,
+        /// Off: a test never asks the real Tailscale of the computer it runs on.
+        pub computers_on: std::sync::atomic::AtomicBool,
         pub share: PathBuf,
         pub uploads: PathBuf,
         pub config: PathBuf,
@@ -188,6 +195,7 @@ pub mod mock {
             Arc::new(Self {
                 send_on: true,
                 files_on: true,
+                computers_on: false.into(),
                 share,
                 uploads,
                 config,
@@ -492,6 +500,10 @@ pub mod mock {
 
         fn send_enabled(&self) -> bool {
             self.send_on
+        }
+
+        fn computers_enabled(&self) -> bool {
+            self.computers_on.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         fn files_enabled(&self) -> bool {

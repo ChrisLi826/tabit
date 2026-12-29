@@ -128,7 +128,7 @@ fn status(bs: &str) -> RunOut {
 }
 
 const ASKPASS: &str = "/opt/tabit/sudo_askpass";
-const SOCK: &str = "/run/user/1000/tabit-remote.sock";
+const DOOR: &str = "unix:/run/user/1000/tabit-remote.sock";
 
 #[test]
 fn the_status_line_says_what_settings_shows() {
@@ -154,14 +154,14 @@ fn the_status_line_says_what_settings_shows() {
 
     let f = Fake::new();
     f.on("tailscale status --json", status("NeedsLogin"));
-    let p = panel(&f, Path::new(SOCK));
+    let p = panel(&f, DOOR);
     assert!(p.needs_login && !p.online && p.url.is_empty() && p.error.is_none(), "{p:?}");
-    let served = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": format!("unix:{SOCK}") } } } } });
+    let served = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": DOOR } } } } });
     let f = Fake::new();
     f.on("tailscale status --json", status("Running")).on("tailscale serve status --json", out(0, &served.to_string(), ""));
-    let p = panel(&f, Path::new(SOCK));
+    let p = panel(&f, DOOR);
     assert_eq!((p.online, p.url.as_str()), (true, "https://box.tail1.ts.net/"));
-    assert_eq!(serve_url_of(&served, Path::new("/other.sock")), "");
+    assert_eq!(serve_url_of(&served, "unix:/other.sock"), "");
 }
 
 #[test]
@@ -292,18 +292,18 @@ fn a_daemon_that_does_not_answer_is_started_with_consent() {
 #[test]
 fn serve_asks_for_the_password_once_when_it_must_be_root() {
     let f = Fake::new();
-    let serve = format!("tailscale serve --bg unix:{SOCK}");
+    let serve = format!("tailscale serve --bg {DOOR}");
     f.on("tailscale status --json", status("Running"))
         .on("tailscale serve status --json", out(0, "{}", ""))
         .on(&serve, out(1, "", "serve: must be root, or be an operator and use a socket you own"))
         .on(&format!("sudo -A -p {SERVE_PROMPT} {serve}"), out(0, "Available within your tailnet:\n\nhttps://box.tail1.ts.net/\n", ""));
     let mut setup = SetupState::new("chris", false);
     let mut ui = Ui::default();
-    let got = publish(&f, Path::new(SOCK), &mut setup, &mut ui, Some(Path::new(ASKPASS)));
+    let got = publish(&f, DOOR, &mut setup, &mut ui, Some(Path::new(ASKPASS)));
     assert_eq!(got, Outcome::Online { url: "https://box.tail1.ts.net/".into(), owner: "me@example.com".into() });
     assert!(ui.progress.contains(&"asking for your password".to_string()));
     // once per "on": the next refusal is said, not asked again
-    let got = publish(&f, Path::new(SOCK), &mut setup, &mut ui, None);
+    let got = publish(&f, DOOR, &mut setup, &mut ui, None);
     assert_eq!(
         got,
         Outcome::Failed { why: "serve: must be root, or be an operator and use a socket you own".into(), retry: false }
@@ -311,12 +311,35 @@ fn serve_asks_for_the_password_once_when_it_must_be_root() {
     assert_eq!(f.ran().iter().filter(|c| c.starts_with("sudo")).count(), 1);
 }
 
+/// Serve takes a door that it cannot open, and says 502 to every visitor:
+/// that is not "on".
+#[test]
+fn an_address_that_does_not_reach_tabit_is_a_failure() {
+    let curl = "curl -q -s -o /dev/null -m 5 --noproxy * -w %{http_code} https://box.tail1.ts.net/";
+    let door = "http://127.0.0.1:47810/serve-0123456789abcdef";
+    // it was mapped to the socket before: the new door takes its place
+    let before = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": DOOR } } } } });
+    for (code, on) in [("502", false), ("403", true), ("000", true)] {
+        let f = Fake::new();
+        f.on("tailscale status --json", status("Running"))
+            .on("tailscale serve status --json", out(0, &before.to_string(), ""))
+            .on(&format!("tailscale serve --bg {door}"), out(0, "Available within your tailnet:\n\nhttps://box.tail1.ts.net/\n", ""))
+            .on(curl, out(0, code, ""));
+        let got = publish(&f, door, &mut SetupState::default(), &mut Ui::default(), None);
+        assert_eq!(matches!(got, Outcome::Online { .. }), on, "{code}: {got:?}");
+        if !on {
+            assert!(matches!(&got, Outcome::Failed { retry: true, why } if why.contains("cannot reach tabit")), "{got:?}");
+        }
+        assert!(f.ran().iter().any(|c| c == &format!("tailscale serve --bg {door}")));
+    }
+}
+
 #[test]
 fn serve_already_mapped_or_not_enabled_for_the_tailnet() {
-    let served = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": format!("unix:{SOCK}") } } } } });
+    let served = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": DOOR } } } } });
     let f = Fake::new();
     f.on("tailscale status --json", status("Running")).on("tailscale serve status --json", out(0, &served.to_string(), ""));
-    let got = publish(&f, Path::new(SOCK), &mut SetupState::default(), &mut Ui::default(), None);
+    let got = publish(&f, DOOR, &mut SetupState::default(), &mut Ui::default(), None);
     assert_eq!(got, Outcome::Online { url: "https://box.tail1.ts.net/".into(), owner: "me@example.com".into() });
     assert!(!f.ran().iter().any(|c| c.starts_with("tailscale serve --bg")));
 
@@ -325,12 +348,12 @@ fn serve_already_mapped_or_not_enabled_for_the_tailnet() {
     f.on("tailscale status --json", status("Running"))
         .on("tailscale serve status --json", out(0, "{}", ""))
         .on(
-            &format!("tailscale serve --bg unix:{SOCK}"),
+            &format!("tailscale serve --bg {DOOR}"),
             RunOut { code: None, stdout: format!("Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         {link}\n"), stderr: String::new() },
         );
     let (mut setup, mut ui) = (SetupState::default(), Ui::default());
     for _ in 0..2 {
-        let got = publish(&f, Path::new(SOCK), &mut setup, &mut ui, None);
+        let got = publish(&f, DOOR, &mut setup, &mut ui, None);
         assert!(matches!(&got, Outcome::Failed { retry: true, why } if why.contains(link)), "{got:?}");
     }
     assert_eq!(ui.opened, [link], "the page opens once, not at every retry");
@@ -338,7 +361,7 @@ fn serve_already_mapped_or_not_enabled_for_the_tailnet() {
 
     let f = Fake::new();
     f.on("tailscale status --json", out(0, r#"{"BackendState":"Running","Self":{"UserID":1},"User":null}"#, ""));
-    let got = publish(&f, Path::new(SOCK), &mut SetupState::default(), &mut Ui::default(), None);
+    let got = publish(&f, DOOR, &mut SetupState::default(), &mut Ui::default(), None);
     assert_eq!(got, Outcome::Failed { why: "Tailscale is not logged in here".into(), retry: true });
 }
 
@@ -459,14 +482,14 @@ fn unpublish_only_turns_off_serve_when_mapped_to_our_socket() {
     let other = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8080" } } } } });
     let f = Fake::new();
     f.on("tailscale serve status --json", out(0, &other.to_string(), ""));
-    unpublish_if_ours(&f, Path::new(SOCK));
+    unpublish_if_ours(&f, DOOR);
     assert!(!f.ran().iter().any(|c| c.contains("--https=443 off")), "{:?}", f.ran());
 
-    let ours = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": format!("unix:{SOCK}") } } } } });
+    let ours = json!({ "Web": { "box.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": DOOR } } } } });
     let f = Fake::new();
     f.on("tailscale serve status --json", out(0, &ours.to_string(), ""))
         .on("tailscale serve --https=443 off", out(0, "", ""));
-    unpublish_if_ours(&f, Path::new(SOCK));
+    unpublish_if_ours(&f, DOOR);
     assert!(f.ran().iter().any(|c| c == "tailscale serve --https=443 off"), "{:?}", f.ran());
 }
 

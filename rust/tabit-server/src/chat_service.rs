@@ -26,7 +26,7 @@ use tabit_chat::screen_menu::{
     screen_prompt, screen_suggestion, transcript_keys, unanswered_ask, Menu, BLOCK_NEAR, SCREEN_ROWS,
 };
 use tabit_chat::translate::{
-    ai_label, ask_of, cut, handoff_text, has_unanswered_user, mention_body, mentions, middle_cut,
+    ai_label, ask_of, cut, handoff_text, has_unanswered_user, mention_body_on, mentions_on, middle_cut,
     queue_key, queue_step, queue_text, quoted, slug, starts_not_typed, tool_summary,
     transcript_model, transcript_skills, translate, typed_event, unpaste, HANDOFF_HEAD, HANDOFF_SEP, KEEP_TEXT,
     QUEUE_HINT,
@@ -328,6 +328,8 @@ struct ChatState {
     store: ChatStore,
     rt: HashMap<String, ChatRuntime>,
     tab_hops: HashMap<String, (usize, Instant)>,
+    /// The user's other computers, once the web server has found out.
+    computers: Option<Arc<crate::computers::Computers>>,
     tab_keys: HashMap<String, String>, // tab id -> its hook key, where its usage file is
 }
 
@@ -386,6 +388,7 @@ impl ChatService {
                 store,
                 rt,
                 tab_hops: HashMap::new(),
+                computers: None,
                 tab_keys: HashMap::new(),
             }),
             account_colors: Mutex::new(account_colors),
@@ -402,6 +405,16 @@ impl ChatService {
             plan_start_lock: Mutex::new(()),
             hook_dir: Mutex::new(None),
         })
+    }
+
+    /// A tab here can write to one on the user's other computers.
+    pub fn set_computers(&self, c: Arc<crate::computers::Computers>) {
+        self.inner.lock().unwrap().computers = Some(c);
+    }
+
+    /// The other computers, when the user wants them shown.
+    pub fn computers(&self) -> Option<Arc<crate::computers::Computers>> {
+        self.inner.lock().unwrap().computers.clone().filter(|_| self.bridge.computers_enabled())
     }
 
     /// Where the tabs' hooks write: a Claude tab's status line keeps its
@@ -1531,7 +1544,9 @@ impl ChatService {
     /// group passes such a name on, so it is not sent twice. After
     /// TAB_MAX_HOPS such messages without the user, it pauses.
     fn tab_talk(self: &Arc<Self>, cid: &str, text: &str, answers_group: bool) {
-        let called = mentions(text);
+        let far = self.computers();
+        let pcs = far.as_ref().map(|f| f.ids()).unwrap_or_default();
+        let called = mentions_on(text, &pcs);
         if called.is_empty() {
             return;
         }
@@ -1562,36 +1577,49 @@ impl ChatService {
             if !ours.is_empty() && answers_group {
                 continue; // answering the group: the group passes it on
             }
+            // "pc/name": a tab on another computer
+            let there = name.split_once('/').zip(far.clone());
             let member = ours.iter().find_map(|a| a.get(name).cloned());
-            let Some(target) = member.or_else(|| names.get(name).cloned()) else {
+            let target = if there.is_some() { Some(name.clone()) } else { member.or_else(|| names.get(name).cloned()) };
+            let Some(target) = target else {
                 continue;
             };
             if target == cid {
                 continue;
             }
-            if !tabs.contains(&target) {
+            if there.is_none() && !tabs.contains(&target) {
                 self.emit_chat(cid, Self::event("error", json!({ "text": format!(
                     "could not reach @{name}: it is not a tab, so only its group reaches it") })));
                 continue;
             }
-            let go = {
+            let hops = {
                 let mut st = self.inner.lock().unwrap();
                 let (prev, at) = st.tab_hops.get(cid).copied().unwrap_or((0, Instant::now()));
                 let prev = if at.elapsed() > TAB_HOP_DECAY { 0 } else { prev };
-                let hops = prev + 1;
-                if hops > TAB_MAX_HOPS {
-                    false
-                } else {
-                    st.tab_hops.insert(target.clone(), (hops, Instant::now()));
-                    true
+                if prev < TAB_MAX_HOPS && there.is_none() {
+                    st.tab_hops.insert(target.clone(), (prev + 1, Instant::now()));
                 }
+                prev + 1
             };
-            if !go {
+            if hops > TAB_MAX_HOPS {
                 self.emit_chat(cid, Self::event("notice", json!({ "text": format!(
                     "Paused: tabs passed {TAB_MAX_HOPS} messages among themselves. Say something to go on.") })));
                 break;
             }
-            let body = if called.len() > 1 { mention_body(text, name) } else { text.to_string() };
+            let body = if called.len() > 1 { mention_body_on(text, name, &pcs) } else { text.to_string() };
+            if let Some(((pc, tab), far)) = there {
+                // over the network: not while other tabs' words wait for this
+                let (me2, cid, me) = (Arc::clone(self), cid.to_string(), me.clone());
+                let (pc, tab, body) = (pc.to_string(), tab.to_string(), cut(&body, TAB_TEXT - 100));
+                thread::spawn(move || {
+                    let ev = match far.tell(&pc, &tab, &me, &body, hops) {
+                        Ok(()) => Self::event("relay", json!({ "from": me, "to": format!("{pc}/{tab}") })),
+                        Err(why) => Self::event("error", json!({ "text": format!("could not reach @{pc}/{tab}: {why}") })),
+                    };
+                    me2.emit_chat(&cid, ev);
+                });
+                continue;
+            }
             let msg = cut(&format!("[from @{me}]: {body}"), TAB_TEXT - 16);
             let (code, out) = self.send_chat(&target, &json!({ "text": msg }));
             if code == 200 {
@@ -3447,8 +3475,13 @@ when you have read it.",
             // the user typed into the tab: its tab-to-tab hops start over
             // (Python's mirror_send). Not for a group's line: a group has
             // its own hop limit.
-            if owner.is_none() && !text.trim_start().starts_with("[from @") {
+            let from_tab = text.trim_start().starts_with("[from @");
+            if owner.is_none() && !from_tab {
                 self.inner.lock().unwrap().tab_hops.remove(cid);
+            }
+            // from a tab on another computer: its count goes on here
+            if let Some(n) = body.get("hops").and_then(Value::as_u64).filter(|_| from_tab) {
+                self.inner.lock().unwrap().tab_hops.insert(cid.to_string(), (n as usize, Instant::now()));
             }
             let (hc, hinfo) = self.bridge.tab_ops("hook", Some(&tab_id), &json!({}));
             let hstatus = hinfo.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();

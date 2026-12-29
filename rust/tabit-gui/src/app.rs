@@ -778,12 +778,21 @@ impl TabitApp {
             self.remote_clear_failure();
             let mp = MirrorPoller::start(Arc::clone(&bridge), Arc::clone(&chat), Some(hooks_dir()));
             self.mirror_poller = Some(mp);
+            let door = self.serve_door(&srv, &sock);
             self.server = Some(srv);
             self.chat_service = Some(chat);
             self.bridge = Some(bridge);
-            // get Tailscale ready (asking first) and publish the socket
-            self.remote_on(sock);
+            // get Tailscale ready (asking first) and publish it
+            self.remote_on(door);
         }
+    }
+
+    /// What Tailscale Serve is told to reach tabit: its socket, which only
+    /// this user and root can open. The Tailscale app on a Mac runs in a
+    /// sandbox and can open neither the socket nor its folder: 127.0.0.1.
+    fn serve_door(&self, srv: &TabitServer, sock: &std::path::Path) -> String {
+        let secret = if cfg!(target_os = "macos") { ensure_local_key_file(&self.cfg_dir.join("remote-serve-key")) } else { None };
+        secret.and_then(|s| srv.open_serve_door(&s)).unwrap_or_else(|| tabit_server::tailscale::socket_door(sock))
     }
 
     /// The web server's way to the tabs.
@@ -4310,6 +4319,7 @@ impl TabitApp {
                                 "ai_notify_urgency": crate::settings_extra::urgency_name(self.settings.get("ai_notify_urgency")),
                                 "ai_sleep_on_pressure": self.settings.get("ai_sleep_on_pressure").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "update_check": self.settings.get("update_check").and_then(|v| v.as_bool()).unwrap_or(true),
+                                "chat_computers": self.settings.get("chat_computers").and_then(|v| v.as_bool()).unwrap_or(true),
                                 "remote_files": self.setting_on("remote_files"),
                                 "remote_desk": self.setting_on("remote_desk"),
                             },
@@ -5209,7 +5219,7 @@ fn plain_name(s: &str) -> bool {
 
 fn validate_remote_settings_patch(m: &Map<String, Value>) -> bool {
     m.iter().all(|(k, v)| match k.as_str() {
-        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" | "ai_notify" | "ai_sleep_on_pressure" | "update_check"
+        "ai_use_tmux" | "ai_claude_bypass" | "ai_fresh_on_restore" | "uploads_auto_clean" | "ai_notify" | "ai_sleep_on_pressure" | "update_check" | "chat_computers"
         | "kb_on" | "kb_ai" | "kb_tidy" => v.is_boolean(),
         // the server lets these two in only from this computer (`HERE_ONLY`)
         "remote_files" | "remote_desk" => v.is_boolean(),

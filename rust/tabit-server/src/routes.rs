@@ -1,6 +1,7 @@
 //! HTTP route dispatch for static assets, tabs, files, uploads, admin,
 //! chats, groups, planner, and SSE event streams.
 
+use crate::computers::{elsewhere, Computers, Curl, HOP};
 use crate::askpass::{Askpass, Waited};
 use crate::bridge::TabitBridge;
 use crate::chat_service::ChatService;
@@ -71,6 +72,7 @@ pub struct AppRouter {
     pub status_streams: Arc<StreamRegistry>,
     pub chat_streams: Arc<StreamRegistry>,
     pub askpass: Arc<Askpass>,
+    pub computers: Arc<Computers>,
     /// The page files, gzipped once: name -> the file it came from.
     pages: Mutex<HashMap<String, Page>>,
     kb: crate::kb::Kb,
@@ -129,7 +131,10 @@ fn send_live(writer: &mut StreamWriter, live: Option<crate::desk::DeskLive>) {
 
 impl AppRouter {
     pub fn new(bridge: Arc<dyn TabitBridge>, chat: Arc<ChatService>) -> Self {
+        let computers = Computers::new(Arc::new(Curl), bridge.share_dir().join("computers.json"));
+        chat.set_computers(Arc::clone(&computers));
         Self {
+            computers,
             bridge,
             chat,
             status_streams: Arc::new(StreamRegistry::new()),
@@ -164,6 +169,11 @@ impl AppRouter {
                 writer.send_bytes(404, "text/plain", b"Remote is off (tabit's Settings > Remote)");
                 return;
             }
+        }
+
+        if path == "/api/computers" || path.starts_with("/api/") && elsewhere(req).is_some() {
+            self.other_computers(req, &mut writer, stop);
+            return;
         }
 
         if req.method == "POST" {
@@ -313,6 +323,22 @@ impl AppRouter {
                 }
             }
             _ => writer.send_bytes(404, "text/plain", b"not found"),
+        }
+    }
+
+    /// The chats of the user's other computers, and what a page does in one.
+    fn other_computers(&self, req: &HttpRequest, writer: &mut StreamWriter, stop: &AtomicBool) {
+        if !self.bridge.send_enabled() {
+            writer.send_json(403, &json!({ "error": "chat is off (Settings > Remote > Allow typing into tabs)" }));
+            return;
+        }
+        // one hop only: another tabit asks for what is here
+        let on = self.bridge.computers_enabled() && req.header(HOP).is_none();
+        match elsewhere(req) {
+            Some((pc, target)) if on => self.computers.pass_on(&pc, &target, req, writer, &self.chat_streams, stop),
+            Some(_) => writer.send_json(404, &json!({ "error": "other computers are not shown here" })),
+            None if on && req.method == "GET" => writer.send_json(200, &self.computers.view()),
+            None => writer.send_json(200, &json!({ "me": "", "computers": [], "busy": false })),
         }
     }
 

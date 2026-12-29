@@ -37,6 +37,12 @@ colon. Only do this when you need another tab to act; do not reply with \
 @name: just to acknowledge or say thanks. A reply with no such line stays \
 in this tab.";
 
+/// The tabs on the user's other computers, after ROSTER.
+const ROSTER_FAR: &str = " On the user's other computers there are: {far}. Write such a name whole, \
+with the computer in front.";
+/// The most of them that are named.
+const FAR_MAX: usize = 40;
+
 pub struct MirrorPoller {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -130,13 +136,18 @@ impl MirrorPoller {
         };
         let rows = chat.sync_mirrored_tabs(tabs, missed, GONE_AFTER);
         if let Some(rdir) = roster_dir {
-            Self::write_rosters(rdir, &rows, written_rosters);
+            let far = chat.computers();
+            if let Some(f) = &far {
+                f.nudge();
+            }
+            Self::write_rosters(rdir, &rows, &far.map(|f| f.tabs()).unwrap_or_default(), written_rosters);
         }
     }
 
     fn write_rosters(
         rdir: &Path,
         rows: &[(String, String, String, String, String)],
+        far: &[String],
         written: &mut HashMap<String, String>,
     ) {
         let _ = fs::create_dir_all(rdir);
@@ -158,10 +169,15 @@ impl MirrorPoller {
                     }
                 })
                 .collect();
-            if !others.is_empty() {
-                let text = ROSTER_TEMPLATE
+            if !others.is_empty() || !far.is_empty() {
+                let none = "none here".to_string();
+                let mut text = ROSTER_TEMPLATE
                     .replace("{me}", me)
-                    .replace("{others}", &others.join(", "));
+                    .replace("{others}", &if others.is_empty() { none } else { others.join(", ") });
+                if !far.is_empty() {
+                    let names: Vec<String> = far.iter().take(FAR_MAX).map(|n| format!("@{n}")).collect();
+                    text += &ROSTER_FAR.replace("{far}", &names.join(", "));
+                }
                 want.insert(key.clone(), text);
             }
         }

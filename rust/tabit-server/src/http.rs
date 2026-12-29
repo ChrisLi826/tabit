@@ -149,7 +149,7 @@ pub fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn pct_encode(s: &str) -> String {
+pub fn pct_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -520,7 +520,19 @@ pub const LOCAL_MARK: &str = "x-tabit-local";
 
 enum AuthMode {
     Unix { owner: String },
-    Local { key: String, port: u16 },
+    /// `serve`: the secret first folder of what Tailscale Serve sends here,
+    /// and the login it may let in (see `TabitServer::open_serve_door`).
+    Local { key: String, port: u16, serve: Option<(String, String)> },
+}
+
+/// Take the secret folder off the request's address; false: it is not there.
+fn through_serve_door(req: &mut HttpRequest, folder: &str) -> bool {
+    let Some((head, rest)) = req.target.split_at_checked(folder.len()) else { return false };
+    if folder.is_empty() || !rest.starts_with('/') || !constant_time_eq(head.as_bytes(), folder.as_bytes()) {
+        return false;
+    }
+    req.target = rest.to_string();
+    true
 }
 
 /// Who opened tabit through Tailscale (the addresses Serve passes on, the
@@ -579,6 +591,12 @@ fn handle_connection(
     };
     // set below only for the 127.0.0.1 door: what only this computer may ask
     req.headers.remove(LOCAL_MARK);
+    // who may come in through Tailscale; None: the 127.0.0.1 door
+    let owner = match auth {
+        AuthMode::Unix { owner } => Some(owner),
+        AuthMode::Local { serve: Some((folder, owner)), .. } if through_serve_door(&mut req, folder) => Some(owner),
+        AuthMode::Local { .. } => None,
+    };
     let gzip = wants_gzip(&req.headers);
     let (path, _) = split_target(&req.target);
     // gzip when the client takes it: whole for a reply, flushed chunk by
@@ -586,8 +604,8 @@ fn handle_connection(
     let have = req.header("X-Have").filter(|_| req.method == "GET").map(str::to_string);
     let mut writer = StreamWriter { stream: stream_out, gzip, have };
 
-    let local_port = match auth {
-        AuthMode::Unix { owner } => {
+    let local_port = match (owner, auth) {
+        (Some(owner), _) | (None, AuthMode::Unix { owner }) => {
             if owner.is_empty() || req.header("Tailscale-User-Login") != Some(owner.as_str()) {
                 send_shut(&mut writer, &req, !owner.is_empty());
                 return;
@@ -595,7 +613,7 @@ fn handle_connection(
             note_opener(&req);
             None
         }
-        AuthMode::Local { key, port } => {
+        (None, AuthMode::Local { key, port, .. }) => {
             // no key, no door: an empty key would match a request with none
             if key.is_empty() {
                 writer.send_bytes(403, "text/plain", b"not your tabit");
@@ -686,6 +704,8 @@ pub struct TabitServer {
     pub unix_sock: Option<PathBuf>,
     /// The one Tailscale login the unix socket lets in ("" = nobody).
     owner: Arc<RwLock<String>>,
+    /// The folder of `open_serve_door`; "" = shut.
+    serve_folder: Arc<RwLock<String>>,
     stop: Arc<AtomicBool>,
     /// Closing it wakes the listener threads, which wait with no timeout.
     wake: Mutex<Option<UnixStream>>,
@@ -724,6 +744,7 @@ impl TabitServer {
         let mut threads = Vec::new();
         let mut local_port = None;
         let owner = Arc::new(RwLock::new(cfg.owner.clone()));
+        let serve_folder = Arc::new(RwLock::new(String::new()));
         let (wake, woken) = UnixStream::pair()?;
 
         if let Some(ref sock) = cfg.unix_sock {
@@ -780,6 +801,7 @@ impl TabitServer {
             let r = Arc::clone(&router);
             let s = Arc::clone(&stop);
             let key = cfg.local_key.clone();
+            let (folder, owner) = (Arc::clone(&serve_folder), Arc::clone(&owner));
             threads.push(thread::spawn(move || {
                 while wait_conn(listener.as_raw_fd(), &woken) && !s.load(Ordering::Relaxed) {
                     match listener.accept() {
@@ -794,8 +816,10 @@ impl TabitServer {
                             let r2 = Arc::clone(&r);
                             let s2 = Arc::clone(&s);
                             let k2 = key.clone();
+                            let f2 = folder.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let serve = (!f2.is_empty()).then(|| (f2, owner.read().unwrap_or_else(|e| e.into_inner()).clone()));
                             thread::spawn(move || {
-                                let auth = AuthMode::Local { key: k2, port };
+                                let auth = AuthMode::Local { key: k2, port, serve };
                                 handle_connection(stream, Box::new(out), &auth, &r2, &s2);
                                 let _ = stream_shutdown_noop();
                             });
@@ -810,6 +834,7 @@ impl TabitServer {
             local_port,
             unix_sock: cfg.unix_sock,
             owner,
+            serve_folder,
             stop,
             wake: Mutex::new(Some(wake)),
             threads: Mutex::new(threads),
@@ -821,6 +846,18 @@ impl TabitServer {
     /// `handler.owner` then).
     pub fn set_owner(&self, owner: &str) {
         *self.owner.write().unwrap_or_else(|e| e.into_inner()) = owner.to_string();
+    }
+
+    /// Let Tailscale Serve in at 127.0.0.1 too, and give the address to hand
+    /// to it. The Tailscale app on a Mac runs in a sandbox and cannot open
+    /// tabit's socket. Any program here can reach 127.0.0.1 and claim to be
+    /// the owner, so the address holds `secret`, which only Serve is told.
+    /// None: that door is not there.
+    pub fn open_serve_door(&self, secret: &str) -> Option<String> {
+        let port = self.local_port.filter(|_| secret.len() >= 16)?;
+        let folder = format!("/serve-{secret}");
+        *self.serve_folder.write().unwrap_or_else(|e| e.into_inner()) = folder.clone();
+        Some(format!("http://127.0.0.1:{port}{folder}"))
     }
 
     pub fn stop(&self) {

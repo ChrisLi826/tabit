@@ -961,6 +961,56 @@ fn an_empty_local_key_keeps_the_local_door_shut() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// The Tailscale app on a Mac cannot open the socket: Serve comes in at
+/// 127.0.0.1, with a secret folder in front of every address.
+#[test]
+fn serve_gets_in_at_the_local_door_with_its_secret_only() {
+    let base = temp_dir("servedoor");
+    let b_dyn: Arc<dyn TabitBridge> = MockBridge::new(base.clone());
+    let chat = ChatService::new(Arc::clone(&b_dyn), base.join("s.sock"), String::new());
+    let router = Arc::new(AppRouter::new(Arc::clone(&b_dyn), Arc::clone(&chat)));
+    let key = "k".repeat(40);
+    let srv = TabitServer::start(
+        router,
+        ServerConfig { unix_sock: None, owner: String::new(), local_bind: Some("127.0.0.1:0".into()), local_key: key.clone() },
+    )
+    .unwrap();
+    let port = srv.local_port.unwrap();
+    let secret = "0123456789abcdef0123";
+    // as Serve sends it: its own Host, who asks, and where it was asked
+    let ask = |method: &str, target: &str, login: &str, more: &str, body: &str| {
+        let raw = format!(
+            "{method} {target} HTTP/1.1\r\nHost: mac.tail1.ts.net\r\nX-Forwarded-Host: mac.tail1.ts.net\r\nX-Forwarded-Proto: https\r\nTailscale-User-Login: {login}\r\n{more}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        tcp_req(port, raw.as_bytes()).status
+    };
+    let status = format!("/serve-{secret}/api/status");
+    assert_eq!(ask("GET", &status, "me@example.com", "", ""), 403, "the door is shut until it is opened");
+    assert_eq!(srv.open_serve_door("short"), None);
+    let door = srv.open_serve_door(secret).unwrap();
+    assert_eq!(door, format!("http://127.0.0.1:{port}/serve-{secret}"));
+    assert_eq!(ask("GET", &status, "me@example.com", "", ""), 403, "nobody owns it yet");
+    srv.set_owner("me@example.com");
+    assert_eq!(ask("GET", &status, "me@example.com", "", ""), 200);
+    assert_eq!(ask("GET", &format!("{status}?x=1"), "me@example.com", "", ""), 200);
+    // anybody else, and any program here that does not know the secret
+    assert_eq!(ask("GET", &status, "you@example.com", "", ""), 403);
+    for t in ["/api/status".to_string(), "/serve-/api/status".into(), format!("/serve-{}/api/status", "f".repeat(20)), format!("/serve-{secret}x/api/status"), format!("/serve-{secret}")] {
+        assert_eq!(ask("GET", &t, "me@example.com", "", ""), 403, "{t}");
+    }
+    // a page of tabit's own may write, another site's may not
+    let json = "X-Tabit: 1\r\nContent-Type: application/json\r\n";
+    let send = format!("/serve-{secret}/api/tabs/tab-1/send");
+    assert_eq!(ask("POST", &send, "me@example.com", &format!("{json}Origin: https://mac.tail1.ts.net\r\n"), r#"{"text":"hi"}"#), 200);
+    assert_eq!(ask("POST", &send, "me@example.com", &format!("{json}Origin: https://evil.example\r\n"), r#"{"text":"hi"}"#), 403);
+    // the link for this computer goes on as before
+    let raw = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tabit_key={key}\r\n\r\n");
+    assert_eq!(tcp_req(port, raw.as_bytes()).status, 200);
+    srv.stop();
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn unix_owner_can_be_set_once_remote_publishes() {
     let base = temp_dir("owner");

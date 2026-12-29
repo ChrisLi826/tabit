@@ -18,7 +18,7 @@
 use crate::app::TabitApp;
 use libc::{c_char, c_void};
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tabit_core::config::{load_settings, save_settings};
@@ -83,7 +83,8 @@ pub struct RemoteSetup {
     shown: Mutex<&'static str>,
     /// It was published, but Tailscale stopped since.
     lost: bool,
-    sock: PathBuf,
+    /// What Serve passes the phone on to (`TabitApp::serve_door`).
+    door: String,
     /// The sidebar label (Python `_remote_label`).
     pub label: usize,
 }
@@ -91,7 +92,7 @@ pub struct RemoteSetup {
 /// Prepare, then publish (Python `_remote_start.publish`). Never `Ready`.
 pub fn run_setup(
     r: &dyn Runner,
-    sock: &Path,
+    door: &str,
     setup: &mut SetupState,
     ui: &mut dyn SetupUi,
     askpass: Option<&Path>,
@@ -104,7 +105,7 @@ pub fn run_setup(
     if cancel() {
         return Outcome::Failed { why: "Remote was turned off".into(), retry: false };
     }
-    tailscale::publish(r, sock, setup, ui, askpass)
+    tailscale::publish(r, door, setup, ui, askpass)
 }
 
 /// What a settings sync does while the server runs: (a fresh "on", a new
@@ -211,12 +212,12 @@ pub fn settings_note(detail: &str, installed: bool, online: bool) -> String {
     )
 }
 
-/// The socket Serve passes the phone on to; empty until the server ran.
-pub fn sock_now() -> PathBuf {
-    lock(&SOCK).clone()
+/// What Serve passes the phone on to; empty until the server ran.
+pub fn door_now() -> String {
+    lock(&DOOR).clone()
 }
 
-static SOCK: Mutex<PathBuf> = Mutex::new(PathBuf::new());
+static DOOR: Mutex<String> = Mutex::new(String::new());
 
 /// Run `f` with the app on the GTK thread; while the app is borrowed (a
 /// dialog of its own runs), try again a little later instead of dropping it.
@@ -379,11 +380,11 @@ impl TabitApp {
         }
     }
 
-    /// The server is up with its socket at `sock`: get Tailscale ready and
+    /// The server is up and Serve gets in at `door`: get Tailscale ready and
     /// publish it (Python `_remote_sync` -> `_remote_start`).
-    pub(crate) fn remote_on(&mut self, sock: PathBuf) {
-        *lock(&SOCK) = sock.clone();
-        self.remote.sock = sock;
+    pub(crate) fn remote_on(&mut self, door: String) {
+        *lock(&DOOR) = door.clone();
+        self.remote.door = door;
         self.remote.want.store(true, Ordering::Release);
         self.remote_fresh();
         self.remote_start();
@@ -441,7 +442,7 @@ impl TabitApp {
 
     /// Python `_remote_stop`: older jobs stop counting (and a login waiting
     /// in `tailscale up` ends); `unpublish` also undoes the Serve mapping if
-    /// Serve still points at tabit's socket.
+    /// Serve still points at tabit.
     fn remote_stop(&mut self, unpublish: bool) {
         self.remote.gen.fetch_add(1, Ordering::AcqRel);
         self.remote.running = false;
@@ -449,11 +450,11 @@ impl TabitApp {
         self.remote.lost = false;
         if unpublish {
             let want = Arc::clone(&self.remote.want);
-            let sock = self.remote.sock.clone();
+            let door = self.remote.door.clone();
             std::thread::spawn(move || {
                 let _g = ts_lock();
                 if !want.load(Ordering::Acquire) {
-                    tailscale::unpublish_if_ours(&SystemRunner, &sock);
+                    tailscale::unpublish_if_ours(&SystemRunner, &door);
                 }
             });
         }
@@ -480,7 +481,7 @@ impl TabitApp {
         self.remote_show("connecting", "asking Tailscale to publish it");
         let (gen, setup, pending) =
             (Arc::clone(&self.remote.gen), Arc::clone(&self.remote.setup), Arc::clone(&self.remote.pending));
-        let sock = self.remote.sock.clone();
+        let door = self.remote.door.clone();
         std::thread::spawn(move || {
             let g = ts_lock();
             if gen.load(Ordering::Acquire) != my {
@@ -496,7 +497,7 @@ impl TabitApp {
             let g2 = Arc::clone(&gen);
             let cancel = move || g2.load(Ordering::Acquire) != my;
             let askpass = tailscale::askpass_path();
-            let out = run_setup(&SystemRunner, &sock, &mut st, &mut ui, askpass.as_deref(), &cancel);
+            let out = run_setup(&SystemRunner, &door, &mut st, &mut ui, askpass.as_deref(), &cancel);
             let declined = st.agreed == Some(false);
             if !ui.said && !cancel() {
                 *lock(&ui.pending) = None;
@@ -677,13 +678,13 @@ mod tests {
     }
 
     impl Fake {
-        fn ready(sock: &Path) -> Self {
+        fn ready(door: &str) -> Self {
             let status = json!({
                 "BackendState": "Running",
                 "Self": {"UserID": 7, "DNSName": "box.tail1.ts.net."},
                 "User": {"7": {"LoginName": "me@x"}},
             });
-            let serve = json!({"Web": {"box.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": format!("unix:{}", sock.display())}}}}});
+            let serve = json!({"Web": {"box.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": door}}}}});
             let mut answers = HashMap::new();
             answers.insert("tailscale status --json".into(), ok(&status.to_string()));
             answers.insert("tailscale debug prefs".into(), ok(r#"{"OperatorUser":"me"}"#));
@@ -739,7 +740,7 @@ mod tests {
 
     #[test]
     fn ready_tailscale_publishes_and_names_the_owner() {
-        let sock = Path::new("/run/u/tabit-remote.sock");
+        let sock = "unix:/run/u/tabit-remote.sock";
         let r = Fake::ready(sock);
         let mut st = SetupState::new("me", false);
         let mut ui = Ui::default();
@@ -763,7 +764,7 @@ mod tests {
     fn a_broken_apt_source_does_not_stop_the_install() {
         // the script stops at `apt-get update` (another source is broken);
         // apt then installs from the Tailscale source the script added
-        let sock = Path::new("/s");
+        let sock = "unix:/s";
         let mut r = Fake::ready(sock);
         r.installed = false;
         r.answers.insert(script(), failed("E: The repository 'https://ppa.x/y jammy Release' does not have a Release file."));
@@ -780,7 +781,7 @@ mod tests {
 
     #[test]
     fn a_failed_install_says_how_to_find_the_broken_source() {
-        let sock = Path::new("/s");
+        let sock = "unix:/s";
         let mut r = Fake::ready(sock);
         r.installed = false;
         let e = "E: The repository 'http://deb.x all InRelease' is not signed.";
@@ -798,7 +799,7 @@ mod tests {
 
     #[test]
     fn declined_setup_stops_before_any_change() {
-        let sock = Path::new("/s");
+        let sock = "unix:/s";
         let mut r = Fake::ready(sock);
         r.installed = false;
         let mut st = SetupState::new("me", false);
@@ -817,7 +818,7 @@ mod tests {
 
     #[test]
     fn turned_off_after_prepare_publishes_nothing() {
-        let sock = Path::new("/s");
+        let sock = "unix:/s";
         let r = Fake::ready(sock);
         let mut st = SetupState::new("me", false);
         // nothing to set up, so prepare never looks; publish must not run

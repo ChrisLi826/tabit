@@ -533,6 +533,36 @@ right and the list of chats stays on the left. The address is `#p`.
   again, and nothing is overwritten.
 - It needs **Allow typing into tabs**, like the chats.
 
+## Other computers
+
+When tabit runs on more than one of your computers, and they are logged in to
+the **same Tailscale account**, each Tabit Chat shows the chats of all of them
+(tabit 3).
+
+- **The list** has a part for each computer. Its head says how many chats need
+  you (`!`) or have a new reply (`✓`); a tap folds it. The row of names above
+  shows one computer alone. With one computer the page looks as before.
+- **Open a chat** of another computer and use it as one of your own: read,
+  write, answer, send files (they go to that computer), stop, rename, close.
+- **A computer that is off** turns grey and says when it was seen last. One not
+  seen for 14 days is no longer shown.
+- New chats, groups, the Planner and the usage bars are those of the computer
+  whose page you opened.
+- **AI tabs can write to each other** across computers: a line that starts with
+  `@computer/tab:`, such as `@macbook-air/build: please test it`, is typed into
+  that tab, and its answer comes back the same way. As on one computer, they
+  stop after 6 messages without a word from you. Each message is a turn of the
+  other AI. Claude tabs are told the names of the tabs there (40 at most, about
+  ten tokens for each). When a tab is opened, closed or renamed on one computer,
+  every Claude tab on the others gets its whole list of names again with your
+  next message to it, as it does for a tab on the same computer.
+
+Only your own computers are asked: not a phone, not a tagged machine, not one
+that somebody shared with you. Each needs Settings › Remote on, with typing
+allowed. The other one can be an older tabit 3; to answer an AI tab it needs
+this version. Settings › On the computer › **Show the chats of my other
+computers** turns all of this off.
+
 ## Nearby
 
 **📡 Nearby** sends text and files to another tabit on the same LAN, and gets
