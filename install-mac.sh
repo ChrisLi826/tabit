@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install tabit on a Mac for the current user. install.sh starts this one.
-#   ./install.sh              tabit.app in ~/Applications, and the tabit command
+#   ./install.sh              tabit.app and tabit Desktop.app in ~/Applications,
+#                             and the tabit command
 #   ./install.sh --uninstall  remove them (settings, chats and the planner stay)
 # It needs an Apple Silicon Mac, macOS 15 and Homebrew (https://brew.sh),
 # which it offers to install.
@@ -9,19 +10,20 @@ cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo "This one is for a Mac: run ./install.sh" >&2; exit 1; }
 
 app="$HOME/Applications/tabit.app"
+desk="$HOME/Applications/tabit Desktop.app"
 share="$HOME/.local/share/tabit"
 bin="$HOME/.local/bin"
 pages="chat.html remote.html settings.js kb.html kb.js tabit_chrome.toml grok_status_hook.py
     tabit.svg tabit-app.svg tabit-remote.svg tabit-remote-app.svg"
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -rf "$app"
+    rm -rf "$app" "$desk"
     rm -f "$bin/tabit" "$bin/tabit-tabs" "$bin/tty_shim"
     # the chats, the planner and the AI accounts are in this folder too
     if cd "$share" 2> /dev/null; then
         # shellcheck disable=SC2086
         rm -f $pages grok_status_hook sudo_askpass source-dir
-        rm -rf ./agent-detection ./vendor "./tabit Desktop.app"
+        rm -rf ./agent-detection ./vendor
     fi
     echo "tabit removed; your chats and settings are still in $share and ~/.config/tabit"
     exit 0
@@ -142,7 +144,6 @@ codesign --force --sign - "$work/tabit.app"
 
 # the desktop view's own program. macOS ties what you allow it to this very
 # copy, so one of the same version stays as it is
-desk="$share/tabit Desktop.app"
 desk_version=$("$from/tabit_desktop" --version)
 if [ "$(defaults read "$desk/Contents/Info" CFBundleVersion 2> /dev/null)" != "$desk_version" ] ||
     ! codesign --verify --strict "$desk" 2> /dev/null; then

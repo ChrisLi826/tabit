@@ -36,7 +36,7 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 static STARTS: AtomicU64 = AtomicU64::new(0);
 
 fn app() -> PathBuf {
-    tabit_core::config::share_dir().join("tabit Desktop.app")
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Applications/tabit Desktop.app")
 }
 
 /// The program at the other end of the line.
@@ -165,7 +165,7 @@ pub fn why() -> Option<String> {
     }
     // a program is told "no" until it ends: the next look starts a new one
     drop_link(&l);
-    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and allow \"tabit Desktop\" in {what}. Then open this page again."))
+    Some(format!("macOS does not allow this yet. On the Mac, open System Settings > Privacy & Security and allow \"tabit Desktop\" (in the Applications folder of your home folder) in {what}. Then open this page again."))
 }
 
 /// The picture's size and the input method in use.

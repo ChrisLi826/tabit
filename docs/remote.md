@@ -203,7 +203,8 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   everything asked behind it; so is what was still waiting when you left
   the page. One that had already left the phone may still arrive: the page
   then tells you to look at the screen first.
-- **On a Mac** (a test for now) a small program of its own, **tabit Desktop**,
+- **On a Mac** (a test for now) a small program of its own, **tabit Desktop**
+  (in `~/Applications`, beside tabit),
   sees the screen and presses the keys. macOS must allow it once, in System
   Settings > Privacy & Security: **Screen Recording** for the picture, and for
   the input **Accessibility**, which macOS 27.3 calls **System & App Protection
