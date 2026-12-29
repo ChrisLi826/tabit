@@ -43,9 +43,9 @@ console.log("ok");
         src = _page()
         self.assertIn('${AI_NAMES[c] || "Claude"}</option>', src)
         # Grok gets no Claude logins to pick from
-        self.assertIn('cli === "claude" ? cfg?.accounts : []', src)
+        self.assertIn('cli === "claude" ? from?.accounts : []', src)
         self.assertIn('<select id="n-sess">', src)
-        self.assertIn('api("api/chats/sessions", { cli: cliOf(), cwd: $("n-cwd").value', src)
+        self.assertIn('api("api/chats/sessions" + at, { cli: cliOf(), cwd: $("n-cwd").value', src)
         self.assertIn('const go = $("n-sess").value ? { resume: $("n-sess").value } : {};', src)
 
 
