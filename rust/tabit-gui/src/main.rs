@@ -10,6 +10,8 @@ mod ai_sessions;
 mod app;
 mod bridge_impl;
 mod desk;
+#[cfg(target_os = "macos")]
+mod desk_mac;
 mod groups_ui;
 mod kb_setup;
 mod phone_setup;

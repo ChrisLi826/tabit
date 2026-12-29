@@ -10,6 +10,10 @@
 //! error, an argv or a file. Text with a character that has no key (Chinese,
 //! an emoji), and any shown text while a Chinese input method is on, is
 //! pasted instead: it is on the clipboard for a moment.
+//!
+//! On a Mac the picture and the input come from `desk_mac`; what changed on
+//! the screen and when to look is the same here.
+#![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 
 use crate::bridge_impl::GtkTabitBridge;
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
@@ -463,6 +467,11 @@ pub fn send(input: &DeskInput) -> Result<String, (u16, String)> {
 }
 
 fn send_now(input: &DeskInput) -> Result<String, (u16, String)> {
+    #[cfg(target_os = "macos")]
+    if !matches!(input, DeskInput::Tap { .. }) {
+        return crate::desk_mac::send(input);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let DeskInput::Type { text, hidden } = input {
         if !with_conn(|x, c| all_have_keys(x, c, text))? {
             return paste_text(text);
@@ -481,6 +490,8 @@ fn send_now(input: &DeskInput) -> Result<String, (u16, String)> {
             presses = n;
         }
         *last = (*count == 1 && *button == 1).then(|| (Instant::now(), *x, *y));
+        #[cfg(target_os = "macos")]
+        return crate::desk_mac::tap(*x, *y, *button, presses, *count > 1).map(|()| String::new());
     }
     with_conn(|x, c| {
         let out = match input {
@@ -649,6 +660,10 @@ extern "C" {
     fn gdk_window_get_width(win: *mut c_void) -> c_int;
     fn gdk_window_get_height(win: *mut c_void) -> c_int;
     fn gdk_pixbuf_get_from_window(win: *mut c_void, x: c_int, y: c_int, w: c_int, h: c_int) -> *mut c_void;
+    #[cfg(target_os = "macos")]
+    fn gdk_pixbuf_new(colors: c_int, alpha: c_int, bits: c_int, w: c_int, h: c_int) -> *mut c_void;
+    #[cfg(target_os = "macos")]
+    fn gdk_pixbuf_get_pixels(pb: *mut c_void) -> *mut u8;
     fn gdk_pixbuf_get_width(pb: *mut c_void) -> c_int;
     fn gdk_pixbuf_get_height(pb: *mut c_void) -> c_int;
     fn gdk_pixbuf_get_n_channels(pb: *mut c_void) -> c_int;
@@ -714,7 +729,23 @@ impl Pixbuf {
 
 const NO_PICTURE: &str = "could not read the screen";
 
+/// The main screen of a Mac. Any thread.
+#[cfg(target_os = "macos")]
+fn grab() -> Result<Pixbuf, String> {
+    let p = crate::desk_mac::grab()?;
+    let pb = Pixbuf::of(unsafe { gdk_pixbuf_new(0, 0, 8, p.w, p.h) }).ok_or(NO_PICTURE)?;
+    let row = p.w as usize * 3;
+    unsafe {
+        let (to, stride) = (gdk_pixbuf_get_pixels(pb.0), gdk_pixbuf_get_rowstride(pb.0) as usize);
+        for (y, line) in p.pixels.chunks_exact(row).enumerate() {
+            ptr::copy_nonoverlapping(line.as_ptr(), to.add(y * stride), row);
+        }
+    }
+    Ok(pb)
+}
+
 /// The whole screen in device pixels, whatever the window scale. GTK thread only.
+#[cfg(not(target_os = "macos"))]
 fn grab() -> Result<Pixbuf, String> {
     unsafe {
         let root = gdk_get_default_root_window();
@@ -824,6 +855,10 @@ fn wait_to_look(last: Instant, until: Instant) {
 
 /// The screen now, not yet kept.
 fn look() -> Result<Shot, (u16, String)> {
+    // on a Mac it takes 40 ms: not on the GTK thread
+    #[cfg(target_os = "macos")]
+    let pic = grab().map_err(|e| (503, e))?;
+    #[cfg(not(target_os = "macos"))]
     let pic = GtkTabitBridge::dispatch_on_idle(grab).and_then(|r| r).map_err(|e| (503, e))?;
     let n = eyes(|e| {
         e.used = Instant::now();

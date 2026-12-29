@@ -203,6 +203,12 @@ sign in again somewhere. It also needs **Allow typing into tabs**.
   everything asked behind it; so is what was still waiting when you left
   the page. One that had already left the phone may still arrive: the page
   then tells you to look at the screen first.
+- **On a Mac** (a test for now): macOS must allow tabit first, in System
+  Settings > Privacy & Security: **Screen Recording** for the picture and
+  **Accessibility** for the input. Restart tabit after that. What you allow
+  there counts for the programs in tabit's tabs too, AI agents as well. The
+  buttons send ⌘ in place of Ctrl. Text goes in without the clipboard, also
+  while a Chinese input method is on. Only the main screen shows.
 - The picture shows everything on the screen, also other programs' windows
   and a browser's own sign-in windows. The mouse pointer is not in it; a dot
   marks your last tap.

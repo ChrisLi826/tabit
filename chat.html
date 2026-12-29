@@ -3820,8 +3820,22 @@ function deskSize(w, h) {
 // the IME key is blue while an input method is on. Text is pasted then, so only a hidden one needs a word
 function deskImeIs(ime) { deskIme = ime && !String(ime).startsWith("xkb:") ? String(ime) : ""; $("dk-ime").classList.toggle("on", !!deskIme); }
 function deskImeHint() {
-  const say = deskIme && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
+  const say = deskIme && !deskMac && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
   if (say || $("dk-msg").className === "ime") deskSay(say, "ime");
+}
+// a Mac copies with ⌘C, in its terminals too: ⌘ in the place of Ctrl, and no Ctrl+Shift
+let deskMac = false;
+function deskKeysFor(mac) {
+  if (mac === deskMac) return;
+  deskMac = mac;
+  for (const b of document.querySelectorAll("#dk-keys button[data-m]")) {
+    b.dataset.pc ??= JSON.stringify([b.dataset.m, b.textContent, b.title]);
+    const [m, text, title] = JSON.parse(b.dataset.pc), shift = m.includes("shift");
+    b.dataset.m = mac ? "super" : m;
+    b.textContent = mac ? text.replace("Ctrl+", "⌘") : text;
+    b.title = mac ? title.replace("Ctrl+", "⌘") : title;
+    b.hidden = mac && shift;
+  }
 }
 async function openDesk() {
   if (wide.matches) {                      // the list stays beside it
@@ -3838,6 +3852,7 @@ async function openDesk() {
   if (!st) { location.hash = ""; return; }  // no Desktop on this server
   if (!st.ok) { deskSay(st.why || "The desktop is not available.", "err"); deskLive("off"); return; }
   deskSize(st.w, st.h);
+  deskKeysFor(st.mac === true);
   deskImeIs(st.ime); deskImeHint(); deskHere = st.here === true;
   deskRun = true; deskFrame();
 }
@@ -4122,14 +4137,15 @@ $("dk-area").addEventListener("mousedown", (e) => {
 $("dk-text").addEventListener("mousedown", () => deskPic(false));
 $("dk-text").addEventListener("blur", (e) => { if (document.activeElement !== e.target) deskPic(false); });     // not when only the window lost the focus
 function deskPcKey(e) {
-  if (e.isComposing || e.metaKey || deskHere || !deskRun) return;
+  if (e.isComposing || deskHere || !deskRun) return;
+  if (e.metaKey && !(deskMac && /^[acvxz]$/i.test(e.key))) return;       // the browser's own: ⌘R, ⌘W ...
   const altGr = e.getModifierState("AltGraph"), box = e.currentTarget === $("dk-text");
-  if (e.key.length === 1 && (altGr || !(e.ctrlKey || e.altKey)) || e.key === "Process") { if (!box) { deskKeys(true); $("dk-text").focus(); deskPic(true); } return; }
+  if (e.key.length === 1 && (altGr || !(e.ctrlKey || e.altKey || e.metaKey)) || e.key === "Process") { if (!box) { deskKeys(true); $("dk-text").focus(); deskPic(true); } return; }
   const key = DESK_KEYS[e.key] || (/^[ -~]$/.test(e.key) ? e.key.toLowerCase() : "");
   if (!key) return;
   e.preventDefault();
   if (e.repeat && (deskPending || key === "enter")) return;       // a held key goes as fast as the line allows; Enter once
-  deskKey(key, [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift"].filter(Boolean));
+  deskKey(key, [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean));
 }
 $("dk-area").addEventListener("keydown", deskPcKey);
 const deskPressed = (id) => $(id).getAttribute("aria-pressed") === "true";

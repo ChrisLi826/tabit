@@ -603,7 +603,7 @@ impl AppRouter {
             let (w, h, ime) = if why.is_none() { self.bridge.desk_info() } else { (0, 0, String::new()) };
             writer.send_json(
                 200,
-                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime, "here": from_here(req) }),
+                &json!({ "ok": why.is_none(), "why": why.unwrap_or_default(), "w": w, "h": h, "ime": ime, "here": from_here(req), "mac": cfg!(target_os = "macos") }),
             );
             return;
         }
