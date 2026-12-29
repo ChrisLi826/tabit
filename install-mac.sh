@@ -9,7 +9,6 @@ cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo "This one is for a Mac: run ./install.sh" >&2; exit 1; }
 
 app="$HOME/Applications/tabit.app"
-desk="Contents/Helpers/tabit Desktop.app"
 share="$HOME/.local/share/tabit"
 bin="$HOME/.local/bin"
 pages="chat.html remote.html settings.js kb.html kb.js tabit_chrome.toml grok_status_hook.py
@@ -77,7 +76,7 @@ fi
 
 # the programs: beside this script (a release), or built here
 from=.
-if ! file ./tabit 2> /dev/null | grep -q Mach-O; then
+if [ ! -d ./tabit.app ]; then
     from=rust/target/release
     if ! file $from/tabit 2> /dev/null | grep -q Mach-O; then
         command -v cargo > /dev/null || PATH="$HOME/.cargo/bin:$PATH"
@@ -91,9 +90,8 @@ fi
 if [ $from = . ]; then
     # a browser marks what it saves, and a Mac does not start a marked
     # program that has no paid Apple signature: you ran this to install it
-    xattr -d com.apple.quarantine tabit tty_shim tabit-tabs grok_status_hook sudo_askpass 2> /dev/null || true
+    xattr -d com.apple.quarantine tty_shim tabit-tabs grok_status_hook sudo_askpass 2> /dev/null || true
 fi
-version=$("$from/tabit" --version | sed -n 's/^tabit v\([0-9.]*\).*/\1/p')
 
 mkdir -p "$bin" "$share" "$HOME/Applications"
 work=$(mktemp -d)
@@ -113,51 +111,16 @@ if [ -d "$old" ]; then
     [ -d "$app" ] || mv "$old" "$app"
     rm -rf "$old"
 fi
-new="$work/tabit.app/Contents"
-mkdir -p "$new/MacOS" "$new/Resources" "$work/tabit.iconset"
-install -m 755 "$from/tabit" "$new/MacOS/tabit"
-for s in 16 32 128 256 512; do
-    rsvg-convert -w $s -h $s tabit.svg -o "$work/tabit.iconset/icon_${s}x$s.png"
-    rsvg-convert -w $((s * 2)) -h $((s * 2)) tabit.svg -o "$work/tabit.iconset/icon_${s}x$s@2x.png"
-done
-iconutil -c icns -o "$new/Resources/tabit.icns" "$work/tabit.iconset"
-cat > "$new/Info.plist" << PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleName</key><string>tabit</string>
-    <key>CFBundleIdentifier</key><string>io.github.chrisli826.tabit</string>
-    <key>CFBundleExecutable</key><string>tabit</string>
-    <key>CFBundleIconFile</key><string>tabit</string>
-    <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>$version</string>
-    <key>LSMinimumSystemVersion</key><string>15.0</string>
-    <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
-# the desktop view's own program goes inside. It was signed when it was packed:
-# what you allow it in macOS counts for that signature. One of the same
-# version is taken over from the tabit that is here
-desk_version() { defaults read "$1/Contents/Info" CFBundleVersion 2> /dev/null; }
+# it was signed when it was packed: what you allow tabit in macOS counts for
+# that signature, so it must stay as it is
 if [ $from = . ]; then
-    want=$(desk_version "$PWD/tabit Desktop.app")
+    cp -R tabit.app "$work/tabit.app"
 else
-    want=$("$from/tabit_desktop" --version)
-fi
-mkdir -p "$new/Helpers"
-if [ "$(desk_version "$app/$desk")" = "$want" ] && codesign --verify --strict "$app/$desk" 2> /dev/null; then
-    cp -R "$app/$desk" "$work/tabit.app/$desk"
-elif [ $from = . ]; then
-    cp -R "tabit Desktop.app" "$work/tabit.app/$desk"
-else
-    bash scripts/mac-desktop-app.sh "$work/tabit.app/$desk"
+    bash scripts/mac-app.sh "$work/tabit.app"
 fi
 xattr -cr "$work/tabit.app"
-codesign --verify --strict "$work/tabit.app/$desk"
-codesign --force --sign - "$work/tabit.app"
+codesign --verify --strict "$work/tabit.app"
+version=$(defaults read "$work/tabit.app/Contents/Info" CFBundleShortVersionString)
 
 [ ! -d "$app" ] || mv "$app" "$old"
 mv "$work/tabit.app" "$app"

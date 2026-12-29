@@ -4088,7 +4088,7 @@ function deskClick(p, button, count) {
   m.classList.toggle("r", button === 3); m.classList.add("on");
   clearTimeout(deskMarkT); deskMarkT = setTimeout(() => m.classList.remove("on"), 1000);
   deskPost("tap", { x: p.x, y: p.y, button, count }).then((out) => {
-    if (out && out.via === "no-dock") deskSay("macOS does not let tabit Desktop look for the Dock's icons: a tap on the Dock may open the one beside it.", "warn");
+    if (out && out.via === "no-dock") deskSay("macOS does not let tabit look for the Dock's icons: a tap on the Dock may open the one beside it.", "warn");
   });
 }
 // a tap clicks at once, a second quick one makes it a double click (the server knows the first was

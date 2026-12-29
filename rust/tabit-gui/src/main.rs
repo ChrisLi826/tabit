@@ -689,6 +689,11 @@ fn main() -> ExitCode {
     // before any thread starts: set_var is not safe beside other threads
     ensure_user_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "--desk-allowed") {
+        desk_mac::say_allowed();
+        return ExitCode::SUCCESS;
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("tabit v{} (native Rust GTK3+VTE)", tabit_core::version::APP_VERSION);
         return ExitCode::SUCCESS;

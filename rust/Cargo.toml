@@ -10,7 +10,6 @@ members = [
     "tabit-server",
     "tabit-gui",
     "sudo_askpass",
-    "tabit_desktop",
 ]
 
 [workspace.package]
