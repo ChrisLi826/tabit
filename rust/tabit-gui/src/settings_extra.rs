@@ -7,7 +7,7 @@
 use libc::c_void;
 use serde_json::{json, Map, Value};
 use std::path::Path;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tabit_core::config::{config_dir, load_settings, share_dir};
@@ -381,7 +381,7 @@ pub fn ok_to_clean(dlg: *mut c_void, saved: &Map<String, Value>, now: &Map<Strin
 /// "Start tabit when I log in": a desktop entry of its own name, as
 /// install.sh deletes `autostart/tabit.desktop` (left by tabit 1). The file
 /// is the setting: the desktop's own tool can switch it off too.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn autostart_file() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
