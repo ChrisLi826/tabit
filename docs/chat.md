@@ -552,8 +552,10 @@ the **same Tailscale account**, each Tabit Chat shows the chats of all of them
   `@computer/tab:`, such as `@macbook-air/build: please test it`, is typed into
   that tab, and its answer comes back the same way. As on one computer, they
   stop after 6 messages without a word from you. Each message is a turn of the
-  other AI. Claude tabs are told the names of the tabs there, about ten tokens
-  for each, again only when the names change.
+  other AI. Claude tabs are told the names of the tabs there (40 at most, about
+  ten tokens for each). When a tab is opened, closed or renamed on one computer,
+  every Claude tab on the others gets its whole list of names again with your
+  next message to it, as it does for a tab on the same computer.
 
 Only your own computers are asked: not a phone, not a tagged machine, not one
 that somebody shared with you. Each needs Settings › Remote on, with typing

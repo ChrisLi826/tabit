@@ -43,6 +43,8 @@ const TRY: Duration = Duration::from_secs(300);
 const LOST: u32 = 2;
 /// A computer not seen for this long is no longer shown.
 const FORGET_S: f64 = 14.0 * 86400.0;
+/// Seconds without a word on a live stream before it is given up.
+const STALL_S: &str = "25";
 /// The most one answer may hold (the biggest file a tabit gives out).
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 
@@ -134,10 +136,15 @@ impl Wire for Curl {
         let mut c = Command::new("curl");
         // -N: a live stream comes line by line. HTTP/1.1 has a head that is
         // easy to read, and no "100 Continue" before it without Expect
-        c.args(["-q", "-s", "-N", "-i", "--http1.1", "--noproxy", "*", "--connect-timeout", "5", "-H", "Expect:", "-X", ask.method]);
-        if let Some(s) = ask.seconds {
-            c.args(["--max-time", &s.to_string()]);
-        }
+        // -g: an address is taken as it is, [ ] and { } too
+        c.args(["-q", "-g", "-s", "-N", "-i", "--http1.1", "--noproxy", "*", "--connect-timeout", "5", "-H", "Expect:", "-X", ask.method]);
+        match ask.seconds {
+            Some(s) => c.args(["--max-time", &s.to_string()]),
+            // a live stream says "alive" every 10 seconds. One that says
+            // nothing at all is a computer that went to sleep: end it, and
+            // the page sees that and tries again
+            None => c.args(["--speed-limit", "1", "--speed-time", STALL_S]),
+        };
         for (k, v) in &ask.headers {
             c.args(["-H", &format!("{k}: {v}")]);
         }
