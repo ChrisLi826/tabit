@@ -546,6 +546,9 @@ the **same Tailscale account**, each Tabit Chat shows the chats of all of them
   shows one computer alone. With one computer the page looks as before.
 - **Open a chat** of another computer and use it as one of your own: read,
   write, answer, send files (they go to that computer), stop, rename, close.
+- **Its desktop**: when the desktop view is on there (its own Settings ›
+  Remote), the head of its part has a screen button. It shows that computer's
+  screen, to click and type on, through the computer whose page you opened.
 - **A computer that is off** turns grey and says when it was seen last. One not
   seen for 14 days is no longer shown.
 - New chats, groups, the Planner and the usage bars are those of the computer

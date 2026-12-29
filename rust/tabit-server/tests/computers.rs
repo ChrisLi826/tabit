@@ -138,7 +138,7 @@ fn look(t: &Box_, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
 }
 
 fn status(online: bool) -> Value {
-    let mac = json!({ "UserID": 7, "HostName": "Ann's Mac", "DNSName": "mac.t.ts.net.", "OS": "macOS", "Online": online });
+    let mac = json!({ "UserID": 7, "HostName": "Ann's Mac", "DNSName": "mac.t.ts.net.", "OS": "macOS", "Online": online, "TailscaleIPs": ["100.64.0.9", "fd7a::9"] });
     json!({ "Self": { "UserID": 7, "HostName": "desk", "DNSName": "desk.t.ts.net." }, "Peer": { "a": mac } })
 }
 
@@ -221,6 +221,46 @@ fn files_go_to_the_computer_of_the_chat() {
     assert_eq!((s, b.as_slice()), (200, &b"<script>1</script>"[..]));
     let csp = h.iter().find(|(k, _)| k == "content-security-policy").map(|(_, v)| v.as_str()).unwrap_or("");
     assert!(csp.contains("sandbox"), "{h:?}");
+    done([desk, mac]);
+}
+
+#[test]
+fn the_screen_of_the_other_computer_is_seen_and_used_from_here() {
+    let (desk, mac, _wire) = pair("desk");
+    look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
+    // off there: it says why, and nothing is clicked
+    assert_eq!(get(&desk, "/api/desk/state?pc=mac").1["ok"], false);
+    assert_eq!(post(&desk, "/api/desk/tap?pc=mac", json!({ "x": 0.5, "y": 0.5 })).0, 403);
+    *mac.bridge.desk_why.lock().unwrap() = None;
+    let v = get(&desk, "/api/desk/state?pc=mac").1;
+    assert_eq!((&v["ok"], &v["here"]), (&json!(true), &json!(false)), "{v}");
+    assert_eq!(get(&desk, "/api/desk/state").1["ok"], false, "our own is still off");
+
+    // the picture comes as it is there, also to a page that takes gzip
+    let (s, h, b) = ask(&desk, "GET", "/api/desk/live?have=&wait=0&pc=mac", "Accept-Encoding: gzip\r\n", b"");
+    let head = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    assert_eq!(s, 200);
+    assert!(head("x-desk-id").is_some() && head("x-desk-size").is_some() && head("content-encoding").is_none(), "{h:?}");
+    let bytes: usize = head("x-desk-parts").unwrap().split(';').map(|p| p.rsplit(',').next().unwrap().parse::<usize>().unwrap()).sum();
+    assert_eq!(bytes, b.len());
+
+    let (s, e) = post(&desk, "/api/desk/tap?pc=mac", json!({ "x": 0.5, "y": 0.5 }));
+    assert_eq!(s, 200, "{e}");
+    assert_eq!((mac.bridge.desk_inputs.lock().unwrap().len(), desk.bridge.desk_inputs.lock().unwrap().len()), (1, 0));
+    // a page of another site may not click there
+    assert_eq!(ask(&desk, "POST", "/api/desk/tap?pc=mac", "Content-Type: application/json\r\n", br#"{"x":0.5,"y":0.5}"#).0, 403);
+    assert_eq!(mac.bridge.desk_inputs.lock().unwrap().len(), 1);
+
+    // our page, open on the mac itself, asks for the mac's screen
+    let from = |ip: &str| {
+        let mut s = UnixStream::connect(desk.base.join("r.sock")).unwrap();
+        s.write_all(format!("GET /api/desk/state?pc=mac HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: {OWNER}\r\nX-Forwarded-For: {ip}\r\n\r\n").as_bytes()).unwrap();
+        let (mut out, a) = (Vec::new(), Answer::read(s).unwrap());
+        let mut body = a.body;
+        body.read_to_end(&mut out).unwrap();
+        serde_json::from_slice::<Value>(&out).unwrap()["here"].clone()
+    };
+    assert_eq!((from("100.64.0.9"), from("fd7a::9"), from("100.64.0.8")), (json!(true), json!(true), json!(false)));
     done([desk, mac]);
 }
 

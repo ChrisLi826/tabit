@@ -168,6 +168,8 @@ struct Pc {
     name: String,
     host: String,
     os: String,
+    /// Its addresses in Tailscale.
+    ips: Vec<String>,
     /// Tailscale sees it.
     up: bool,
     /// A tabit answered there, now or before.
@@ -251,6 +253,16 @@ fn own_computers(st: &Value) -> ((String, String), Vec<(String, String, String, 
     ((my_id, my_name), out)
 }
 
+/// The addresses of the computer `host` in `tailscale status --json`.
+fn ips_of(st: &Value, host: &str) -> Vec<String> {
+    let peers = st.get("Peer").and_then(Value::as_object).into_iter().flat_map(|m| m.values());
+    peers
+        .filter(|p| p.get("DNSName").and_then(Value::as_str).is_some_and(|d| d.trim_end_matches('.') == host))
+        .flat_map(|p| p.get("TailscaleIPs").and_then(Value::as_array).into_iter().flatten())
+        .filter_map(|ip| ip.as_str().map(str::to_string))
+        .collect()
+}
+
 /// The other computer's list as ours: its name in front of every id that a
 /// page sends back. Its groups and its usage stay with it.
 fn ours(mut data: Value, pc: &str) -> Value {
@@ -302,7 +314,7 @@ pub fn elsewhere(req: &HttpRequest) -> Option<(String, String)> {
             let rest: String = rest.iter().map(|p| format!("/{p}")).collect();
             Some((pc.to_string(), with(format!("/api/{kind}/{}{rest}", pct_encode(id)), query)))
         }
-        ["api", "file" | "upload"] => {
+        ["api", "file" | "upload"] | ["api", "desk", _] => {
             let pc = parse_query(query).remove("pc").filter(|p| !p.is_empty())?;
             let kept: Vec<&str> = query.split('&').filter(|kv| kv.split('=').next() != Some("pc")).collect();
             Some((pc, with(path, &kept.join("&"))))
@@ -442,6 +454,7 @@ impl Computers {
         st.pcs.values_mut().for_each(|p| p.up = false);
         for (id, name, host, os, up) in found {
             let p = st.pcs.entry(id).or_default();
+            p.ips = status.as_ref().map(|s| ips_of(s, &host)).unwrap_or_default();
             (p.name, p.host, p.os, p.up) = (name, host, os, up);
         }
     }
@@ -511,8 +524,8 @@ impl Computers {
 
     /// Pass a page's request on to the computer `pc` and its answer back.
     pub fn pass_on(self: &Arc<Self>, pc: &str, target: &str, req: &HttpRequest, writer: &mut StreamWriter, streams: &StreamRegistry, stop: &AtomicBool) {
-        let known = self.st().pcs.get(pc).filter(|p| p.tabit).map(|p| (p.host.clone(), p.name.clone(), p.on()));
-        let Some((host, name, on)) = known else {
+        let known = self.st().pcs.get(pc).filter(|p| p.tabit).map(|p| (p.host.clone(), p.name.clone(), p.on(), p.ips.clone()));
+        let Some((host, name, on, ips)) = known else {
             writer.send_json(404, &json!({ "error": "no such computer" }));
             return;
         };
@@ -522,6 +535,7 @@ impl Computers {
         }
         let (path, _) = split_target(target);
         let live = req.method == "GET" && path.ends_with("/events");
+        let desk = path.starts_with("/api/desk/");
         let mut headers = vec![(HOP, "1".to_string())];
         if req.method == "POST" {
             headers.push(("X-Tabit", "1".into()));
@@ -535,10 +549,12 @@ impl Computers {
         let seconds = match (live, path.as_str()) {
             (true, _) => None,
             (_, "/api/upload" | "/api/file") => Some(300),
+            // a click must not land late: the page gives up after 8 seconds
+            _ if desk && req.method == "POST" => Some(7),
             _ => Some(30),
         };
         let got = self.wire.ask(&host, &Ask { method: &req.method, target, headers, body: &req.body, seconds });
-        if req.method == "POST" {
+        if req.method == "POST" && !desk {
             // its list has changed, most likely: the next look asks for it
             if let Some(p) = self.st().pcs.get_mut(pc) {
                 p.asked = None;
@@ -559,7 +575,7 @@ impl Computers {
         }
         let status = answer.status;
         // how a file may be shown (a page from it must not act as tabit's own)
-        let kept = ["content-disposition", "content-security-policy", "x-frame-options", "x-content-type-options", "cache-control"];
+        let kept = ["content-disposition", "content-security-policy", "x-frame-options", "x-content-type-options", "cache-control", "x-desk-id", "x-desk-size", "x-desk-parts", "x-desk-hash"];
         let extra_headers = answer.headers.iter().filter(|(k, _)| kept.contains(&k.as_str())).cloned().collect();
         let Some(body) = answer.all() else {
             writer.send_json(502, &json!({ "error": format!("the answer of {name} was cut off") }));
@@ -567,12 +583,25 @@ impl Computers {
         };
         if ctype.starts_with("application/json") {
             match serde_json::from_slice::<Value>(&body) {
-                Ok(v) => writer.send_json(status, &v),
+                Ok(mut v) => {
+                    // it only sees that we ask: a page open on that very
+                    // computer would click on itself
+                    let from = req.header("X-Forwarded-For").and_then(|f| f.rsplit(',').next()).map(str::trim);
+                    if path == "/api/desk/state" && from.is_some_and(|f| ips.iter().any(|ip| ip == f)) {
+                        v["here"] = json!(true);
+                    }
+                    writer.send_json(status, &v);
+                }
                 Err(_) => writer.send_json(502, &json!({ "error": format!("the answer of {name} was cut off") })),
             }
             return;
         }
-        writer.send_with_meta(ResponseMeta { status, ctype, extra_headers, body });
+        let meta = ResponseMeta { status, ctype, extra_headers, body };
+        if desk {
+            writer.send_payload(&meta, &meta.body, false); // JPEG is packed already
+        } else {
+            writer.send_with_meta(meta);
+        }
     }
 }
 
@@ -610,7 +639,9 @@ mod tests {
         assert_eq!(to("/api/chat-groups/mac~g1").as_deref(), Some("mac /api/chat-groups/g1"));
         assert_eq!(to("/api/file?path=%2Fa%20b&pc=mac&render=1").as_deref(), Some("mac /api/file?path=%2Fa%20b&render=1"));
         assert_eq!(to("/api/upload?name=x~y.png&pc=mac").as_deref(), Some("mac /api/upload?name=x~y.png"));
-        for t in ["/api/chats", "/api/chats/3f/events", "/api/file?path=~/a", "/api/file?path=a&pc=", "/api/admin/mac~x", "/api/kb/mac~x", "/api/desk/mac~x", "/mac~x", "/"] {
+        assert_eq!(to("/api/desk/live?have=a.1&wait=10000&pc=mac").as_deref(), Some("mac /api/desk/live?have=a.1&wait=10000"));
+        assert_eq!(to("/api/desk/tap?pc=mac").as_deref(), Some("mac /api/desk/tap"));
+        for t in ["/api/desk/state", "/api/chats", "/api/chats/3f/events", "/api/file?path=~/a", "/api/file?path=a&pc=", "/api/admin/mac~x", "/api/kb/mac~x", "/api/desk/mac~x", "/mac~x", "/"] {
             assert_eq!(to(t), None, "{t}");
         }
     }
