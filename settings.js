@@ -80,7 +80,23 @@ function settingsMsg(text, err) {
   const m = $("smsg");
   if (m) { m.textContent = text || ""; m.className = err ? "err" : "smsg"; }
 }
+// what an account button could not do, and where to say so: right under that
+// row, for the end of the sheet is out of sight there
+let refused = null;
+const acctLine = (c, n) => [...$("sbody").querySelectorAll(".slogin")].find((b) => b.dataset.c === c && b.dataset.n === n)?.closest(".acct");
+function showRefused() {
+  if (!refused) return;
+  const line = refused.at();
+  if (!line) { settingsMsg(refused.text, true); return; }
+  const m = document.createElement("div");
+  m.className = "err"; m.setAttribute("role", "alert"); m.textContent = refused.text;
+  m.style.cssText = "border-top:0;min-height:0;padding-top:0;scroll-margin:90px 0";   // part of its row; clear of Close
+  line.after(m);
+  if (!refused.seen) m.scrollIntoView({ block: "nearest" });   // once: a page that asks again must not jump
+  refused.seen = true;
+}
 window.openTabitSettings = (sheet, close) => {
+  refused = null;
   sheet(`<h3>Settings</h3><div class="shead">Text size (this browser)</div><div class="sgrp"><div class="tsize" id="sfs">${sizeChips()}</div></div>
     <div id="sbody" class="dim">Loading…</div><div id="smsg" class="smsg"></div>
     <div class="row"><button id="sclose" type="button">Close</button></div>`);
@@ -187,10 +203,15 @@ async function drawSettings() {
     (host ? group("On the computer", host) : "") +
     ("remote_files" in st.settings ? group(`What the phone may do${st.here ? "" : " (change it on the computer)"}`, checks(HERE_LABELS, !st.here)) : "") +
     group(`tabit ${esc(st.version)}`, upd) + `<div class="row"><button id="srestart">Restart tabit</button></div>`;
-  const run = async (fn) => {
-    try { await fn(); settingsMsg(""); } catch (e) { settingsMsg(e.message || String(e), true); }
+  const run = async (fn, at) => {
+    refused = null;
+    try { await fn(); settingsMsg(""); } catch (e) {
+      const text = e.message || String(e);
+      if (at) { refused = { at, text }; settingsMsg(""); } else settingsMsg(text, true);
+    }
     drawSettings();
   };
+  showRefused();
   for (const c of $("sbody").querySelectorAll("[data-k]")) c.onchange = async () => {
     const tick = c.type === "checkbox";
     try { await admin("set", { [c.dataset.k]: tick ? c.checked : c.value }); settingsMsg("saved"); }
@@ -233,12 +254,12 @@ async function drawSettings() {
       drawSettings();
     };
   }
-  for (const b of $("sbody").querySelectorAll(".slogin")) b.onclick = () => run(() => admin("login-start", { cli: b.dataset.c, name: b.dataset.n }));
+  for (const b of $("sbody").querySelectorAll(".slogin")) b.onclick = () => run(() => admin("login-start", { cli: b.dataset.c, name: b.dataset.n }), () => acctLine(b.dataset.c, b.dataset.n));
   for (const b of $("sbody").querySelectorAll(".sdel")) b.onclick = () => {
     if (!confirm(`Remove the ${PROG[b.dataset.c] || b.dataset.c} account “${b.dataset.n}”?\n\nThis computer forgets its login. Conversations and settings stay: they are shared.`)) return;
-    run(() => admin("account-remove", { cli: b.dataset.c, name: b.dataset.n }));
+    run(() => admin("account-remove", { cli: b.dataset.c, name: b.dataset.n }), () => acctLine(b.dataset.c, b.dataset.n));
   };
-  $("saddacct").onclick = () => run(() => admin("account-add", { cli: $("snewcli") ? $("snewcli").value : "claude", name: $("snewacct").value.trim() }));
+  $("saddacct").onclick = () => run(() => admin("account-add", { cli: $("snewcli") ? $("snewcli").value : "claude", name: $("snewacct").value.trim() }), () => $("saddacct")?.closest(".pathline"));
   if ($("scodego")) $("scodego").onclick = () => run(() => admin("login-code", { code: $("scode").value.trim() }));
   if ($("supchan")) $("supchan").onchange = async () => {
     const val = $("supchan").value;
