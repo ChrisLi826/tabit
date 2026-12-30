@@ -1,9 +1,10 @@
 //! Record Log: what a terminal tab prints, kept in a text file.
 //!
-//! Right-click a tab or its terminal, Record Log. The file holds what the
-//! tab showed already, then each finished line with its time. It is in
-//! `~/tabit-logs`, only its owner can read it, and there is a new one each
-//! day and after `MAX_BYTES`. No file is ever deleted by tabit.
+//! Right-click a tab or its terminal, Record Log…: a small dialog asks for the
+//! file, its folder, and whether each line gets its time. The file holds what
+//! the tab showed already, then each finished line. A new file is one only
+//! its owner can read; after `MAX_BYTES` the next one follows. tabit never
+//! deletes one.
 //!
 //! The lines are made from the bytes the program sends (`tabit_core::lines`),
 //! never from the screen: what the screen shows does not say what was
@@ -46,9 +47,8 @@ const MISSING: &str = "some lines may be missing here";
 /// So many last lines tell the place in what tmux still holds.
 const SAME: usize = 5;
 
-pub fn log_dir() -> PathBuf {
-    PathBuf::from(crate::session::expand_tilde("~/tabit-logs"))
-}
+/// Where logs go until the user picks another folder.
+const FOLDER: &str = "~/tabit-logs";
 
 /// The local time: (date, time to the second, milliseconds).
 fn now() -> (String, String, u32) {
@@ -70,9 +70,32 @@ fn file_stem(label: &str) -> String {
     if s.is_empty() { "terminal".into() } else { s }
 }
 
+/// The file name that is offered.
+fn name_for(label: &str) -> String {
+    let (day, time, _) = now();
+    format!("{}_{day}_{}.log", file_stem(label), time.replace(':', ""))
+}
+
+/// The file the dialog asks for, or what is wrong with it.
+fn chosen(name: &str, typed: &str) -> Result<PathBuf, &'static str> {
+    let (name, folder) = (name.trim(), crate::session::expand_tilde(typed.trim()));
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("Give the file a name.");
+    }
+    if name.contains('/') {
+        return Err("A file name has no / in it. The folder has a field of its own.");
+    }
+    if typed.trim().is_empty() || !folder.starts_with('/') {
+        return Err("Give the whole path of the folder: it begins with / or ~/");
+    }
+    // as other programs do it: a name without an ending gets one
+    let name = if name.trim_start_matches('.').contains('.') { name.to_string() } else { format!("{name}.log") };
+    Ok(Path::new(&folder).join(name))
+}
+
 struct LogFile {
-    dir: PathBuf,
-    label: String,
+    /// The file that was asked for; `path` is a later one once it is full.
+    first: PathBuf,
     path: PathBuf,
     file: File,
     day: String,
@@ -83,49 +106,59 @@ struct LogFile {
     check: u64,
     /// The time at the start of each line.
     times: bool,
+    /// It was not there before.
+    made: bool,
 }
 
 impl LogFile {
-    fn create(dir: &Path, label: &str, times: bool) -> io::Result<Self> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    /// Write to `path`; at its end, when there is one.
+    fn open(path: &Path, times: bool) -> io::Result<Self> {
+        if let Some(dir) = path.parent() {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        }
+        let there = fs::metadata(path).ok();
+        if there.as_ref().is_some_and(|m| !m.is_file()) {
+            return Err(io::Error::other("this is not a file"));
+        }
+        let file = OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+        Ok(LogFile {
+            first: path.into(),
+            path: path.into(),
+            file,
+            day: now().0,
+            bytes: there.as_ref().map_or(0, |m| m.len()),
+            files: 1,
+            check: 0,
+            times,
+            made: there.is_none(),
+        })
+    }
+
+    /// The same, with a line that says what it is.
+    fn begin(path: &Path, label: &str, times: bool) -> io::Result<Self> {
+        let mut log = LogFile::open(path, times)?;
         let (day, time, _) = now();
-        let base = format!("{}_{day}_{}", file_stem(label), time.replace(':', ""));
-        let mut n = 1;
-        let (path, file) = loop {
-            let path = dir.join(if n == 1 { format!("{base}.log") } else { format!("{base}_{n}.log") });
-            match OpenOptions::new().append(true).create_new(true).mode(0o600).open(&path) {
-                Ok(f) => break (path, f),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-                Err(e) => return Err(e),
-            }
-        };
-        let mut log = LogFile { dir: dir.into(), label: label.into(), path, file, day: day.clone(), bytes: 0, files: 1, check: 0, times };
-        log.put(&format!("# {} \u{2014} {day} {time}\n", label.replace(char::is_control, " ")))?;
+        let gap = if log.bytes > 0 { "\n" } else { "" };
+        log.put(&format!("{gap}# {} \u{2014} {day} {time}\n", label.replace(char::is_control, " ")))?;
         Ok(log)
     }
 
-    /// Go on in `path` if it is of today, else in a new file. Also gives
-    /// the last lines there, without their times.
-    fn reopen(path: &Path, dir: &Path, label: &str, times: bool) -> io::Result<(Self, Vec<String>)> {
-        let last = last_lines(path).unwrap_or_default();
-        let (day, ..) = now();
-        let meta = fs::metadata(path);
-        let same_day = path.file_name().is_some_and(|n| n.to_string_lossy().contains(&format!("_{day}_")));
-        let log = match (same_day, meta) {
-            (true, Ok(m)) if m.is_file() && m.len() < MAX_BYTES => LogFile {
-                dir: dir.into(),
-                label: label.into(),
-                path: path.into(),
-                file: OpenOptions::new().append(true).open(path)?,
-                day,
-                bytes: m.len(),
-                files: 1,
-                check: 0,
-                times,
-            },
-            _ => LogFile::create(dir, label, times)?,
-        };
-        Ok((log, last))
+    /// The file after a full one: `boot.log`, then `boot_2.log`.
+    fn next(&mut self) -> io::Result<()> {
+        let stem = self.first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let end = self.first.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        for n in 2..10_000 {
+            let path = self.first.with_file_name(format!("{stem}_{n}{end}"));
+            match OpenOptions::new().append(true).create_new(true).mode(0o600).open(&path) {
+                Ok(file) => {
+                    (self.path, self.file, self.bytes, self.files) = (path, file, 0, self.files + 1);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("there are too many files of this name"))
     }
 
     fn put(&mut self, text: &str) -> io::Result<()> {
@@ -134,14 +167,16 @@ impl LogFile {
         let there = fs::metadata(&self.path).ok().map(|m| (m.dev(), m.ino()));
         let ours = self.file.metadata().ok().map(|m| (m.dev(), m.ino()));
         if there != ours {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
+            if let Some(dir) = self.path.parent() {
+                fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            }
             self.file = OpenOptions::new().append(true).create(true).mode(0o600).open(&self.path)?;
         }
         let len = text.len() as u64;
         self.check = self.check.saturating_sub(len);
         if self.check == 0 {
             self.check = 1_000_000;
-            if free_space(&self.dir).is_some_and(|free| free < KEEP_FREE) {
+            if free_space(&self.path).is_some_and(|free| free < KEEP_FREE) {
                 return Err(io::Error::other("the disk is nearly full"));
             }
         }
@@ -155,12 +190,16 @@ impl LogFile {
             return Ok(());
         }
         let (day, time, ms) = now();
-        if day != self.day || self.bytes >= MAX_BYTES {
-            let files = if day == self.day { self.files + 1 } else { 1 };
-            if files > MAX_FILES {
+        if day != self.day {
+            // the lines have only the time of day
+            (self.day, self.files) = (day, 1);
+            self.mark("a new day")?;
+        }
+        if self.bytes >= MAX_BYTES {
+            if self.files >= MAX_FILES {
                 return Err(io::Error::other(format!("{MAX_FILES} full files today are enough")));
             }
-            *self = LogFile { files, ..LogFile::create(&self.dir, &self.label, self.times)? };
+            self.next()?;
         }
         let head = if self.times { format!("[{time}.{ms:03}] ") } else { String::new() };
         self.put(&lines.iter().map(|l| format!("{head}{l}\n")).collect::<String>())
@@ -176,13 +215,13 @@ impl LogFile {
 
     /// A line of tabit's own.
     fn mark(&mut self, what: &str) -> io::Result<()> {
-        let (_, time, _) = now();
-        self.put(&format!("# --- {what} {time} ---\n"))
+        let (day, time, _) = now();
+        self.put(&format!("# --- {what} {day} {time} ---\n"))
     }
 }
 
-fn free_space(dir: &Path) -> Option<u64> {
-    let c = std::ffi::CString::new(dir.to_string_lossy().as_bytes()).ok()?;
+fn free_space(at: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(at.to_string_lossy().as_bytes()).ok()?;
     let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
     #[allow(clippy::unnecessary_cast)] // u32 on a Mac
     (unsafe { libc::statvfs(c.as_ptr(), &mut v) } == 0).then(|| v.f_bavail as u64 * v.f_frsize as u64)
@@ -529,8 +568,14 @@ fn saved_open(saved: &SavedTab) -> bool {
     saved.extra.get("log").and_then(|v| v.get("open")).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// Whether its lines have their time.
+fn saved_times(saved: &SavedTab) -> bool {
+    saved.extra.get("log").and_then(|v| v.get("times")).and_then(Value::as_bool).unwrap_or(true)
+}
+
 fn set_saved_log(saved: &mut SavedTab, path: &Path, on: bool) {
-    saved.extra.insert("log".into(), json!({ "path": path.to_string_lossy(), "on": on }));
+    let times = saved_times(saved);
+    saved.extra.insert("log".into(), json!({ "path": path.to_string_lossy(), "on": on, "times": times }));
 }
 
 /// How far `screen`'s raw log was read when tabit ended.
@@ -549,7 +594,7 @@ pub fn menu_items(app: &TabitApp, id: &str) -> Vec<(&'static str, &'static str)>
     if t.rec.is_some() {
         items.push(("Stop Recording", "log-stop"));
     } else if t.child_alive {
-        items.push(("Record Log", "log-start"));
+        items.push(("Record Log\u{2026}", "log-start"));
     }
     if saved_log(&t.saved).is_some_and(|(p, _)| p.is_file()) {
         items.push(("Open Log", "log-open"));
@@ -570,9 +615,132 @@ pub fn append_menu(app: &TabitApp, menu: *mut c_void, id: &str) {
         let id = id.to_string();
         connect_void(mi, "activate", move || {
             let id = id.clone();
+            if op == "log-start" {
+                // not from inside the menu, and with the app free
+                timeout_add(1, move || {
+                    ask(&id);
+                    false
+                });
+                return;
+            }
             crate::remote_setup::on_app(move |app| app.log_action(&id, op));
         });
     }
+}
+
+/// The dialog: which file, where, and with times or not; Enter begins.
+fn ask(id: &str) {
+    use crate::ui_util::ffi as uf;
+    use tabit_vte::gtk::*;
+    let Some(rc) = crate::chrome::app_rc() else { return };
+    let Ok((win, label, folder, times)) = rc.try_borrow().map(|app| {
+        let set = |k: &str| app.settings.get(k).cloned().unwrap_or(Value::Null);
+        let folder = set("log_dir").as_str().filter(|d| !d.trim().is_empty()).unwrap_or(FOLDER).to_string();
+        let label = app.tabs.iter().find(|t| t.id == id).map(|t| t.saved.label.clone());
+        (app.win, label, folder, set("log_times").as_bool().unwrap_or(true))
+    }) else {
+        return;
+    };
+    let Some(label) = label else { return };
+    let text = |e: *mut c_void| unsafe { ptr_to_string(gtk_entry_get_text(e)) };
+    let entry = |t: &str| unsafe {
+        let e = gtk_entry_new();
+        gtk_entry_set_text(e, cstr(t).as_ptr());
+        uf::gtk_entry_set_width_chars(e, 46);
+        gtk_entry_set_activates_default(e, 1);
+        gtk_widget_set_hexpand(e, 1);
+        e
+    };
+    let (name, dir) = (entry(&name_for(&label)), entry(&folder));
+    let hint = crate::ui_util::label_left("");
+    let with_times = unsafe { gtk_check_button_new_with_label(cstr("Time at the start of each line").as_ptr()) };
+    let dlg = unsafe { gtk_dialog_new() };
+    unsafe {
+        gtk_window_set_title(dlg, cstr("Record log").as_ptr());
+        gtk_window_set_transient_for(dlg, win);
+        gtk_window_set_modal(dlg, 1);
+        gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
+        let grid = uf::gtk_grid_new();
+        uf::gtk_grid_set_row_spacing(grid, 6);
+        uf::gtk_grid_set_column_spacing(grid, 6);
+        crate::ui_util::set_margin(grid, 12);
+        let browse = gtk_button_new_with_label(cstr("Browse\u{2026}").as_ptr());
+        connect_void(browse, "clicked", move || {
+            let ch = new_file_chooser(dlg, "Folder for the log", 2, "Use this folder"); // SELECT_FOLDER
+            let now = crate::session::expand_tilde(text(dir).trim());
+            if Path::new(&now).is_dir() {
+                gtk_file_chooser_set_current_folder(ch, cstr(&now).as_ptr());
+            }
+            if gtk_dialog_run(ch) == GTK_RESPONSE_OK {
+                if let Some(f) = file_chooser_filename(ch) {
+                    gtk_entry_set_text(dir, cstr(&f).as_ptr());
+                }
+            }
+            gtk_widget_destroy(ch);
+        });
+        let dir_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        gtk_box_pack_start(dir_row, dir, 1, 1, 0);
+        gtk_box_pack_start(dir_row, browse, 0, 0, 0);
+        gtk_toggle_button_set_active(with_times, i32::from(times));
+        gtk_widget_set_tooltip_text(with_times, cstr("As in: [15:30:12.345] Link is up").as_ptr());
+        add_class(hint, "session-sub");
+        uf::gtk_grid_attach(grid, crate::ui_util::label_left("File name"), 0, 0, 1, 1);
+        uf::gtk_grid_attach(grid, name, 1, 0, 1, 1);
+        uf::gtk_grid_attach(grid, crate::ui_util::label_left("Folder"), 0, 1, 1, 1);
+        uf::gtk_grid_attach(grid, dir_row, 1, 1, 1, 1);
+        uf::gtk_grid_attach(grid, hint, 1, 2, 1, 1);
+        uf::gtk_grid_attach(grid, with_times, 1, 3, 1, 1);
+        let btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_halign(btns, 2); // GTK_ALIGN_END
+        uf::gtk_widget_set_margin_top(btns, 6);
+        let cancel = gtk_button_new_with_label(cstr("Cancel").as_ptr());
+        let record = gtk_button_new_with_label(cstr("Record").as_ptr());
+        gtk_box_pack_start(btns, cancel, 0, 0, 0);
+        gtk_box_pack_start(btns, record, 0, 0, 0);
+        uf::gtk_grid_attach(grid, btns, 0, 4, 2, 1);
+        connect_void(cancel, "clicked", move || gtk_dialog_response(dlg, GTK_RESPONSE_CANCEL));
+        connect_void(record, "clicked", move || gtk_dialog_response(dlg, GTK_RESPONSE_OK));
+        crate::ui_util::make_default(dlg, record);
+        crate::ui_util::enter_is_ok(dlg);
+        gtk_container_add(gtk_dialog_get_content_area(dlg), grid);
+    }
+    // a name that is there already is no accident to be warned of: say it
+    let say = move || {
+        let there = chosen(&text(name), &text(dir)).is_ok_and(|p| p.is_file());
+        unsafe { gtk_label_set_text(hint, cstr(if there { "This file is there: the new lines go at its end." } else { "" }).as_ptr()) };
+    };
+    for e in [name, dir] {
+        connect_void(e, "changed", say);
+    }
+    say();
+    unsafe {
+        gtk_widget_show_all(dlg);
+        gtk_widget_grab_focus(name);
+        // the part before ".log", ready to be typed over
+        gtk_editable_select_region(name, 0, text(name).trim_end_matches(".log").chars().count() as i32);
+    }
+    while unsafe { gtk_dialog_run(dlg) } == GTK_RESPONSE_OK {
+        let path = match chosen(&text(name), &text(dir)) {
+            Ok(p) => p,
+            Err(why) => {
+                crate::ui_util::message(dlg, "Not a file name", why);
+                continue;
+            }
+        };
+        let times = unsafe { gtk_toggle_button_get_active(with_times) } != 0;
+        let Ok(mut app) = rc.try_borrow_mut() else { continue };
+        match app.log_open(id, &path, times, false) {
+            Ok(()) => {
+                app.log_remember(text(dir).trim(), times);
+                break;
+            }
+            Err(why) => {
+                drop(app);
+                crate::ui_util::message(dlg, "Could not record this tab", &why);
+            }
+        }
+    }
+    unsafe { gtk_widget_destroy(dlg) };
 }
 
 /// A plain tab's recording begins once VTE has drawn all it was sent.
@@ -617,11 +785,6 @@ impl TabitApp {
     /// A menu item of `menu_items`.
     pub(crate) fn log_action(&mut self, id: &str, op: &str) {
         match op {
-            "log-start" => {
-                if let Err(e) = self.log_start(id) {
-                    log_failed("Could not record this tab", &e);
-                }
-            }
             "log-stop" => self.log_stop(id, "stopped"),
             _ => {
                 let Some(path) = self.tabs.iter().find(|t| t.id == id).and_then(|t| Some(saved_log(&t.saved)?.0)) else { return };
@@ -634,8 +797,14 @@ impl TabitApp {
         }
     }
 
-    fn log_start(&mut self, id: &str) -> Result<(), String> {
-        self.log_open(id, None)
+    /// The folder and the tick are offered again the next time.
+    fn log_remember(&mut self, folder: &str, times: bool) {
+        let folder = if folder == FOLDER { "" } else { folder };
+        let mut patch = serde_json::Map::new();
+        patch.insert("log_dir".into(), json!(folder));
+        patch.insert("log_times".into(), json!(times));
+        let _ = tabit_core::config::save_settings(&self.cfg_dir.join("settings.json"), &patch);
+        self.settings.extend(patch);
     }
 
     /// The tabs that were recorded when tabit ended go on.
@@ -654,7 +823,8 @@ impl TabitApp {
         if !still(self) {
             return;
         }
-        let Err(why) = self.log_open(&id, Some(&path)) else { return };
+        let times = self.tabs.iter().find(|t| t.id == id).is_none_or(|t| saved_times(&t.saved));
+        let Err(why) = self.log_open(&id, &path, times, true) else { return };
         if tried < 40 {
             let mut next = Some((id, path));
             timeout_add(if tried < 20 { 50 } else { 450 }, move || {
@@ -674,12 +844,18 @@ impl TabitApp {
         self.save_state_soon();
     }
 
-    fn log_open(&mut self, id: &str, resume: Option<&Path>) -> Result<(), String> {
+    /// Record tab `id` into the file at `path`. `resume`: tabit has started
+    /// again, and it goes on there.
+    fn log_open(&mut self, id: &str, path: &Path, times: bool, resume: bool) -> Result<(), String> {
         let begin = |file: &mut LogFile, before: &[String]| {
-            let what = if resume.is_some() { "tabit was started again" } else { "recording from here" };
+            let what = if resume { "tabit was started again" } else { "recording from here" };
             file.plain(before).and_then(|()| file.mark(what))
         };
-        let times = self.settings.get("log_times").and_then(Value::as_bool).unwrap_or(true);
+        let same = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let taken = same(path).is_some() && self.tabs.iter().filter_map(|t| t.rec.as_ref()).any(|r| same(&r.path()) == same(path));
+        if taken {
+            return Err("Another tab is recorded into this file.".into());
+        }
         let fifo = self.cfg_dir.join(format!("log-{id}.fifo"));
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Ok(()) };
         let Some(term) = t.terminal() else { return Ok(()) };
@@ -689,28 +865,29 @@ impl TabitApp {
         // what can fail for a tab that has just been started comes first
         let session = t.saved.tmux_session();
         let pane = session.as_deref().map(tmux_pane).transpose()?;
-        if pane.as_ref().is_some_and(|p| p.piped) && resume.is_none() {
+        if pane.as_ref().is_some_and(|p| p.piped) && !resume {
             return Err("tmux already writes this pane to a file or a program (pipe-pane).".into());
         }
         // a restart that failed: the tab still shows what the log has
-        let same_terminal = resume.is_some() && self.log_kept;
-        let raw = if pane.is_none() { serial_log(&t.saved.argv, resume.is_some())? } else { None };
+        let same_terminal = resume && self.log_kept;
+        let raw = if pane.is_none() { serial_log(&t.saved.argv, resume)? } else { None };
+        if raw.as_ref().is_some_and(|r| same(r).is_some() && same(r) == same(path)) {
+            return Err("This is the log that screen writes itself. Pick another name.".into());
+        }
         let tap = if pane.is_none() && raw.is_none() { Some(Tap::of(&term).map_err(|e| e.to_string())?) } else { None };
 
-        let (dir, label) = (log_dir(), t.saved.label.clone());
-        let bad = |e: io::Error| format!("{}: {e}", dir.display());
+        let bad = |e: io::Error| format!("{}: {e}", path.display());
         // when the log was written last: what began later is all new
-        let written = resume.and_then(|p| fs::metadata(p).ok()?.modified().ok());
-        let opened = match resume {
-            Some(p) => LogFile::reopen(p, &dir, &label, times),
-            None => LogFile::create(&dir, &label, times).map(|f| (f, Vec::new())),
-        };
+        let written = fs::metadata(path).and_then(|m| m.modified()).ok().filter(|_| resume);
+        let mut last = if resume { last_lines(path).unwrap_or_default() } else { Vec::new() };
+        let opened = if resume && path.is_file() { LogFile::open(path, times) } else { LogFile::begin(path, &t.saved.label, times) };
         if let (Err(_), Some(tap)) = (&opened, &tap) {
             // a new tap holds the program back
             tap.go();
         }
-        let (mut file, mut last) = opened.map_err(bad)?;
-        let path = file.path.clone();
+        let mut file = opened.map_err(bad)?;
+        // only a file that was not there before may go when it stays empty
+        let made = file.made;
         let cols = usize::try_from(term.column_count()).unwrap_or(80);
         if saved_open(&t.saved) {
             last.pop();
@@ -773,11 +950,11 @@ impl TabitApp {
                 })
             };
             let (pipe, shown, open) = tmux_pipe(&pane, &fifo, feed, ended).inspect_err(|_| {
-                if resume.is_none() {
-                    let _ = fs::remove_file(&path);
+                if made {
+                    let _ = fs::remove_file(path);
                 }
             })?;
-            if resume.is_none() {
+            if !resume {
                 begin(&mut file, &shown)
             } else {
                 let made = std::time::UNIX_EPOCH + Duration::from_secs(pane.made);
@@ -794,12 +971,12 @@ impl TabitApp {
             let mut maker = LineMaker::new(cols, "");
             // the tab may show its last page twice, or has joined late:
             // screen's log is what the device said, also while tabit was closed
-            let from = saved_place(&t.saved).filter(|(p, at)| resume.is_some() && *p == raw && *at <= end).map(|(_, at)| at);
-            let begins = from.unwrap_or(if resume.is_none() { end.saturating_sub(SHOWN) } else { 0 });
+            let from = saved_place(&t.saved).filter(|(p, at)| resume && *p == raw && *at <= end).map(|(_, at)| at);
+            let begins = from.unwrap_or(if resume { 0 } else { end.saturating_sub(SHOWN) });
             let (bytes, all) = read_part(&raw, begins, end);
             let lines = maker.feed(&bytes);
             let line = end - bytes.iter().rev().take_while(|b| **b != b'\n').count() as u64;
-            if resume.is_none() {
+            if !resume {
                 // the first one may be cut
                 begin(&mut file, &lines[usize::from(begins > 0).min(lines.len())..])
             } else if from.is_some() {
@@ -813,7 +990,7 @@ impl TabitApp {
             .map_err(bad)?;
             let w = writer(maker, file);
             let (to, argv) = (Arc::clone(&w), t.saved.argv.clone());
-            let newest: Option<Newest> = resume.map(|_| Box::new(move || Some(screen_log(&argv, &screen_log_dir())?.0)) as Newest);
+            let newest = resume.then(|| Box::new(move || Some(screen_log(&argv, &screen_log_dir())?.0)) as Newest);
             Recorder { writer: w, source: Source::Follow(Follow::start(Place { path: raw, at: end, line }, newest, move |b| lock(&to).feed(b))) }
         } else if let Some(tap) = tap {
             tap.pause();
@@ -822,7 +999,7 @@ impl TabitApp {
                 writer: Arc::clone(&w),
                 tap: tap.clone(),
                 term: std::rc::Rc::downgrade(&term),
-                resume: resume.is_some(),
+                resume,
                 known: if same_terminal { last } else { Vec::new() },
             };
             let mut turns = 0;
@@ -838,7 +1015,8 @@ impl TabitApp {
         } else {
             return Ok(());
         };
-        set_saved_log(&mut t.saved, &path, true);
+        t.saved.extra.insert("log".into(), json!({ "times": times }));
+        set_saved_log(&mut t.saved, path, true);
         t.rec = Some(rec);
         crate::groups_ui::set_rec_dot(t.status_lbl, Some(&path.to_string_lossy()));
         self.save_state_soon();
@@ -965,25 +1143,42 @@ mod tests {
     }
 
     #[test]
-    fn a_log_is_private_goes_on_the_same_day_and_starts_anew_when_big() {
+    fn the_file_is_the_one_that_was_asked_for() {
+        assert!(name_for("ttyUSB0").starts_with("ttyUSB0_2") && name_for("a/b").ends_with(".log"));
+        let p = |n: &str, d: &str| chosen(n, d).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(p(" boot ", "/data/logs/"), Ok("/data/logs/boot.log".into()));
+        assert_eq!(p("boot.txt", "/data"), Ok("/data/boot.txt".into()));
+        assert_eq!(p("測試 1.log", "/data"), Ok("/data/測試 1.log".into()));
+        assert_eq!(p(".boot", "/data"), Ok("/data/.boot.log".into()));
+        assert_eq!(p("a", "~/logs"), Ok(crate::session::expand_tilde("~/logs/a.log")));
+        for (n, d) in [("", "/data"), (" ", "/data"), ("..", "/data"), ("a/b", "/data"), ("a", ""), ("a", "logs")] {
+            assert!(p(n, d).is_err(), "{n:?} {d:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_is_private_goes_on_in_its_file_and_starts_anew_when_big() {
         let d = tmp("file");
-        let mut log = LogFile::create(&d, "ttyUSB0", true).unwrap();
-        assert_eq!(fs::metadata(&log.path).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
+        let path = d.join("new folder/boot.log");
+        let mut log = LogFile::begin(&path, "ttyUSB0", true).unwrap();
+        assert!(log.made);
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(d.join("new folder")).unwrap().mode() & 0o777, 0o700);
         log.lines(&v(&["one", "", "# reboot"])).unwrap();
         log.mark("stopped").unwrap();
-        let path = log.path.clone();
         assert_eq!(read(&path)[1..4], v(&["T one", "T ", "T # reboot"]));
         assert_eq!(last_lines(&path).unwrap(), v(&["one", "", "# reboot"]));
 
-        // the same second: a name of its own
-        let two = LogFile::create(&d, "ttyUSB0", true).unwrap();
-        assert_ne!(two.path, path);
-
-        let (mut log, last) = LogFile::reopen(&path, &d, "ttyUSB0", false).unwrap();
-        assert_eq!((log.path.clone(), last.len()), (path.clone(), 3));
+        // the same name again, now without times: at its end
+        let mut log = LogFile::begin(&path, "ttyUSB0", false).unwrap();
+        assert!(!log.made);
         log.lines(&v(&["two"])).unwrap();
-        assert_eq!(read(&path).last().unwrap(), "two");
+        let got = read(&path);
+        assert_eq!((got.len(), got[5].as_str(), got.last().unwrap().as_str()), (8, "", "two"));
+        // after a restart: no new title
+        let mut log = LogFile::open(&path, false).unwrap();
+        log.lines(&v(&["2b"])).unwrap();
+        assert_eq!(read(&path)[7..], v(&["two", "2b"]));
 
         // an editor saves the file anew, then someone deletes it
         fs::write(d.join("new"), "edited\n").unwrap();
@@ -994,21 +1189,23 @@ mod tests {
         log.lines(&v(&["four"])).unwrap();
         assert_eq!(read(&path), v(&["four"]));
 
+        // full: the next ones, past a file that is somebody else's
+        fs::write(path.with_file_name("boot_2.log"), "mine").unwrap();
         log.bytes = MAX_BYTES;
         log.lines(&v(&["five"])).unwrap();
-        assert_ne!(log.path, path);
-        assert_eq!(read(&log.path).last().unwrap(), "five");
-        log.day = "2020-01-01".into();
-        let big = log.path.clone();
+        assert_eq!(log.path, path.with_file_name("boot_3.log"));
+        assert_eq!(read(&log.path), v(&["five"]));
+        log.bytes = MAX_BYTES;
         log.lines(&v(&["six"])).unwrap();
-        assert_ne!(log.path, big);
+        assert_eq!(log.path, path.with_file_name("boot_4.log"));
+        assert_eq!(read(&path.with_file_name("boot_2.log")), v(&["mine"]));
+        // a new day is said, in the same file
+        log.day = "2020-01-01".into();
+        log.lines(&v(&["seven"])).unwrap();
+        let got = read(&log.path);
+        assert!(got.len() == 3 && got[1].starts_with("# --- a new day 2") && got[2] == "seven", "{got:?}");
 
-        // yesterday's file: a new one, but its last lines are known
-        let old = d.join("ttyUSB0_2020-01-01_101010.log");
-        fs::write(&old, "# ttyUSB0\n[10:10:10.001] a\n[10:10:10.002] b\n").unwrap();
-        let (log, last) = LogFile::reopen(&old, &d, "ttyUSB0", true).unwrap();
-        assert_ne!(log.path, old);
-        assert_eq!(last, v(&["a", "b"]));
+        assert!(LogFile::begin(&d, "x", true).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1021,7 +1218,7 @@ mod tests {
     }
 
     fn writer(d: &Path) -> (Shared, PathBuf) {
-        let file = LogFile::create(d, "t", true).unwrap();
+        let file = LogFile::begin(&d.join("t.log"), "t", true).unwrap();
         let path = file.path.clone();
         (Arc::new(Mutex::new(Writer { maker: LineMaker::new(80, ""), file, over: false, failed: Box::new(|e| panic!("{e}")) })), path)
     }

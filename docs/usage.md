@@ -66,17 +66,19 @@ Serial tool defaults to `screen` — a bundled `screen.sh` wrapper
 
 ### Record a tab's output (tabit 3)
 
-Right-click a terminal or its tab → **Record Log**. A red dot on the tab says it
-is being recorded; the same menu then has **Stop Recording**, **Open Log** and
+Right-click a terminal or its tab → **Record Log…**. A small dialog asks for the file
+name, the folder, and whether each line gets its time; `Enter` begins. A red dot on
+the tab says it is being recorded; the same menu then has **Stop Recording**, **Open Log** and
 **Open Log Folder**. It works for shells, serial and Connect tabs, also in tmux.
 AI tabs are left out: they keep their conversation themselves.
 
-- The file is `~/tabit-logs/<tab name>_<date>_<time>.log`, a new one for each
-  recording, each day, and after 50 MB. Only you can read it. tabit never deletes
-  one.
+- The name that is offered is `<tab name>_<date>_<time>.log` in `~/tabit-logs`. The
+  folder and the tick are remembered for the next time. When the file is there
+  already, the new lines go at its end.
+- After 50 MB the recording goes on in `<name>_2.log`, and so on. Only you can read a
+  file that tabit makes. tabit never deletes one.
 - It starts with what the tab showed already, then has each line once it is
-  finished, with its time: `[15:30:12.345] Link is up`. Settings → **Tabs** can leave
-  the time out.
+  finished, with its time if you want: `[15:30:12.345] Link is up`.
 - The text is clean: no colours or escape codes, a long line is one line, and what
   a full-screen program (`vi`, `top`) draws is left out.
 - After a restart of tabit the recording goes on in the same file. A tmux tab, and a
