@@ -937,6 +937,7 @@ function newTab(group) {
     <input id="nport" class="forser" hidden placeholder="port (optional)" inputmode="numeric" autocapitalize="off" autocorrect="off">
     <label for="ntool" class="forser" hidden>Tool</label>
     <select id="ntool" class="forser" hidden><option>screen</option><option>kermit</option><option>picocom</option><option>ssh</option><option>telnet</option></select>
+    <div id="ntoolhint" class="note forser" hidden></div>
     <label for="nsn" class="forconn" hidden>Serial Number</label>
     <input id="nsn" class="forconn" hidden placeholder="e.g. 2340X421DCGQ" autocapitalize="off" autocorrect="off" spellcheck="false">
     <label for="nenv" class="forconn" hidden>Environment</label>
@@ -993,6 +994,7 @@ function newTab(group) {
     const rl = $("nser-rate-lab");
     if (tl) { tl.textContent = net ? "Host" : "Device"; tl.htmlFor = net ? "nhost" : "ndevpath"; }
     if (rl) { rl.textContent = net ? "Port" : "Baud"; rl.htmlFor = net ? "nport" : "nbaud"; }
+    if ($("ntoolhint")) $("ntoolhint").hidden = kind !== "serial" || !$("ntoolhint").textContent;
   }
   function armOpen() {
     const go = $("ngo");
@@ -1088,11 +1090,11 @@ function newTab(group) {
     $("ndev").innerHTML = devs.map((d) => `<option>${esc(d)}</option>`).join("");
     if ($("ndevpath") && !$("ndevpath").value && devs.length) $("ndevpath").value = devs[0];
     const cur = $("ntool").value;
-    const tools = opt.tools || [];
-    if (tools.length) {
-      $("ntool").innerHTML = tools.map((t) => `<option>${esc(t)}</option>`).join("");
-      if (tools.includes(cur)) $("ntool").value = cur;
+    if (opt.tools) {                         // only what is installed there; none can be
+      $("ntool").innerHTML = opt.tools.map((t) => `<option>${esc(t)}</option>`).join("");
+      if (opt.tools.includes(cur)) $("ntool").value = cur;
     }
+    if ($("ntoolhint")) $("ntoolhint").textContent = opt.tools_missing || "";
     if ($("nbaud") && !$("nbaud").value) $("nbaud").value = opt.baud || "115200";
     if (kind === "serial") serialFields();
   }
