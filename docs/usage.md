@@ -64,6 +64,28 @@ Serial tool defaults to `screen` — a bundled `screen.sh` wrapper
 (multi-attach + logfile), written to `~/.config/tabit/screen.sh`. `picocom` quit is
 `Ctrl-A Ctrl-X`. Closing the last tab quits tabit.
 
+### Record a tab's output (tabit 3)
+
+Right-click a terminal or its tab → **Record Log**. A red dot on the tab says it
+is being recorded; the same menu then has **Stop Recording**, **Open Log** and
+**Open Log Folder**. It works for shells, serial and Connect tabs, also in tmux.
+AI tabs are left out: they keep their conversation themselves.
+
+- The file is `~/tabit-logs/<tab name>_<date>_<time>.log`, a new one for each
+  recording, each day, and after 50 MB. Only you can read it. tabit never deletes
+  one.
+- It starts with what the tab showed already, then has each line once it is
+  finished, with its time: `[15:30:12.345] Link is up`. Settings → **Tabs** can leave
+  the time out.
+- The text is clean: no colours or escape codes, and a long line is one line. A
+  full-screen program (`vi`, `top`) may leave parts of its page in it.
+- After a restart of tabit the recording goes on in the same file. What a serial
+  device printed in those seconds may be missing.
+- Everything on the screen goes into the file, also a password or token that a
+  device prints.
+
+The `screen` serial tool also keeps its own raw log in `/tmp`, as before.
+
 Tabs are remembered: the next start restores the same set of sessions
 as fresh processes (serial consoles reconnect, shells start clean —
 scrollback is not kept). Stored in `~/.config/tabit/sessions.json`.

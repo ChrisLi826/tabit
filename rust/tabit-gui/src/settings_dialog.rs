@@ -727,6 +727,11 @@ where
         "+ Terminal (Ctrl+Shift+T) and + AI start in the focused tab's working directory instead of home. Default is off.",
         flag("shell_inherit_cwd", false),
     );
+    let log_times = check(
+        "Time at the start of each line in a recorded log",
+        "For Record Log in a tab's right-click menu. The logs are in ~/tabit-logs. A change counts for the next recording. Default is on.",
+        flag("log_times", true),
+    );
     // ---- AI
     let ai_fresh = check(
         "New +AI tabs do not resume when tabit reopens",
@@ -1020,7 +1025,7 @@ where
                 hrow("Tab list position:", side, true),
             ],
         ),
-        ("Tabs", vec![chk_wrap, inherit]),
+        ("Tabs", vec![chk_wrap, inherit, log_times]),
         (
             "AI",
             vec![ai_fresh, chk_tmux, chk_notify, hrow("Notification urgency:", urgency, true), chk_psi, ai_bypass, acct_box],
@@ -1110,6 +1115,7 @@ where
         patch.insert("sidebar_position".into(), json!(side_pos));
         patch.insert("note_wrap".into(), json!(on(chk_wrap)));
         patch.insert("shell_inherit_cwd".into(), json!(on(inherit)));
+        patch.insert("log_times".into(), json!(on(log_times)));
         patch.insert("ai_fresh_on_restore".into(), json!(on(ai_fresh)));
         patch.insert("ai_use_tmux".into(), json!(on(chk_tmux)));
         patch.insert("ai_notify".into(), json!(on(chk_notify)));

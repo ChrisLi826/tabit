@@ -24,6 +24,8 @@ pub fn default_settings() -> Map<String, Value> {
         "theme": "tokyo-night",
         "note_wrap": true,
         "shell_inherit_cwd": false,
+        // Record Log: the time at the start of each line (Rust only)
+        "log_times": true,
         "ai_notify": true,
         "ai_sleep_on_pressure": true,
         "ai_notify_urgency": "critical",

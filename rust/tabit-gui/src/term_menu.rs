@@ -4,8 +4,8 @@
 //!
 //! Ctrl+click opens the link under the pointer (plain click stays
 //! selection and focus). Right-click shows Open Link / Open Path, Open in
-//! Browser, Copy Link / Copy Path, Copy, Paste and Select All. Files dropped
-//! from a file manager paste as shell-quoted paths.
+//! Browser, Copy Link / Copy Path, Copy, Paste, Select All and Record Log.
+//! Files dropped from a file manager paste as shell-quoted paths.
 
 use crate::note_tools::{file_too_big, is_browser_page, is_markdown, is_text_file};
 use libc::c_void;
@@ -351,6 +351,14 @@ fn show_menu(term: &Rc<VteTerminal>, ev: *mut c_void, open_path: &PathOpener) {
             t.select_all();
         }
     });
+    // Record Log, for a terminal of a tab
+    if let Some(rc) = crate::chrome::app_rc() {
+        if let Ok(app) = rc.try_borrow() {
+            if let Some(id) = app.tab_of_terminal(term) {
+                crate::reclog::append_menu(&app, menu, &id);
+            }
+        }
+    }
     // Free the menu once it closes. "deactivate" comes before the chosen
     // item's "activate", so destroy it from idle, after that handler.
     let menu_addr = menu as usize;

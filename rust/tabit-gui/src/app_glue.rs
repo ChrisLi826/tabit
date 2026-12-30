@@ -168,6 +168,11 @@ pub(crate) fn open_terminal_path(target: &str, in_browser: bool) {
     }
 }
 
+/// A tab's recorded log, as a note tab (a very big one asks how).
+pub(crate) fn open_log_file(path: &Path) {
+    open_terminal_path(&path.to_string_lossy(), false);
+}
+
 /// Wire terminal links, the right-click menu and file drops.
 pub(crate) fn attach_terminal(term: &Rc<VteTerminal>) {
     crate::term_menu::attach(term, Rc::new(open_terminal_path));

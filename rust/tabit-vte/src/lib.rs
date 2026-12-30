@@ -10,6 +10,7 @@ pub mod gtk;
 #[cfg(target_os = "macos")]
 mod mac_dialogs;
 pub mod optional;
+pub mod rowlog;
 
 use libc::{c_char, c_double, c_int, c_long, c_uint, c_void};
 use std::cell::Cell;
@@ -196,6 +197,7 @@ extern "C" {
     fn vte_terminal_hyperlink_check_event(terminal: *mut c_void, event: *mut c_void) -> *mut c_char;
     fn vte_terminal_select_all(terminal: *mut c_void);
     fn gtk_adjustment_get_value(adjustment: *mut c_void) -> c_double;
+    fn gtk_adjustment_get_upper(adjustment: *mut c_void) -> c_double;
     fn gtk_scrollable_get_vadjustment(scrollable: *mut c_void) -> *mut c_void;
 }
 
@@ -1068,7 +1070,7 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
 
-    static GTK_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static GTK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn rwxp_pss_kb() -> i64 {
         let Ok(raw) = fs::read_to_string("/proc/self/smaps") else {
