@@ -113,6 +113,19 @@ fn run_layout_smoke_test() -> Result<(), String> {
     assert_eq!(tp_left.term.column_count(), 80);
     assert_eq!(tp_left.term.row_count(), 24);
 
+    // a dialog is no more see-through than the main window: else a Mac draws
+    // its title over the text behind (tabit-vte's mac_dialogs.rs)
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn gtk_widget_get_visual(w: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+        let dlg = tabit_vte::gtk::gtk_dialog_new();
+        gtk_widget_realize(dlg);
+        assert_eq!(gtk_widget_get_visual(dlg), gtk_widget_get_visual(win), "a dialog's title bar is see-through");
+        tabit_vte::gtk::gtk_widget_destroy(dlg);
+    }
+
     // 2. Real CJK + box-drawing table + ANSI 256-color + truecolor rendering
     let sample = concat!(
         "┌────────┬────────┐\r\n",

@@ -7,6 +7,8 @@
 
 pub mod events;
 pub mod gtk;
+#[cfg(target_os = "macos")]
+mod mac_dialogs;
 pub mod optional;
 
 use libc::{c_char, c_double, c_int, c_long, c_uint, c_void};
@@ -296,6 +298,8 @@ pub fn init_gtk() -> bool {
     }
     let ok = unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) != 0 };
     if ok {
+        #[cfg(target_os = "macos")]
+        mac_dialogs::solid_title_bars();
         GTK_READY.store(true, Ordering::Release);
     }
     ok
