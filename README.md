@@ -16,11 +16,31 @@ serial consoles, SSH, AI agents, tmux sessions, notes and files all live in
 one tab list down the left of one window. Tabs sit in colour groups, and every
 AI tab shows its status.
 
-**Remote** lets you talk to your AI tabs from your phone or laptop, as a
-chat, over Tailscale. The same tab list is there too, live, and you can type
-into any tab.
+**Tabit Chat** lets you talk to your AI tabs from your phone or laptop, as a
+chat, over Tailscale. With tabit on more than one computer, all their chats are
+in one list. The tab list itself is there too, live, and you can type into any
+tab.
 
 Native GTK + VTE. No Electron, no pip. One install script.
+
+<p align="center">
+  <img src="assets/hero.png" alt="tabit 3: colour groups of serial, SSH, AI, tmux, shell and note tabs with the status of each AI, and the serial console of a router" width="900">
+</p>
+
+### New lately
+
+- **All your computers in one Tabit Chat.** Read and answer the chats of your
+  other computers, start a new one there, and see how much of their AI limits
+  is used. AI tabs can write to each other across computers.
+- **Desktop view.** See the whole screen of a computer from your phone, and
+  click and type on it. For Linux (X11) and Mac.
+- **tabit for the Mac** (trial) is one app that you drag to Applications.
+- **A faster, calmer Tabit Chat.** Measured from v3.1.0 to v3.1.1, the list does
+  about 40 times less work while an AI runs, and a chat opens in half the time.
+  It has a light mode, one family of line icons, and question cards that are
+  easy to tap.
+- **Passwords from your phone.** When a command in an AI tab asks for a
+  password, a card in its chat asks you.
 
 ### New in tabit 3
 
@@ -41,10 +61,6 @@ Native GTK + VTE. No Electron, no pip. One install script.
 
 tabit 3 is the **Stable** release. tabit 2 (Python) is still there as the
 **Python** release channel, for anyone who wants to go back.
-
-<p align="center">
-  <img src="assets/hero.png" alt="tabit: colour groups of serial, SSH, AI, tmux, shell and note tabs; a serial console and an AI agent side by side" width="900">
-</p>
 
 ## Every kind of work is a tab
 
@@ -70,6 +86,8 @@ Then every tab works the same way:
   them. Before it gets there, tabit puts the idle AI tab used longest ago to
   sleep; open it, or send it a message from Tabit Chat, and it goes on with
   the same conversation.
+- **Quick commands**: the bar under a terminal keeps the commands you use
+  often. One click runs one, or one press when you give it a shortcut.
 - **Two side by side** (tabit 2 only): pin any tab to a right pane.
 - **Remembered**: the next start brings back the same tabs. tmux-backed agents
   are reattached in the middle of what they were doing.
@@ -82,9 +100,8 @@ serves a page to your own devices only. The phone needs the Tailscale app too,
 logged in to the same account. Then add the page to its home screen.
 
 **Tabit Chat** is what the address opens, once **Let the phone type into tabs**
-is ticked in that window: talk to
-the AI agents on this computer (Claude, Codex, Grok or Antigravity) in chat bubbles, not
-in a terminal.
+is ticked in that window: talk to the AI agents on your computers (Claude,
+Codex, Grok or Antigravity) in chat bubbles, not in a terminal.
 
 <p align="center">
   <img src="assets/chat-hero.png" alt="Tabit Chat in the live tiles look, on a desktop browser and on a phone: coloured chat tiles with their status, and an open chat whose bubbles take its tile's colour" width="900">
@@ -94,7 +111,8 @@ in a terminal.
   tile shows the chat's state (working, needs you, done, asleep) and its
   latest line; the Planner tile on top shows what is next today. Open a chat
   and its bubbles and Send button wear the same colour, so you always know
-  where you are. ⊞ switches between the tiles and the classic look.
+  where you are. ⊞ switches between the tiles and the classic look, ☀ between
+  dark and light.
 
 <p align="center">
   <img src="assets/chat-tiles.png" alt="The live tiles chat list on a phone" width="300">
@@ -107,23 +125,40 @@ in a terminal.
   Claude and Codex, model and effort for Antigravity. The chat goes on with
   the same conversation.
 - **Questions**: Allow / Deny cards for commands and edits, choices as
-  buttons, and **Stop** to end a turn.
+  buttons, a card when a command asks for a password, and **Stop** to end a
+  turn.
 - **Planner**: your own to-dos and dates in one Markdown file, with its
   own AI chat that keeps it and tells you what is coming up. A card can
   have sub-items to tick off one by one.
-- **Your other computers**: with tabit on more than one, all their chats are in
-  one list. You can start a new one there, and an AI tab can write to one on
-  another computer. They find each
-  other through your own Tailscale account.
-- **Desktop**: see this computer's whole screen and click, type and press
-  keys on it, for when you are away and must sign in again somewhere. Off
-  until you turn it on at the computer, in **Settings… → Remote** (X11
-  sessions).
+- **Desktop**: see the computer's whole screen and click, type and press keys on
+  it, for when you are away and must sign in again somewhere. It can be the
+  screen of another of your computers too. Off until you turn it on at that
+  computer, in **Settings… → Remote** (X11 sessions on Linux, and Mac).
 - **Files and photos**: attach with the paper clip, paste or drag and drop; tap a path
   in a reply to open the file.
 - **Status**: see which chats work, need you, or still have background work
   running; the bell tells you when one is done. Each AI login's usage shows on
-  top: how much of its limits is used, and when they start again.
+  top, for each computer: how much of its limits is used, and when they start
+  again.
+
+### All your computers in one list
+
+<p align="center">
+  <img src="assets/chat-computers.png" alt="Tabit Chat on a phone with two computers: the chats of a desk PC and a MacBook Air in one list, and the New chat window that starts one on the MacBook Air" width="620">
+</p>
+
+With tabit on more than one computer, each Tabit Chat shows the chats of all of
+them. They find each other by themselves when they are logged in to the **same
+Tailscale account** and have Remote on, with typing allowed. Nobody else's
+computer is asked or shown.
+
+- **Use any chat from here**: read, write, answer, send files, stop.
+- **Start one there**: ＋ asks **On** which computer. The folders, logins,
+  models and past conversations to pick from are those of that computer.
+- **AI tabs write to each other**: a line like `@macbook-air/build: please test
+  it` in an AI's reply is typed into that tab, and its answer comes back. Each
+  message is a turn of the other AI; they stop after 6 without a word from you.
+- A computer that is off turns grey and says when it was seen last.
 
 More: [docs/chat.md](docs/chat.md).
 
@@ -236,7 +271,7 @@ to install it when you turn Remote on.
 - [Using tabit](docs/usage.md): every button, key and shortcut; restore, tmux, two panes (tabit 2)
 - [AI agent status](docs/ai-status.md): the popup and the count row
 - [Remote](docs/remote.md): setup, the four switches, what the page can do
-- [Tabit Chat](docs/chat.md): talk to Claude, Codex, Grok or Antigravity on this computer in chat bubbles, from any device
+- [Tabit Chat](docs/chat.md): talk to Claude, Codex, Grok or Antigravity on your computers in chat bubbles, from any device
 - [Knowledge](docs/knowledge.md) (tabit 3): your notes as a small wiki, on GitHub or on this computer only
 - [Telegram](docs/telegram.md) (tabit 2 only): pushes to your phone, and tasks sent back to an agent
 - [Releasing](docs/releasing.md): versions and codenames (for maintainers)
