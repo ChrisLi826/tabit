@@ -2852,7 +2852,7 @@ impl TabitApp {
                 continue;
             }
             if !crate::serial::ssh_tool_has_pexpect() {
-                crate::ui_util::message(dlg, "Connect needs pexpect", "Install it with:  sudo apt install python3-pexpect\n(or: pip install pexpect)");
+                crate::ui_util::message(dlg, "Connect needs pexpect", &format!("Install it with:  {}", crate::serial::PEXPECT_HOW));
                 continue;
             }
             break Some(ConnectFields {
@@ -3256,7 +3256,7 @@ impl TabitApp {
         let fields = connect_phone_values(body, &last, &crate::serial::ssh_tool_device_types())
             .map_err(|k| connect_phone_error(k).to_string())?;
         if !crate::serial::ssh_tool_has_pexpect() {
-            return Err("connect needs pexpect".into());
+            return Err(format!("connect needs pexpect: {}", crate::serial::PEXPECT_HOW));
         }
         crate::serial::save_connect_last(&last_path, &connect_remember(&fields));
         let spec = connect_launch(&fields, &ssh_tool_dir().join("connect.py").to_string_lossy());

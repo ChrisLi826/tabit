@@ -545,6 +545,14 @@ pub fn connect_launch(f: &ConnectFields, conn_py: &str) -> ConnectSpec {
     }
 }
 
+/// How to add pexpect. A Mac has no apt, and its python3 may be Homebrew's,
+/// which takes a package only with the second flag.
+pub const PEXPECT_HOW: &str = if cfg!(target_os = "macos") {
+    "python3 -m pip install --user pexpect  (Homebrew's python3: add --break-system-packages)"
+} else {
+    "sudo apt install python3-pexpect  (or: pip install pexpect)"
+};
+
 /// Python `_ssh_tool_has_pexpect`: connect.py needs it.
 pub fn ssh_tool_has_pexpect() -> bool {
     Command::new("python3")
