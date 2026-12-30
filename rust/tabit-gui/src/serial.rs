@@ -1085,6 +1085,35 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// A Mac's screen is from 2006: joined just after its last client lost its
+    /// terminal (tabit restarted) it hangs. There the script waits first.
+    #[test]
+    fn a_mac_waits_before_it_joins_a_running_screen() {
+        let d = std::env::temp_dir().join(format!("tabit-scrwait-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let put = |name: &str, body: &str| {
+            let p = d.join(name);
+            fs::write(&p, format!("#!/bin/bash\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put("fuser", "echo ' 4242'");
+        put("uname", "echo \"$FAKE_OS\"");
+        put("sleep", "echo \"sleep $1\" >> \"$STEPS\"");
+        put("screen", "case $1 in -ls) printf '\\t4242.ap-null\\t(Detached)\\n';; *) echo \"screen $*\" >> \"$STEPS\";; esac");
+        let sh = d.join("screen.sh");
+        ensure_screen_sh(&sh);
+        let steps = |os: &str| {
+            let log = d.join(format!("steps-{os}"));
+            let path = format!("{}:{}", d.display(), std::env::var("PATH").unwrap());
+            let out = Command::new("bash").arg(&sh).args(["/dev/null", "115200"]).env("PATH", path).env("FAKE_OS", os).env("STEPS", &log).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            fs::read_to_string(&log).unwrap()
+        };
+        assert_eq!(steps("Darwin"), "sleep 2\nscreen -x 4242.ap-null\n");
+        assert_eq!(steps("Linux"), "screen -x 4242.ap-null\n");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn serial_spec_matches_python() {
         let sh = Path::new("/cfg/screen.sh");
