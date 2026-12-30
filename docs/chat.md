@@ -551,7 +551,7 @@ the **same Tailscale account**, each Tabit Chat shows the chats of all of them
   screen, to click and type on, through the computer whose page you opened.
 - **A computer that is off** turns grey and says when it was seen last. One not
   seen for 14 days is no longer shown.
-- **A new chat there** (after 3.1.3): ＋ asks **On** which computer. The logins,
+- **A new chat there** (from 3.1.3.2): ＋ asks **On** which computer. The logins,
   models, tab groups, folders and past conversations in the form are then that
   computer's. Only the computer whose page you opened needs this version.
 - **The usage bars** show the logins of each computer under its name, or of the
