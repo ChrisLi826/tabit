@@ -4375,6 +4375,17 @@ impl TabitApp {
                     }
                     (200, json!({ "ok": true }))
                 }
+                // who uses an account (`account-remove` asks, on the server's thread)
+                "account-users" => {
+                    let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let (run, id) = (s("run"), s("id"));
+                    let tabs: Vec<&str> =
+                        self.tabs.iter().filter(|t| parse_ai_cmd(&t.saved.argv).is_some_and(|i| i.cli == run)).map(|t| t.saved.label.as_str()).collect();
+                    let on = |job: &str, who: &str| {
+                        self.settings.get(job).and_then(|v| v.as_bool()) == Some(true) && self.settings.get(who).and_then(|v| v.as_str()) == Some(id.as_str())
+                    };
+                    (200, json!({ "tabs": tabs, "notes": on("kb_ai", "kb_ai_account") || on("kb_tidy", "kb_tidy_account") }))
+                }
                 "uploads-clean" => {
                     let Some(days) = clean_days_of(&body) else {
                         return (400, json!({ "error": "days must be 1..3650" }));

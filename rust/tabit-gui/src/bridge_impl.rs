@@ -418,6 +418,39 @@ pub(crate) fn claude_running(body: &Value, part: &str) -> std::collections::Hash
         .collect()
 }
 
+impl GtkTabitBridge {
+    /// Remove an extra login from the page. Not one that a tab or the notes
+    /// use: they would stop working.
+    fn account_remove(&self, body: &Value) -> (u16, Value) {
+        use crate::accounts::{account_remove, login_slot, remove_blocked, AccountDirs};
+        if !self.send_enabled() {
+            return (403, json!({ "error": "typing from the phone is off (Settings > Remote)" }));
+        }
+        let prog = if body.get("cli").and_then(|v| v.as_str()) == Some("codex") { "codex" } else { "claude" };
+        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let d = AccountDirs::real();
+        let Some((_, run)) = d.accounts(prog).into_iter().find(|(n, _)| n == name) else {
+            return (400, json!({ "error": format!("no {prog} account “{name}”") }));
+        };
+        let logging_in = login_slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|j| {
+            j.account == name && j.cli == prog && (j.state == "starting" || j.state == "waiting")
+        });
+        if logging_in {
+            return (409, json!({ "error": format!("“{name}” is logging in now") }));
+        }
+        let (code, who) = self.call(GuiCommand::Admin { op: "account-users".into(), body: json!({ "run": run, "id": format!("{prog}:{name}") }) });
+        if code != 200 {
+            return (code, who);
+        }
+        let tabs: Vec<String> = serde_json::from_value(who["tabs"].clone()).unwrap_or_default();
+        if let Some(why) = remove_blocked(name, &tabs, who["notes"] == json!(true)) {
+            return (409, json!({ "error": why }));
+        }
+        account_remove(&d, prog, name);
+        (200, json!({ "ok": true }))
+    }
+}
+
 impl TabitBridge for GtkTabitBridge {
     fn snapshot(&self) -> Result<Value, (u16, Value)> {
         match (self.dispatch)(GuiCommand::Snapshot) {
@@ -490,6 +523,9 @@ impl TabitBridge for GtkTabitBridge {
             if let Some(out) = admin_op(&AccountDirs::real(), login_slot(), op, body) {
                 return out;
             }
+        }
+        if op == "account-remove" {
+            return self.account_remove(body);
         }
         let (code, mut out) = self.call(GuiCommand::Admin {
             op: op.to_string(),

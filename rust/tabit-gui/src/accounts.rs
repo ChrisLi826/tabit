@@ -160,7 +160,26 @@ pub fn account_remove(d: &AccountDirs, prog: &str, name: &str) {
     if prog == "codex" {
         kill_app_servers_under(&format!("{}/", home.join("home").display()));
     }
+    #[cfg(target_os = "macos")]
+    if prog == "claude" {
+        // a Mac keeps the login in the Keychain, not in the folder
+        if let Some(item) = tabit_server::usage::fetch::keychain_name(Some(&home.join("config").to_string_lossy())) {
+            std::thread::spawn(move || {
+                let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", &item]).output();
+            });
+        }
+    }
     let _ = fs::remove_dir_all(&home);
+}
+
+/// Why the page may not remove account `name` now; None when it may. `tabs`:
+/// the AI tabs that use it, `notes`: it writes or tidies the notes.
+pub fn remove_blocked(name: &str, tabs: &[String], notes: bool) -> Option<String> {
+    if !tabs.is_empty() {
+        let (it, them) = if tabs.len() == 1 { ("that tab", "it") } else { ("those tabs", "them") };
+        return Some(format!("“{name}” is in use by {}. Give {it} another account first (⋯ in the chat), or close {them}.", tabs.join(", ")));
+    }
+    notes.then(|| format!("“{name}” works on the notes. Pick another account for that first (Notes, on this page)."))
 }
 
 fn kill_app_servers_under(own: &str) {
@@ -905,6 +924,12 @@ mod tests {
         assert_eq!(admin_op(&d, &slot, "login-start", &json!({"name": 3})).unwrap().0, 400);
         assert_eq!(admin_op(&d, &slot, "login-start", &json!({"name": "nobody"})).unwrap(), (400, json!({"error": "no Claude account “nobody”"})));
         assert_eq!(admin_op(&d, &slot, "account-add", &json!({"cli": "codex", "name": "bad name"})).unwrap().0, 400);
+        // removing: a tab or the notes that use it say no
+        let tabs = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(remove_blocked("work", &[], false).is_none());
+        assert_eq!(remove_blocked("work", &tabs(&["api"]), true).unwrap(), "“work” is in use by api. Give that tab another account first (⋯ in the chat), or close it.");
+        assert!(remove_blocked("work", &tabs(&["api", "web"]), false).unwrap().contains("in use by api, web. Give those tabs"));
+        assert!(remove_blocked("work", &[], true).unwrap().contains("works on the notes"));
         assert!(admin_op(&d, &slot, "state", &json!({})).is_none());
         let _ = fs::remove_dir_all(&root);
     }
