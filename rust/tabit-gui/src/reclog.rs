@@ -405,6 +405,8 @@ fn tmux_pipe(
 /// None: it is not there.
 fn after<'a>(old: &[String], now: &'a [String]) -> Option<(&'a [String], bool)> {
     let old: Vec<&String> = old.iter().filter(|l| !l.trim().is_empty()).collect();
+    // enough to tell, and quick when tmux holds many lines that are the same
+    let old = &old[old.len().saturating_sub(200)..];
     let at: Vec<usize> = (0..now.len()).filter(|i| !now[*i].trim().is_empty()).collect();
     // how many lines before the end of `n` lines are the last ones of `old`
     let same = |n: usize| (0..n.min(old.len())).take_while(|k| now[at[n - 1 - k]] == *old[old.len() - 1 - k]).count();
@@ -592,7 +594,9 @@ impl TapStart {
         let (shown, open) = if other { Default::default() } else { term.text_so_far() };
         let new = if self.known.is_empty() { &shown[..] } else { after(&self.known, &shown).map_or(&[][..], |(new, _)| new) };
         let what = if self.resume { "tabit was started again" } else { "recording from here" };
-        let done = w.file.plain(new).and_then(|()| w.file.mark(what));
+        let late = self.tap.answer().is_none() && self.tap.is_on();
+        let said = if late { w.file.mark(MISSING) } else { Ok(()) };
+        let done = said.and_then(|()| w.file.plain(new)).and_then(|()| w.file.mark(what));
         w.check(done);
         let maker = LineMaker::new(self.tap.cols().unwrap_or(80), &open);
         w.maker = if other { maker.on_other_screen() } else { maker };
@@ -697,10 +701,15 @@ impl TabitApp {
         let bad = |e: io::Error| format!("{}: {e}", dir.display());
         // when the log was written last: what began later is all new
         let written = resume.and_then(|p| fs::metadata(p).ok()?.modified().ok());
-        let (mut file, mut last) = match resume {
-            Some(p) => LogFile::reopen(p, &dir, &label, times).map_err(bad)?,
-            None => (LogFile::create(&dir, &label, times).map_err(bad)?, Vec::new()),
+        let opened = match resume {
+            Some(p) => LogFile::reopen(p, &dir, &label, times),
+            None => LogFile::create(&dir, &label, times).map(|f| (f, Vec::new())),
         };
+        if let (Err(_), Some(tap)) = (&opened, &tap) {
+            // a new tap holds the program back
+            tap.go();
+        }
+        let (mut file, mut last) = opened.map_err(bad)?;
         let path = file.path.clone();
         let cols = usize::try_from(term.column_count()).unwrap_or(80);
         if saved_open(&t.saved) {
