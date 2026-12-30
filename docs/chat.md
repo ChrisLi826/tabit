@@ -81,6 +81,11 @@ offers the one picked last. A chat's settings (⋯) show its Account and switch
 it later. A switch is refused while that chat is
 working: wait, or press Stop.
 
+**Settings (⚙) › Claude accounts** adds a login, logs one in again, or removes
+one (the bin; tabit 3). An account that a tab or the notes use cannot be
+removed: the page says which. The computer's own login (Default) stays.
+Conversations are shared by all accounts, so they stay too.
+
 ## Usage
 
 The top of the chat list shows how much of each login's limits is used:

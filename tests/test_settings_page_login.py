@@ -14,7 +14,7 @@ class TestAccountRow(unittest.TestCase):
         with open(PAGE, encoding="utf-8") as f:
             src = f.read()
         fn = re.search(r"  const acctRow = .*?</div>`;\n", src, re.S).group(0)
-        script = "const esc = (s) => String(s ?? '');\n" + fn + r"""
+        script = "const esc = (s) => String(s ?? ''), BIN = '<svg/>';\n" + fn + r"""
 const not = (row, p) => { if (row.includes(p)) { console.error(p, "is in", row); process.exit(1); } };
 const want = (row, ...parts) => {
   for (const p of parts) if (!row.includes(p)) { console.error(p, "is not in", row); process.exit(1); }
@@ -26,6 +26,9 @@ const claude = (login) => acctRow({ cli: "claude", name: "", loggedIn: true, ema
 want(claude("expired"), "a@b", "login expired", ">Log in again<");
 want(claude("unknown"), "a@b", "not checked", ">Log in again<");
 for (const p of ["expired", "not checked"]) not(claude("ok"), p);
+// an extra login can be removed; the computer's own cannot
+want(acctRow({ cli: "codex", name: "work", loggedIn: false }), 'class="sdel" data-c="codex" data-n="work"', 'aria-label="Remove account work"');
+not(claude("ok"), "sdel");
 """
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)

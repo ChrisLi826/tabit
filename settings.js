@@ -129,8 +129,9 @@ async function drawSettings() {
   // the button is always there: whether a login still works cannot always be checked
   const acctRow = (a) => `<div class="acct"><span>${esc(a.name || "Default")}<i>${a.loggedIn
     ? esc(a.email || "logged in") + (a.plan ? ` · ${esc(a.plan)}` : "") + ({ expired: ` · <b class="err">login expired</b>`, unknown: " · not checked" }[a.login] || "") : "not logged in"}</i></span><button class="slogin" data-c="${esc(a.cli || "claude")}" data-n="${esc(a.name)}">${
-    a.loggedIn ? "Log in again" : "Log in"}</button></div>`;
+    a.loggedIn ? "Log in again" : "Log in"}</button>${a.name ? `<button class="sdel" data-c="${esc(a.cli || "claude")}" data-n="${esc(a.name)}" title="Remove this account" aria-label="Remove account ${esc(a.name)}">${BIN}</button>` : ""}</div>`;
   const PROG = { claude: "Claude", codex: "Codex" };
+  const BIN = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>';
   const progs = [...new Set(st.accounts.map((a) => a.cli || "claude"))];
   const lgName = lg ? (lg.cli === "codex" ? "Codex " : "") + (lg.account || "Default") : "";
   let login = "";
@@ -233,6 +234,10 @@ async function drawSettings() {
     };
   }
   for (const b of $("sbody").querySelectorAll(".slogin")) b.onclick = () => run(() => admin("login-start", { cli: b.dataset.c, name: b.dataset.n }));
+  for (const b of $("sbody").querySelectorAll(".sdel")) b.onclick = () => {
+    if (!confirm(`Remove the ${PROG[b.dataset.c] || b.dataset.c} account “${b.dataset.n}”?\n\nThis computer forgets its login. Conversations and settings stay: they are shared.`)) return;
+    run(() => admin("account-remove", { cli: b.dataset.c, name: b.dataset.n }));
+  };
   $("saddacct").onclick = () => run(() => admin("account-add", { cli: $("snewcli") ? $("snewcli").value : "claude", name: $("snewacct").value.trim() }));
   if ($("scodego")) $("scodego").onclick = () => run(() => admin("login-code", { code: $("scode").value.trim() }));
   if ($("supchan")) $("supchan").onchange = async () => {
