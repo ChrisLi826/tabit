@@ -363,7 +363,13 @@ impl StreamWriter {
     }
 
     pub fn write_sse_chunk(&mut self, bytes: &[u8]) -> bool {
-        self.stream.write_all(bytes).is_ok() && self.stream.flush().is_ok()
+        // Twice when packed: with packed bytes still to hand out, the first
+        // flush of `GzEncoder` only hands those out and keeps the last
+        // letters back. The page then waits for the next event to push them.
+        // The second one finds none and does the work (5 bytes when idle).
+        self.stream.write_all(bytes).is_ok()
+            && self.stream.flush().is_ok()
+            && (!self.gzip || self.stream.flush().is_ok())
     }
 }
 
@@ -923,6 +929,48 @@ mod limit_tests {
         assert!(use_ticket(&b) && !use_ticket(&b) && use_ticket(&a));
     }
     use std::io::Cursor;
+
+    /// What a stream writes, for a test to look at while it is still open.
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<u8>>>);
+    impl Write for Seen {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The end of an event must not wait for the next one: a chat stayed
+    /// black for ten seconds, since its last 170 letters were kept back.
+    #[test]
+    fn a_packed_event_goes_out_to_its_last_letter() {
+        // letters by chance pack badly: a block of them is bigger than the
+        // packer's own buffer, and an event that ends just after one was held
+        let mut x = 7u64;
+        let text: Vec<u8> = (0..62_000)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"abcdefghijklmnopqrstuvwxyz0123456789 ,.-"[(x >> 33) as usize % 40]
+            })
+            .collect();
+        let mut held = Vec::new();
+        for len in (54_000..=62_000).step_by(100) {
+            let seen = Seen::default();
+            let mut w = StreamWriter { stream: Box::new(seen.clone()), gzip: true, have: None };
+            assert!(w.start_sse() && w.write_sse_chunk(&text[..len]));
+            let out = seen.0.lock().unwrap().clone();
+            let body = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4 + 10; // the gzip head
+            let mut got = Vec::with_capacity(len + 1024);
+            flate2::Decompress::new(false).decompress_vec(&out[body..], &mut got, flate2::FlushDecompress::None).unwrap();
+            if got.len() != len {
+                held.push((len, len - got.len()));
+            }
+        }
+        assert!(held.is_empty(), "kept back (size, letters): {held:?}");
+    }
 
     #[test]
     fn head_lines_and_header_count_are_capped() {
