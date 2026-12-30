@@ -6,6 +6,11 @@
 //! both directions. The program notices nothing: it keeps its own pty, and
 //! gets the window's size as before.
 //!
+//! To begin at an exact place, `pause` holds back what the program sends and
+//! puts a question to VTE after it. VTE answers once it has drawn all that
+//! came before: what it shows then, and what a listener hears after `go`,
+//! fit together with no byte lost or twice.
+//!
 //! The relay stays until the program or the terminal ends. Only who listens
 //! can be changed, so nothing has to be put back while bytes are on their way.
 
@@ -16,6 +21,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Weak};
 
 /// Gets each part of the output, on the relay's own thread.
@@ -38,7 +44,26 @@ pub struct Tap {
     program: Weak<OwnedFd>,
     /// The name of the pty VTE has: a number can be another fd by now.
     name: CString,
+    wait: Arc<Wait>,
 }
+
+/// What the GTK thread and the relay tell each other.
+struct Wait {
+    /// Written to when one of these has changed.
+    wake: OwnedFd,
+    paused: AtomicBool,
+    /// The question is still to be sent.
+    ask: AtomicBool,
+    /// It was sent: the answer is not for the program.
+    asked: AtomicBool,
+    answer: AtomicU8,
+}
+
+/// Nobody may forget a paused program for longer.
+const LONGEST_PAUSE_MS: c_int = 3000;
+/// Is the other screen on? VTE answers in the order of its input.
+const ASK: &[u8] = b"\x1b[?1049$p";
+const ANSWER: &[u8] = b"\x1b[?1049;";
 
 thread_local! {
     /// The taps there are, by the terminal's fd (GTK thread only).
@@ -105,6 +130,18 @@ fn copy_size(from: RawFd, to: RawFd) {
     }
 }
 
+/// The program's erase key: VTE asks its pty what Backspace sends.
+fn copy_erase(from: RawFd, to: RawFd) {
+    let mut a: libc::termios = unsafe { std::mem::zeroed() };
+    let mut b: libc::termios = unsafe { std::mem::zeroed() };
+    unsafe {
+        if libc::tcgetattr(from, &mut a) == 0 && libc::tcgetattr(to, &mut b) == 0 && a.c_cc[libc::VERASE] != b.c_cc[libc::VERASE] {
+            b.c_cc[libc::VERASE] = a.c_cc[libc::VERASE];
+            libc::tcsetattr(to, libc::TCSANOW, &b);
+        }
+    }
+}
+
 /// A new pty: VTE's end, and the relay's, which changes no byte.
 fn new_pty() -> io::Result<(OwnedFd, OwnedFd)> {
     unsafe {
@@ -129,8 +166,8 @@ fn new_pty() -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 impl Tap {
-    /// The tap of this terminal, made now if it has none. Its program must
-    /// be running.
+    /// The tap of this terminal, made now if it has none; a new one is
+    /// paused. Its program must be running.
     pub fn of(term: &VteTerminal) -> io::Result<Tap> {
         let fd = vte_fd(term).ok_or_else(|| io::Error::other("nothing runs in this terminal"))?;
         if let Some(t) = tap_on(fd) {
@@ -140,13 +177,28 @@ impl Tap {
         copy_size(fd, ours.as_raw_fd());
         let real = unsafe { OwnedFd::from_raw_fd(ok(libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3))?) };
         no_wait(real.as_raw_fd())?;
+        copy_erase(real.as_raw_fd(), far.as_raw_fd());
+        let mut pipe = [-1; 2];
+        ok(unsafe { libc::pipe(pipe.as_mut_ptr()) })?;
+        let [woken, wake] = pipe.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        for fd in [&woken, &wake] {
+            close_on_exec(fd.as_raw_fd())?;
+            no_wait(fd.as_raw_fd())?;
+        }
+        let wait = Arc::new(Wait {
+            wake,
+            paused: AtomicBool::new(true),
+            ask: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
+            answer: AtomicU8::new(0),
+        });
         // from here on VTE's fd is the new pty; both are complete, so
         // nothing can fail halfway
         ok(unsafe { libc::dup2(ours.as_raw_fd(), fd) })?;
         let _ = close_on_exec(fd);
         drop(ours);
         let real = Arc::new(real);
-        let tap = Tap { listener: Arc::new(Mutex::new(None)), program: Arc::downgrade(&real), name: pty_name(fd) };
+        let tap = Tap { listener: Arc::new(Mutex::new(None)), program: Arc::downgrade(&real), name: pty_name(fd), wait };
         TAPS.with(|t| {
             let mut t = t.borrow_mut();
             t.retain(|_, t| t.is_on());
@@ -159,11 +211,38 @@ impl Tap {
                 copy_size(fd, p.as_raw_fd());
             }
         });
-        let listener = Arc::clone(&tap.listener);
+        let (listener, wait) = (Arc::clone(&tap.listener), Arc::clone(&tap.wait));
         std::thread::Builder::new().name("tap".into()).spawn(move || {
-            relay(&real, &far, &listener);
+            relay(&real, &far, &listener, &wait, &woken);
         })?;
         Ok(tap)
+    }
+
+    fn wake(&self) {
+        unsafe { libc::write(self.wait.wake.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+    }
+
+    /// Hold back what the program sends, until `go`, and ask VTE which
+    /// screen is on.
+    pub fn pause(&self) {
+        self.wait.answer.store(0, SeqCst);
+        self.wait.ask.store(true, SeqCst);
+        self.wait.paused.store(true, SeqCst);
+        self.wake();
+    }
+
+    /// VTE's answer: it has drawn all from before the pause, and whether the
+    /// other screen is on (vi, top). None: not yet.
+    pub fn answer(&self) -> Option<bool> {
+        match self.wait.answer.load(SeqCst) {
+            0 => None,
+            n => Some(n == b'1' || n == b'3'),
+        }
+    }
+
+    pub fn go(&self) {
+        self.wait.paused.store(false, SeqCst);
+        self.wake();
     }
 
     /// Who gets the output from now on; None: nobody.
@@ -239,9 +318,19 @@ fn read(fd: RawFd, buf: &mut [u8]) -> Got {
     }
 }
 
+/// Take VTE's answer to `ASK` out of what it sends to the program.
+fn take_answer(typed: &mut Vec<u8>, wait: &Wait) {
+    let len = ANSWER.len() + 3;
+    if let Some(i) = typed.windows(len).position(|w| w.starts_with(ANSWER) && w.ends_with(b"$y")) {
+        wait.answer.store(typed[i + ANSWER.len()], SeqCst);
+        wait.asked.store(false, SeqCst);
+        typed.drain(i..i + len);
+    }
+}
+
 /// Pass bytes on until the program or VTE has gone.
-fn relay(program: &OwnedFd, vte: &OwnedFd, listener: &Mutex<Option<Listener>>) {
-    let (program, vte) = (program.as_raw_fd(), vte.as_raw_fd());
+fn relay(program: &OwnedFd, vte: &OwnedFd, listener: &Mutex<Option<Listener>>, wait: &Wait, woken: &OwnedFd) {
+    let (program, vte, woken) = (program.as_raw_fd(), vte.as_raw_fd(), woken.as_raw_fd());
     let (mut out, mut typed) = (Way::default(), Way::default());
     let mut buf = vec![0u8; 65536];
     let mut ended = false;
@@ -253,23 +342,37 @@ fn relay(program: &OwnedFd, vte: &OwnedFd, listener: &Mutex<Option<Listener>>) {
             }
             return;
         }
+        let paused = wait.paused.load(SeqCst);
+        if paused && out.is_empty() && !ended && wait.ask.swap(false, SeqCst) {
+            wait.asked.store(true, SeqCst);
+            out.put(ASK);
+        }
         let want = |read: bool, write: bool| if read { libc::POLLIN } else { 0 } | if write { libc::POLLOUT } else { 0 };
         let on = |fd: RawFd, events: i16| libc::pollfd { fd: if events == 0 { -1 } else { fd }, events, revents: 0 };
         let mut fds = [
-            on(program, if ended { 0 } else { want(out.is_empty(), !typed.is_empty()) }),
+            on(program, if ended { 0 } else { want(out.is_empty() && !paused, !typed.is_empty()) }),
             on(vte, want(typed.is_empty() && !ended, !out.is_empty())),
+            on(woken, libc::POLLIN),
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+        match unsafe { libc::poll(fds.as_mut_ptr(), 3, if paused { LONGEST_PAUSE_MS } else { -1 }) } {
+            0 => {
+                wait.paused.store(false, SeqCst);
                 continue;
             }
-            return;
+            n if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
+            n if n < 0 => return,
+            _ => {}
         }
-        if fds[0].revents != 0 && out.is_empty() {
+        if fds[2].revents != 0 {
+            while matches!(read(woken, &mut buf), Got::Some(_)) {}
+        }
+        // a pause may have come while this waited
+        if fds[0].revents != 0 && out.is_empty() && !wait.paused.load(SeqCst) {
             match read(program, &mut buf) {
                 // packet mode: the first byte says what it is, 0 is output
                 Got::Some(n) if buf[0] == 0 && n > 1 => {
                     copy_size(vte, program);
+                    copy_erase(program, vte);
                     if let Some(tell) = listener.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                         tell(&buf[1..n]);
                     }
@@ -284,7 +387,12 @@ fn relay(program: &OwnedFd, vte: &OwnedFd, listener: &Mutex<Option<Listener>>) {
         }
         if fds[1].revents != 0 && typed.is_empty() && !ended {
             match read(vte, &mut buf) {
-                Got::Some(n) => typed.put(&buf[..n]),
+                Got::Some(n) => {
+                    typed.put(&buf[..n]);
+                    if wait.asked.load(SeqCst) {
+                        take_answer(&mut typed.bytes, wait);
+                    }
+                }
                 Got::Nothing => {}
                 Got::End => return,
             }
@@ -342,7 +450,20 @@ mod tests {
             let tap = Tap::of(&self.term).unwrap();
             let got = Arc::clone(&self.got);
             tap.listen(Some(Box::new(move |b| got.lock().unwrap().extend_from_slice(b))));
+            tap.go();
             tap
+        }
+
+        /// What the terminal shows at the place where the listener begins,
+        /// and whether that is the other screen.
+        fn listen_from(&self) -> (Tap, String, bool) {
+            let tap = Tap::of(&self.term).unwrap();
+            tap.pause();
+            pump("the answer", 5, || tap.answer().is_some());
+            let (lines, open) = self.term.text_so_far();
+            let other = tap.answer().unwrap();
+            self.listen();
+            (tap, format!("{}\n{open}", lines.join("\n")), other)
         }
 
         fn text(&self) -> String {
@@ -367,6 +488,8 @@ mod tests {
         }
         a_shell_goes_on();
         a_flood_is_all_there();
+        the_place_is_exact();
+        the_other_screen_is_known();
         the_last_words_are_shown();
         a_closed_terminal_ends_its_program();
     }
@@ -426,6 +549,58 @@ mod tests {
         assert!(first < 190_000, "{first}");
         assert!(nums[1..].iter().copied().eq(first..=200_000));
         pump("the end on the screen", 10, || run.shown().contains("0200000 of a flood\ndone"));
+    }
+
+    fn the_place_is_exact() {
+        for i in 0..5 {
+            let run = Run::new(&["/bin/sh", "-c", "i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo \"n $i\"; [ $((i%9)) = 0 ] && sleep 0.001; done; echo done; sleep 60"]);
+            pump("some lines", 5, || run.shown().contains("n 20"));
+            // the first time, and with the relay there already
+            for turn in 0..3 {
+                for _ in 0..i * 3 {
+                    crate::pump_events();
+                }
+                run.got.lock().unwrap().clear();
+                let (tap, before, _) = run.listen_from();
+                pump("more", 20, || run.text().len() > 1000 || run.text().contains("done"));
+                tap.listen(None);
+                let all = format!("{before}{}", run.text());
+                let nums: Vec<u32> = all.lines().filter_map(|l| l.strip_prefix("n ")?.trim().parse().ok()).collect();
+                // the last one may be cut
+                let nums = &nums[..nums.len() - 1];
+                assert!(nums.len() > 50 && nums.iter().copied().eq(1..=nums.len() as u32), "{i} {turn}: {} lines", nums.len());
+            }
+            pump("the end on the screen", 20, || run.shown().contains("n 3000\ndone"));
+        }
+    }
+
+    fn the_other_screen_is_known() {
+        let run = Run::new(&["/bin/sh", "-c", "stty -echo; stty erase ^H; echo a; read x; printf '\\033[?1049hvi'; read x; printf '\\033[?1049l'; read y; echo \"got[$y]\"; sleep 60"]);
+        pump("the start", 5, || run.shown().contains('a'));
+        let (tap, before, other) = run.listen_from();
+        assert_eq!((before.trim(), other), ("a", false));
+        let erase = |fd: RawFd| unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            libc::tcgetattr(fd, &mut t);
+            t.c_cc[libc::VERASE]
+        };
+        assert_eq!(erase(vte_fd(&run.term).unwrap()), 8);
+        run.term.feed_child(b"\n");
+        pump("vi", 5, || run.text().contains("vi"));
+        tap.listen(None);
+        assert!(run.listen_from().2);
+        run.term.feed_child(b"\n");
+        pump("the way back", 5, || run.text().contains("1049l"));
+        tap.listen(None);
+        assert!(!run.listen_from().2);
+        // the answers did not reach the program
+        run.term.feed_child(b"typed\n");
+        pump("what it got", 5, || run.text().contains("got["));
+        assert!(run.text().contains("got[typed]"), "{}", run.text());
+        // forgotten: it goes on by itself
+        tap.pause();
+        run.term.feed_child(b"x\n");
+        pump("the end of the pause", 5, || !tap.wait.paused.load(SeqCst));
     }
 
     fn the_last_words_are_shown() {

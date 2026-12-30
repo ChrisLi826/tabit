@@ -288,6 +288,8 @@ pub struct TabitApp {
     pub filter_text: String,
     /// A tab selected by a right-click: shown, not woken (it is asleep).
     pub no_wake: Option<String>,
+    /// A restart failed: the terminals still show what their logs have.
+    pub log_kept: bool,
     pub pressure_guard: PressureGuard,
     pub server: Option<TabitServer>,
     pub mirror_poller: Option<MirrorPoller>,
@@ -444,6 +446,7 @@ impl TabitApp {
             sessions_unreadable: false,
             filter_text: String::new(),
             no_wake: None,
+            log_kept: false,
             pressure_guard: PressureGuard::new(),
             server: None,
             mirror_poller: None,
@@ -5449,6 +5452,7 @@ fn restart_failed(err: std::io::Error) {
             if !app.no_remote && app.server.is_none() {
                 app.sync_server();
             }
+            app.log_kept = true;
             app.log_resume_all();
         }
     }

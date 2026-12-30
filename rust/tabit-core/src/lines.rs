@@ -145,6 +145,11 @@ impl LineMaker {
             // these end what was begun, wherever they come
             (State::Name, '\x07') => self.state = State::Text,
             (State::Name, '\x1b') => self.state = State::NameEscape,
+            // noise on a serial line looked like the start of a name
+            (State::Name, '\n') => {
+                self.state = State::Text;
+                self.control(c);
+            }
             (State::Name, _) => {}
             (State::NameEscape, _) => self.state = State::Text,
             (_, '\x1b') => self.state = State::Escape,
@@ -156,7 +161,7 @@ impl LineMaker {
             (State::Escape, _) => {
                 self.state = match c {
                     '[' => State::Control(String::new()),
-                    ']' | 'P' | '_' | '^' | 'X' => State::Name,
+                    ']' | 'P' | '_' | '^' | 'X' | 'k' => State::Name,
                     '(' | ')' | '*' | '+' | '#' | '%' | ' ' => State::Charset,
                     _ => State::Text,
                 };
@@ -373,6 +378,7 @@ mod tests {
         // readline: a letter put in, two taken out
         assert_eq!(lines("$ lss\x08\x1b[1@ \r\n$ abcd\x1b[3D\x1b[2P\r\n"), ["$ ls s", "$ ad"]);
         assert_eq!(lines("a\x1b[5Cb\x1b[3Gc\r\n=\x1b[4b\r\n"), ["a c   b", "====="]);
+        assert_eq!(lines("\x1bktitle\x1b\\x\r\nnoise\x1b_y\r\nnext\r\n"), ["x", "noise", "next"]);
         assert_eq!(lines("\x1b(0q\x1b(B\x1b=\x1b>x\x07\0y\r\n"), ["qxy"]);
         assert_eq!(lines("中文\x08\x08字\r\nmo\u{301}n\r\n"), ["中字", "mo\u{301}n"]);
         assert_eq!(lines("bad \r\n"), ["bad"]);

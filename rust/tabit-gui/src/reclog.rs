@@ -24,7 +24,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tabit_core::lines::LineMaker;
@@ -247,13 +247,15 @@ impl Writer {
         }
     }
 
-    /// The unfinished line, then `why` it ends here.
-    fn finish(&mut self, why: &str) {
-        if !self.over {
-            let rest: Vec<String> = self.maker.rest().into_iter().collect();
-            let _ = self.file.lines(&rest).and_then(|()| self.file.mark(why));
-            self.over = true;
+    /// The unfinished line, then `why` it ends here. True: there was one.
+    fn finish(&mut self, why: &str) -> bool {
+        if self.over {
+            return false;
         }
+        let rest: Vec<String> = self.maker.rest().into_iter().collect();
+        let _ = self.file.lines(&rest).and_then(|()| self.file.mark(why));
+        self.over = true;
+        !rest.is_empty()
     }
 }
 
@@ -268,6 +270,7 @@ impl Drop for Source {
     fn drop(&mut self) {
         if let Source::Tap(t) = self {
             t.listen(None);
+            t.go();
         }
     }
 }
@@ -278,12 +281,12 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    fn finish(&self, why: &str) {
+    fn finish(&self, why: &str) -> bool {
         if let Source::Follow(f) = &self.source {
             // what screen has written by now
-            f.catch_up();
+            f.read();
         }
-        lock(&self.writer).finish(why);
+        lock(&self.writer).finish(why)
     }
 
     fn path(&self) -> PathBuf {
@@ -329,13 +332,15 @@ struct Pane {
     other_screen: bool,
     /// tmux writes it to a file or a program already.
     piped: bool,
+    /// When its session was made, in seconds.
+    made: u64,
 }
 
 fn tmux_pane(session: &str) -> Result<Pane, String> {
-    let facts = tmux(&["display-message", "-p", "-t", &tmux_exact(session), "#{pane_id} #{pane_width} #{alternate_on} #{pane_pipe}"])?;
+    let facts = tmux(&["display-message", "-p", "-t", &tmux_exact(session), "#{pane_id} #{pane_width} #{alternate_on} #{pane_pipe} #{session_created}"])?;
     let f: Vec<&str> = facts.split_whitespace().collect();
-    let [id, cols, other, piped] = f[..] else { return Err(format!("tmux says: {facts}")) };
-    Ok(Pane { id: id.into(), cols: cols.parse().unwrap_or(80), other_screen: other == "1", piped: piped == "1" })
+    let [id, cols, other, piped, made] = f[..] else { return Err(format!("tmux says: {facts}")) };
+    Ok(Pane { id: id.into(), cols: cols.parse().unwrap_or(80), other_screen: other == "1", piped: piped == "1", made: made.parse().unwrap_or(0) })
 }
 
 /// Have tmux hand over what the pane prints from now on: `feed` gets it, and
@@ -395,24 +400,38 @@ fn tmux_pipe(
     Ok((pipe, lines, open))
 }
 
-/// The lines of `now` after the last place where it has the end of `old`;
-/// None: that is not there.
-fn after<'a>(old: &[String], now: &'a [String]) -> Option<&'a [String]> {
-    let text = |l: &&String| !l.trim().is_empty();
-    let end: Vec<&String> = old.iter().rev().filter(text).take(SAME).collect();
-    let at: Vec<usize> = (0..now.len()).filter(|i| text(&&now[*i])).collect();
-    let n = (end.len()..=at.len()).rev().find(|n| !end.is_empty() && end.iter().enumerate().all(|(k, l)| now[at[n - 1 - k]] == **l))?;
-    Some(&now[at[n - 1] + 1..])
+/// The lines of `now` after the place where `old` ends, and whether that
+/// place is sure: a line that comes over and over can fit in many places.
+/// None: it is not there.
+fn after<'a>(old: &[String], now: &'a [String]) -> Option<(&'a [String], bool)> {
+    let old: Vec<&String> = old.iter().filter(|l| !l.trim().is_empty()).collect();
+    let at: Vec<usize> = (0..now.len()).filter(|i| !now[*i].trim().is_empty()).collect();
+    // how many lines before the end of `n` lines are the last ones of `old`
+    let same = |n: usize| (0..n.min(old.len())).take_while(|k| now[at[n - 1 - k]] == *old[old.len() - 1 - k]).count();
+    let fits: Vec<(usize, usize)> = (1..=at.len()).map(|n| (same(n), n)).filter(|(s, _)| *s >= SAME.min(old.len()).max(1)).collect();
+    let (most, n) = fits.iter().max()?;
+    Some((&now[at[n - 1] + 1..], fits.iter().filter(|(s, _)| s == most).count() == 1))
 }
 
 // ---- serial tabs on `screen` ----------------------------------------
 
+/// Where a file is read.
+struct Place {
+    path: PathBuf,
+    at: u64,
+    /// The start of the line that is not finished.
+    line: u64,
+}
+
+type Feed = Box<dyn FnMut(&[u8]) + Send>;
+/// The raw log there is by now: that of a `screen` that has just started
+/// may come a moment later.
+type Newest = Box<dyn Fn() -> Option<PathBuf> + Send>;
+
 /// Reads what is added to a file.
 struct Follow {
-    path: PathBuf,
-    at: Arc<AtomicU64>,
+    place: Arc<Mutex<(Place, Feed)>>,
     stop: Arc<AtomicBool>,
-    feed: Arc<Mutex<Box<dyn FnMut(&[u8]) + Send>>>,
 }
 
 impl Drop for Follow {
@@ -422,37 +441,60 @@ impl Drop for Follow {
 }
 
 impl Follow {
-    fn start(path: &Path, at: u64, feed: impl FnMut(&[u8]) + Send + 'static) -> Self {
-        let f = Follow { path: path.into(), at: Arc::new(AtomicU64::new(at)), stop: Arc::default(), feed: Arc::new(Mutex::new(Box::new(feed))) };
-        let (path, at, stop, feed) = (f.path.clone(), Arc::clone(&f.at), Arc::clone(&f.stop), Arc::clone(&f.feed));
+    fn start(place: Place, newest: Option<Newest>, feed: impl FnMut(&[u8]) + Send + 'static) -> Self {
+        let f = Follow { place: Arc::new(Mutex::new((place, Box::new(feed)))), stop: Arc::default() };
+        let (place, stop) = (Arc::clone(&f.place), Arc::clone(&f.stop));
         std::thread::spawn(move || {
+            let mut turn = 0;
             while !stop.load(Ordering::Relaxed) {
-                Follow::read(&path, &at, &feed);
+                Follow::read_on(&place);
+                turn += 1;
+                // for half a minute, twice a second
+                if turn < 300 && turn % 5 == 0 {
+                    if let Some(new) = newest.as_ref().and_then(|n| n()) {
+                        let mut p = place.lock().unwrap_or_else(|e| e.into_inner());
+                        if new > p.0.path {
+                            if p.0.at > p.0.line {
+                                (p.1)(b"\n");
+                            }
+                            p.0 = Place { path: new, at: 0, line: 0 };
+                        }
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
         f
     }
 
-    fn read(path: &Path, at: &AtomicU64, feed: &Mutex<Box<dyn FnMut(&[u8]) + Send>>) {
-        let mut feed = feed.lock().unwrap_or_else(|e| e.into_inner());
-        let from = at.load(Ordering::Relaxed);
-        if !fs::metadata(path).is_ok_and(|m| m.len() > from) {
+    fn read_on(place: &Mutex<(Place, Feed)>) {
+        let mut p = place.lock().unwrap_or_else(|e| e.into_inner());
+        let (place, feed) = &mut *p;
+        if !fs::metadata(&place.path).is_ok_and(|m| m.len() > place.at) {
             return;
         }
-        let Ok(mut f) = File::open(path) else { return };
-        if f.seek(SeekFrom::Start(from)).is_err() {
+        let Ok(mut f) = File::open(&place.path) else { return };
+        if f.seek(SeekFrom::Start(place.at)).is_err() {
             return;
         }
         let mut buf = vec![0u8; 65536];
         while let Ok(n @ 1..) = f.read(&mut buf) {
             feed(&buf[..n]);
-            at.fetch_add(n as u64, Ordering::Relaxed);
+            if let Some(i) = buf[..n].iter().rposition(|b| *b == b'\n') {
+                place.line = place.at + i as u64 + 1;
+            }
+            place.at += n as u64;
         }
     }
 
-    fn catch_up(&self) {
-        Follow::read(&self.path, &self.at, &self.feed);
+    fn read(&self) {
+        Follow::read_on(&self.place);
+    }
+
+    /// The file, and where the line that is not finished begins.
+    fn place(&self) -> (PathBuf, u64) {
+        let p = self.place.lock().unwrap_or_else(|e| e.into_inner());
+        (p.0.path.clone(), p.0.line)
     }
 }
 
@@ -478,6 +520,11 @@ fn saved_log(saved: &SavedTab) -> Option<(PathBuf, bool)> {
     let v = saved.extra.get("log")?;
     let path = v.get("path")?.as_str().filter(|p| !p.is_empty())?;
     Some((path.into(), v.get("on").and_then(Value::as_bool).unwrap_or(false)))
+}
+
+/// The last line of the log is one that was not finished when tabit ended.
+fn saved_open(saved: &SavedTab) -> bool {
+    saved.extra.get("log").and_then(|v| v.get("open")).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn set_saved_log(saved: &mut SavedTab, path: &Path, on: bool) {
@@ -523,6 +570,42 @@ pub fn append_menu(app: &TabitApp, menu: *mut c_void, id: &str) {
             let id = id.clone();
             crate::remote_setup::on_app(move |app| app.log_action(&id, op));
         });
+    }
+}
+
+/// A plain tab's recording begins once VTE has drawn all it was sent.
+struct TapStart {
+    writer: Shared,
+    tap: Tap,
+    term: std::rc::Weak<tabit_vte::VteTerminal>,
+    resume: bool,
+    /// The last lines of the log, when the terminal still shows them.
+    known: Vec<String>,
+}
+
+impl TapStart {
+    fn begin(&self) {
+        let mut w = lock(&self.writer);
+        // stopped meanwhile: that let the program go on
+        let Some(term) = self.term.upgrade().filter(|_| !w.over) else { return };
+        let other = self.tap.answer() == Some(true);
+        let (shown, open) = if other { Default::default() } else { term.text_so_far() };
+        let new = if self.known.is_empty() { &shown[..] } else { after(&self.known, &shown).map_or(&[][..], |(new, _)| new) };
+        let what = if self.resume { "tabit was started again" } else { "recording from here" };
+        let done = w.file.plain(new).and_then(|()| w.file.mark(what));
+        w.check(done);
+        let maker = LineMaker::new(self.tap.cols().unwrap_or(80), &open);
+        w.maker = if other { maker.on_other_screen() } else { maker };
+        drop(w);
+        let (to, tap) = (Arc::clone(&self.writer), self.tap.clone());
+        self.tap.listen(Some(Box::new(move |b| {
+            let mut w = lock(&to);
+            if let Some(c) = tap.cols() {
+                w.maker.set_cols(c);
+            }
+            w.feed(b);
+        })));
+        self.tap.go();
     }
 }
 
@@ -588,6 +671,10 @@ impl TabitApp {
     }
 
     fn log_open(&mut self, id: &str, resume: Option<&Path>) -> Result<(), String> {
+        let begin = |file: &mut LogFile, before: &[String]| {
+            let what = if resume.is_some() { "tabit was started again" } else { "recording from here" };
+            file.plain(before).and_then(|()| file.mark(what))
+        };
         let times = self.settings.get("log_times").and_then(Value::as_bool).unwrap_or(true);
         let fifo = self.cfg_dir.join(format!("log-{id}.fifo"));
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Ok(()) };
@@ -601,18 +688,35 @@ impl TabitApp {
         if pane.as_ref().is_some_and(|p| p.piped) && resume.is_none() {
             return Err("tmux already writes this pane to a file or a program (pipe-pane).".into());
         }
+        // a restart that failed: the tab still shows what the log has
+        let same_terminal = resume.is_some() && self.log_kept;
         let raw = if pane.is_none() { serial_log(&t.saved.argv, resume.is_some())? } else { None };
         let tap = if pane.is_none() && raw.is_none() { Some(Tap::of(&term).map_err(|e| e.to_string())?) } else { None };
 
         let (dir, label) = (log_dir(), t.saved.label.clone());
         let bad = |e: io::Error| format!("{}: {e}", dir.display());
-        let (mut file, last) = match resume {
+        // when the log was written last: what began later is all new
+        let written = resume.and_then(|p| fs::metadata(p).ok()?.modified().ok());
+        let (mut file, mut last) = match resume {
             Some(p) => LogFile::reopen(p, &dir, &label, times).map_err(bad)?,
             None => (LogFile::create(&dir, &label, times).map_err(bad)?, Vec::new()),
         };
         let path = file.path.clone();
         let cols = usize::try_from(term.column_count()).unwrap_or(80);
-        let (before, open) = if tap.is_none() { Default::default() } else { term.text_so_far() };
+        if saved_open(&t.saved) {
+            last.pop();
+        }
+        // the lines of `shown` that are not in the log; it says so when that
+        // is not sure
+        let find = |file: &mut LogFile, shown: &[String], all_new: bool| {
+            let (new, sure) = match after(&last, shown) {
+                _ if all_new => (shown, true),
+                Some(found) => found,
+                None => (&shown[shown.len()..], false),
+            };
+            let said = if sure { Ok(()) } else { file.mark(MISSING) };
+            said.and_then(|()| begin(file, new))
+        };
         let id_f = id.to_string();
         let failed = Box::new(move |e: String| {
             let id = id_f.clone();
@@ -624,23 +728,19 @@ impl TabitApp {
                 }
             });
         });
-        let begin = |file: &mut LogFile, before: &[String]| match resume {
-            None => file.plain(before).and_then(|()| file.mark("recording from here")),
-            Some(_) => file.plain(before).and_then(|()| file.mark("tabit was started again")),
-        };
         let writer = |maker: LineMaker, file: LogFile| Arc::new(Mutex::new(Writer { maker, file, over: false, failed }));
 
         let rec = if let Some(pane) = pane {
             // held until the start of the log is written
             let slot: Arc<Mutex<Option<Shared>>> = Arc::default();
             let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-            let width = Arc::new(AtomicU64::new(pane.cols as u64));
+            let width = Arc::new(AtomicUsize::new(pane.cols));
             if pane.cols == cols {
                 // the only pane of its window: as wide as the tab
                 let (w, t) = (Arc::downgrade(&width), std::rc::Rc::downgrade(&term));
                 tabit_vte::events::connect_size_allocate(term.as_ptr(), move |_| {
                     if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
-                        w.store(t.column_count() as u64, Ordering::Relaxed);
+                        w.store(usize::try_from(t.column_count()).unwrap_or(80), Ordering::Relaxed);
                     }
                 });
             }
@@ -648,7 +748,7 @@ impl TabitApp {
             let feed = move |b: &[u8]| {
                 if let Some(w) = to.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     let mut w = lock(w);
-                    w.maker.set_cols(width.load(Ordering::Relaxed) as usize);
+                    w.maker.set_cols(width.load(Ordering::Relaxed));
                     w.feed(b);
                 }
             };
@@ -668,10 +768,11 @@ impl TabitApp {
                     let _ = fs::remove_file(&path);
                 }
             })?;
-            match resume.map(|_| after(&last, &shown)) {
-                None => begin(&mut file, &shown),
-                Some(Some(new)) => begin(&mut file, new),
-                Some(None) => file.mark(MISSING).and_then(|()| begin(&mut file, &[])),
+            if resume.is_none() {
+                begin(&mut file, &shown)
+            } else {
+                let made = std::time::UNIX_EPOCH + Duration::from_secs(pane.made);
+                find(&mut file, &shown, written.is_some_and(|w| made > w))
             }
             .map_err(bad)?;
             let maker = LineMaker::new(pane.cols, &open);
@@ -681,39 +782,49 @@ impl TabitApp {
             Recorder { writer: w, source: Source::Tmux { _open: pipe } }
         } else if let Some(raw) = raw {
             let end = fs::metadata(&raw).map(|m| m.len()).unwrap_or(0);
-            // what came while tabit was closed is in screen's log too
-            let from = saved_place(&t.saved).filter(|(p, at)| resume.is_some() && *p == raw && *at <= end).map(|(_, at)| at);
             let mut maker = LineMaker::new(cols, "");
+            // the tab may show its last page twice, or has joined late:
+            // screen's log is what the device said, also while tabit was closed
+            let from = saved_place(&t.saved).filter(|(p, at)| resume.is_some() && *p == raw && *at <= end).map(|(_, at)| at);
+            let begins = from.unwrap_or(if resume.is_none() { end.saturating_sub(SHOWN) } else { 0 });
+            let (bytes, all) = read_part(&raw, begins, end);
+            let lines = maker.feed(&bytes);
+            let line = end - bytes.iter().rev().take_while(|b| **b != b'\n').count() as u64;
             if resume.is_none() {
-                // the tab shows its last page twice after a new size, or has
-                // joined late: screen's log is what the device said
-                let (bytes, all) = read_part(&raw, end.saturating_sub(SHOWN), end);
-                let lines = maker.feed(&bytes);
                 // the first one may be cut
-                begin(&mut file, &lines[usize::from(end > SHOWN || !all).min(lines.len())..])
+                begin(&mut file, &lines[usize::from(begins > 0).min(lines.len())..])
+            } else if from.is_some() {
+                let said = if all { Ok(()) } else { file.mark(MISSING) };
+                said.and_then(|()| begin(&mut file, &lines))
             } else {
-                // tabit was killed: there is no place, only the last lines
-                let (missed, all) = read_part(&raw, from.unwrap_or(0), end);
-                let lines = maker.feed(&missed);
-                let new = if from.is_some() { all.then_some(&lines[..]) } else { after(&last, &lines) };
-                let gap = if new.is_some() { Ok(()) } else { file.mark(MISSING) };
-                gap.and_then(|()| begin(&mut file, new.unwrap_or(if from.is_some() { &lines } else { &[] })))
+                // tabit was killed, or it is another `screen` by now
+                let made = fs::metadata(&raw).and_then(|m| m.created()).ok();
+                find(&mut file, &lines, all && made.zip(written).is_some_and(|(m, w)| m > w))
             }
             .map_err(bad)?;
             let w = writer(maker, file);
-            let to = Arc::clone(&w);
-            Recorder { writer: w, source: Source::Follow(Follow::start(&raw, end, move |b| lock(&to).feed(b))) }
+            let (to, argv) = (Arc::clone(&w), t.saved.argv.clone());
+            let newest: Option<Newest> = resume.map(|_| Box::new(move || Some(screen_log(&argv, &screen_log_dir())?.0)) as Newest);
+            Recorder { writer: w, source: Source::Follow(Follow::start(Place { path: raw, at: end, line }, newest, move |b| lock(&to).feed(b))) }
         } else if let Some(tap) = tap {
-            begin(&mut file, &before).map_err(bad)?;
-            let w = writer(LineMaker::new(cols, &open), file);
-            let (to, wide) = (Arc::clone(&w), tap.clone());
-            tap.listen(Some(Box::new(move |b| {
-                let mut w = lock(&to);
-                if let Some(c) = wide.cols() {
-                    w.maker.set_cols(c);
+            tap.pause();
+            let w = writer(LineMaker::new(cols, ""), file);
+            let start = TapStart {
+                writer: Arc::clone(&w),
+                tap: tap.clone(),
+                term: std::rc::Rc::downgrade(&term),
+                resume: resume.is_some(),
+                known: if same_terminal { last } else { Vec::new() },
+            };
+            let mut turns = 0;
+            timeout_add(5, move || {
+                turns += 1;
+                let wait = start.tap.answer().is_none() && start.tap.is_on() && turns < 300;
+                if !wait {
+                    start.begin();
                 }
-                w.feed(b);
-            })));
+                wait
+            });
             Recorder { writer: w, source: Source::Tap(tap) }
         } else {
             return Ok(());
@@ -747,11 +858,14 @@ impl TabitApp {
     pub(crate) fn log_quit(&mut self) {
         for t in &mut self.tabs {
             let Some(rec) = t.rec.take() else { continue };
-            rec.finish("tabit ended");
+            let open = rec.finish("tabit ended");
             set_saved_log(&mut t.saved, &rec.path(), true);
-            if let (Source::Follow(f), Some(Value::Object(log))) = (&rec.source, t.saved.extra.get_mut("log")) {
-                log.insert("raw".into(), json!(f.path.to_string_lossy()));
-                log.insert("at".into(), json!(f.at.load(Ordering::Relaxed)));
+            let Some(Value::Object(log)) = t.saved.extra.get_mut("log") else { continue };
+            log.insert("open".into(), json!(open));
+            if let Source::Follow(f) = &rec.source {
+                let (raw, at) = f.place();
+                log.insert("raw".into(), json!(raw.to_string_lossy()));
+                log.insert("at".into(), json!(at));
             }
         }
     }
@@ -777,13 +891,17 @@ fn read_part(path: &Path, from: u64, to: u64) -> (Vec<u8>, bool) {
     (bytes, read.is_ok() && start == from)
 }
 
+/// Where screen.sh puts its raw logs.
+fn screen_log_dir() -> PathBuf {
+    std::env::var_os("SCREEN_SH_LOG_DIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into()).into()
+}
+
 /// The raw log of a serial tab's `screen`, and tell that `screen` to write
 /// each letter at once: it keeps them for ten seconds else. None: the tab
 /// has no such log. `just_started`: its session must be there first.
 fn serial_log(argv: &[String], just_started: bool) -> Result<Option<PathBuf>, String> {
-    let dir = std::env::var("SCREEN_SH_LOG_DIR").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
     let is_screen = argv.first().is_some_and(|a| a.ends_with("/screen.sh"));
-    let found = screen_log(argv, Path::new(&dir));
+    let found = screen_log(argv, &screen_log_dir());
     let runs = |name: &str| crate::serial::screen_sessions().iter().any(|(n, _)| n.rsplit('.').next() == Some(name) || n == name);
     let Some((path, name)) = found.filter(|(_, name)| runs(name)) else {
         return if is_screen && just_started { Err("its screen session is not there".into()) } else { Ok(None) };
@@ -927,11 +1045,16 @@ mod tests {
     #[test]
     fn the_place_in_what_tmux_holds_is_after_the_last_lines() {
         let now = v(&["a", "b", "", "c", "d", "e", "b", "c", "d", "e", "f", "", "g"]);
-        assert_eq!(after(&v(&["x", "b", "c", "d", "", "e", "f"]), &now).unwrap(), v(&["", "g"]));
-        assert_eq!(after(&v(&["a", "b"]), &now).unwrap()[..2], v(&["", "c"]));
-        assert_eq!(after(&v(&["g"]), &now).unwrap(), v(&[]));
+        assert_eq!(after(&v(&["x", "b", "c", "d", "", "e", "f"]), &now).unwrap(), (&now[11..], true));
+        assert_eq!(after(&v(&["a", "b"]), &now).unwrap(), (&now[2..], true));
+        assert_eq!(after(&v(&["g"]), &now).unwrap(), (&now[13..], true));
         assert!(after(&v(&["b", "x"]), &now).is_none());
         assert!(after(&[], &now).is_none());
+        // the same line over and over: counted from what was before it
+        let beats = |n: usize| [v(&["start"]), vec!["ok".to_string(); n]].concat();
+        assert_eq!(after(&beats(20), &beats(30)).unwrap(), (&beats(30)[21..], true));
+        // nothing before it: it says that this is a guess
+        assert_eq!(after(&beats(20), &beats(30)[1..]).unwrap(), (&[][..], false));
     }
 
     #[test]
@@ -952,15 +1075,27 @@ mod tests {
         fs::write(&raw, "old\r\nnew\r\n").unwrap();
         let (w, path) = writer(&d);
         let to = Arc::clone(&w);
-        let f = Follow::start(&raw, 5, move |b| lock(&to).feed(b));
+        let next = d.join("raw2");
+        let (n2, r2) = (next.clone(), raw.clone());
+        let newest = move || Some(if n2.exists() { n2.clone() } else { r2.clone() });
+        let f = Follow::start(Place { path: raw.clone(), at: 5, line: 5 }, Some(Box::new(newest)), move |b| lock(&to).feed(b));
         wait_for("the first line", || read(&path).len() == 2);
         let mut add = OpenOptions::new().append(true).open(&raw).unwrap();
         add.write_all(b"more\r\nand mo").unwrap();
         wait_for("the next line", || read(&path).len() == 3);
         add.write_all(b"re\r\n").unwrap();
-        f.catch_up();
+        f.read();
         assert_eq!(read(&path)[1..], v(&["T new", "T more", "T and more"]));
-        assert_eq!(f.at.load(Ordering::Relaxed), fs::metadata(&raw).unwrap().len());
+        let len = fs::metadata(&raw).unwrap().len();
+        assert_eq!(f.place(), (raw.clone(), len));
+        // it goes on from the start of the line that is not finished
+        add.write_all(b"half a li").unwrap();
+        f.read();
+        assert_eq!(f.place(), (raw.clone(), len));
+        // the log of a new `screen` comes a moment later
+        fs::write(&next, "first\r\n").unwrap();
+        wait_for("the new log", || read(&path).last().unwrap() == "T first");
+        assert_eq!(read(&path)[4..], v(&["T half a li", "T first"]));
         assert_eq!(read_part(&raw, 5, 10), (b"new\r\n".to_vec(), true));
         assert!(!read_part(&d.join("none"), 0, 10).1);
         fs::remove_dir_all(&d).unwrap();
