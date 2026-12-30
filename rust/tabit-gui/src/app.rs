@@ -2620,17 +2620,20 @@ impl TabitApp {
         ids
     }
 
-    /// How many running tabs run program `cli` (Settings refuses to remove
-    /// a Codex account that one uses). GTK thread.
-    pub(crate) fn tabs_running(cli: &str) -> usize {
-        GTK_APP.with(|cell| {
-            let Some(ref rc) = *cell.borrow() else { return 0 };
-            let Ok(app) = rc.try_borrow() else { return 0 };
-            app.tabs
-                .iter()
-                .filter(|t| !t.exited && parse_ai_cmd(&t.saved.argv).is_some_and(|i| i.cli == cli))
-                .count()
-        })
+    /// Who uses the account whose program is `run` and whose name in the
+    /// settings is `id`: the names of its AI tabs, and whether the notes do.
+    fn account_users(&self, run: &str, id: &str) -> (Vec<String>, bool) {
+        let tabs = self.tabs.iter().filter(|t| parse_ai_cmd(&t.saved.argv).is_some_and(|i| i.cli == run)).map(|t| t.saved.label.clone()).collect();
+        let on = |job: &str, who: &str| {
+            self.settings.get(job).and_then(|v| v.as_bool()) == Some(true) && self.settings.get(who).and_then(|v| v.as_str()) == Some(id)
+        };
+        (tabs, on("kb_ai", "kb_ai_account") || on("kb_tidy", "kb_tidy_account"))
+    }
+
+    /// `account_users` for the Settings window; None: not to be told now.
+    /// GTK thread.
+    pub(crate) fn account_users_now(run: &str, id: &str) -> Option<(Vec<String>, bool)> {
+        GTK_APP.with(|cell| Some(cell.borrow().as_ref()?.try_borrow().ok()?.account_users(run, id)))
     }
 
     /// A tab that runs a program's own login, then a shell (Python
@@ -4378,13 +4381,8 @@ impl TabitApp {
                 // who uses an account (`account-remove` asks, on the server's thread)
                 "account-users" => {
                     let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let (run, id) = (s("run"), s("id"));
-                    let tabs: Vec<&str> =
-                        self.tabs.iter().filter(|t| parse_ai_cmd(&t.saved.argv).is_some_and(|i| i.cli == run)).map(|t| t.saved.label.as_str()).collect();
-                    let on = |job: &str, who: &str| {
-                        self.settings.get(job).and_then(|v| v.as_bool()) == Some(true) && self.settings.get(who).and_then(|v| v.as_str()) == Some(id.as_str())
-                    };
-                    (200, json!({ "tabs": tabs, "notes": on("kb_ai", "kb_ai_account") || on("kb_tidy", "kb_tidy_account") }))
+                    let (tabs, notes) = self.account_users(&s("run"), &s("id"));
+                    (200, json!({ "tabs": tabs, "notes": notes }))
                 }
                 "uploads-clean" => {
                     let Some(days) = clean_days_of(&body) else {

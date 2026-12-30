@@ -172,14 +172,14 @@ pub fn account_remove(d: &AccountDirs, prog: &str, name: &str) {
     let _ = fs::remove_dir_all(&home);
 }
 
-/// Why the page may not remove account `name` now; None when it may. `tabs`:
+/// Why account `name` may not be removed now; None when it may. `tabs`:
 /// the AI tabs that use it, `notes`: it writes or tidies the notes.
 pub fn remove_blocked(name: &str, tabs: &[String], notes: bool) -> Option<String> {
     if !tabs.is_empty() {
         let (it, them) = if tabs.len() == 1 { ("that tab", "it") } else { ("those tabs", "them") };
-        return Some(format!("“{name}” is in use by {}. Give {it} another account first (⋯ in the chat), or close {them}.", tabs.join(", ")));
+        return Some(format!("“{name}” is in use by {}. Give {it} another account first (⋯ in Tabit Chat), or close {them}.", tabs.join(", ")));
     }
-    notes.then(|| format!("“{name}” works on the notes. Pick another account for that first (Notes, on this page)."))
+    notes.then(|| format!("“{name}” works on the notes. Pick another account for the notes first."))
 }
 
 fn kill_app_servers_under(own: &str) {
@@ -672,17 +672,17 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
                     unsafe { tabit_vte::gtk::gtk_widget_set_can_focus(b, 1) };
                     let (p2, n2, run2, rf) = (prog.clone(), name.clone(), run.clone(), std::rc::Rc::clone(&refresh));
                     connect_void(b, "clicked", move || {
-                        if p2 == "codex" {
-                            // its background server stops with it, and a codex on it with that
-                            let n = crate::app::TabitApp::tabs_running(&run2);
-                            if n > 0 {
-                                let t = format!("“{n2}” is in use by {n} tab(s): switch them to another account or close them first.");
-                                unsafe { gtk_label_set_text(msg, cstr(&t).as_ptr()) };
-                                return;
-                            }
+                        // a tab on it would lose its login under its feet
+                        let why = match crate::app::TabitApp::account_users_now(&run2, &format!("{p2}:{n2}")) {
+                            Some((tabs, notes)) => remove_blocked(&n2, &tabs, notes),
+                            None => Some("tabit is busy: try again.".to_string()),
+                        };
+                        if let Some(t) = why {
+                            unsafe { gtk_label_set_text(msg, cstr(&t).as_ptr()) };
+                            return;
                         }
                         let q = format!("Remove {} account “{n2}”?", capitalize(&p2));
-                        let detail = "This computer forgets its login. Tabs that use it stop working after they close. Sessions and settings stay: they are shared.";
+                        let detail = "This computer forgets its login. Sessions and settings stay: they are shared.";
                         if confirm_dialog(dialog, &q, detail) {
                             account_remove(&AccountDirs::real(), &p2, &n2);
                             let f = rf.borrow().clone();
@@ -927,7 +927,7 @@ mod tests {
         // removing: a tab or the notes that use it say no
         let tabs = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(remove_blocked("work", &[], false).is_none());
-        assert_eq!(remove_blocked("work", &tabs(&["api"]), true).unwrap(), "“work” is in use by api. Give that tab another account first (⋯ in the chat), or close it.");
+        assert_eq!(remove_blocked("work", &tabs(&["api"]), true).unwrap(), "“work” is in use by api. Give that tab another account first (⋯ in Tabit Chat), or close it.");
         assert!(remove_blocked("work", &tabs(&["api", "web"]), false).unwrap().contains("in use by api, web. Give those tabs"));
         assert!(remove_blocked("work", &[], true).unwrap().contains("works on the notes"));
         assert!(admin_op(&d, &slot, "state", &json!({})).is_none());
