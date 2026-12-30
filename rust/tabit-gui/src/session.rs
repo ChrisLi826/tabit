@@ -676,8 +676,6 @@ extern "C" {
         user_data: *const libc::c_void,
         attributes: *mut GArray,
     ) -> *mut libc::c_char;
-    fn vte_terminal_get_pty(terminal: *mut libc::c_void) -> *mut libc::c_void;
-    fn vte_pty_get_fd(pty: *mut libc::c_void) -> libc::c_int;
     fn gtk_adjustment_get_lower(adjustment: *mut libc::c_void) -> libc::c_double;
 }
 
@@ -805,11 +803,8 @@ pub fn remote_cursor(term: &tabit_vte::VteTerminal, lines: &mut Vec<String>) -> 
 /// front in this tab, else 0. Only the foreground job counts: a pager
 /// stopped in the background draws nothing.
 pub fn term_pager_rows(term: &tabit_vte::VteTerminal) -> i64 {
-    let pty = unsafe { vte_terminal_get_pty(term.as_ptr()) };
-    if pty.is_null() {
-        return 0;
-    }
-    let fg = unsafe { libc::tcgetpgrp(vte_pty_get_fd(pty)) };
+    let Some(fd) = tabit_vte::tap::program_fd(term) else { return 0 };
+    let fg = unsafe { libc::tcgetpgrp(fd) };
     if fg <= 0 || !pager_in_fg(fg, &|p| tabit_core::procs::text(Path::new(p))) {
         return 0;
     }

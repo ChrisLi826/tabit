@@ -77,14 +77,18 @@ AI tabs are left out: they keep their conversation themselves.
 - It starts with what the tab showed already, then has each line once it is
   finished, with its time: `[15:30:12.345] Link is up`. Settings → **Tabs** can leave
   the time out.
-- The text is clean: no colours or escape codes, and a long line is one line. A
-  full-screen program (`vi`, `top`) may leave parts of its page in it.
-- After a restart of tabit the recording goes on in the same file. What a serial
-  device printed in those seconds may be missing.
+- The text is clean: no colours or escape codes, a long line is one line, and what
+  a full-screen program (`vi`, `top`) draws is left out.
+- After a restart of tabit the recording goes on in the same file. A tmux tab, and a
+  serial tab on `screen`, also get what came in between, without times. When
+  something may be missing, the file says so.
+- It stops by itself, and says so, after 40 full files in one day or when the disk
+  has less than 500 MB left.
 - Everything on the screen goes into the file, also a password or token that a
   device prints.
 
-The `screen` serial tool also keeps its own raw log in `/tmp`, as before.
+The `screen` serial tool also keeps its own raw log in `/tmp`, as before; a
+recording of such a tab is made from it.
 
 Tabs are remembered: the next start restores the same set of sessions
 as fresh processes (serial consoles reconnect, shells start clean —

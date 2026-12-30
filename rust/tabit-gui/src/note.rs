@@ -1400,7 +1400,6 @@ mod tests {
         heavy_notes_lose_colours_until_they_shrink();
         language_follows_save_as_and_json_format();
         find_count_label_follows_python();
-        crate::reclog::tests::widget_checks();
     }
 
     #[test]

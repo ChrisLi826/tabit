@@ -10,7 +10,7 @@ pub mod gtk;
 #[cfg(target_os = "macos")]
 mod mac_dialogs;
 pub mod optional;
-pub mod rowlog;
+pub mod tap;
 
 use libc::{c_char, c_double, c_int, c_long, c_uint, c_void};
 use std::cell::Cell;
@@ -197,7 +197,6 @@ extern "C" {
     fn vte_terminal_hyperlink_check_event(terminal: *mut c_void, event: *mut c_void) -> *mut c_char;
     fn vte_terminal_select_all(terminal: *mut c_void);
     fn gtk_adjustment_get_value(adjustment: *mut c_void) -> c_double;
-    fn gtk_adjustment_get_upper(adjustment: *mut c_void) -> c_double;
     fn gtk_scrollable_get_vadjustment(scrollable: *mut c_void) -> *mut c_void;
 }
 
@@ -503,6 +502,20 @@ impl VteTerminal {
 
     pub fn set_size(&self, cols: c_long, rows: c_long) {
         unsafe { vte_terminal_set_size(self.ptr, cols.max(2), rows.max(1)) }
+        tap::pass_size(self);
+    }
+
+    /// The lines above the cursor's, as far back as they are kept, and the
+    /// part of the cursor's own line before it.
+    pub fn text_so_far(&self) -> (Vec<String>, String) {
+        let (col, row) = self.cursor_position();
+        // a row that is gone reads as an empty one
+        let first = (row - self.row_count() - PLAIN_SCROLLBACK_LINES).max(0);
+        let text = self.text_range(first, 0, row, col).unwrap_or_default();
+        let (above, own) = text.rsplit_once('\n').unwrap_or(("", &text));
+        let above = above.trim_start_matches('\n');
+        let lines = if above.trim().is_empty() { Vec::new() } else { above.lines().map(|l| l.trim_end().to_string()).collect() };
+        (lines, own.to_string())
     }
 
     pub fn column_count(&self) -> c_long {

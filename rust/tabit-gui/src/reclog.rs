@@ -1,14 +1,17 @@
-//! Record Log: what a terminal tab shows, kept in a text file.
+//! Record Log: what a terminal tab prints, kept in a text file.
 //!
 //! Right-click a tab or its terminal, Record Log. The file holds what the
 //! tab showed already, then each finished line with its time. It is in
 //! `~/tabit-logs`, only its owner can read it, and there is a new one each
 //! day and after `MAX_BYTES`. No file is ever deleted by tabit.
 //!
-//! The lines are read from the terminal (`tabit_vte::rowlog`), so a tab that
-//! runs already can be recorded. A tmux tab shows only tmux's own drawing:
-//! there tmux hands over what the pane prints (`pipe-pane`), and a terminal
-//! that is never shown turns it into lines.
+//! The lines are made from the bytes the program sends (`tabit_core::lines`),
+//! never from the screen: what the screen shows does not say what was
+//! cleared, drawn twice, or drawn by vi. The bytes come from
+//! - a tmux tab: tmux hands over what the pane prints (`pipe-pane`);
+//! - a serial tab on `screen`: the raw log that `screen` writes itself, which
+//!   goes on while tabit is closed;
+//! - any other tab: a relay between the program and VTE (`tabit_vte::tap`).
 //!
 //! AI tabs are left out: they keep their conversation themselves.
 
@@ -16,32 +19,32 @@ use crate::app::{main_window, TabitApp};
 use crate::session::{sh_quote, tmux_exact, SavedTab, TMUX_GTK_LIMIT};
 use libc::c_void;
 use serde_json::{json, Value};
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
-use tabit_vte::events::{connect_void, idle_add, timeout_add};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tabit_core::lines::LineMaker;
+use tabit_vte::events::{connect_void, timeout_add};
 use tabit_vte::gtk::{cstr, gtk_menu_item_new_with_label, gtk_menu_shell_append, gtk_separator_menu_item_new};
-use tabit_vte::rowlog::RowLog;
-use tabit_vte::VteTerminal;
+use tabit_vte::tap::Tap;
 
 /// A file that is this big gets a new one after it.
 const MAX_BYTES: u64 = 50_000_000;
-/// So long the screen must be quiet before the place in the log is looked
-/// for again, after a new size or a full-screen program.
-const QUIET: Duration = Duration::from_millis(400);
-/// A device that never stops talking gets no longer than this.
-const LONGEST: Duration = Duration::from_millis(1500);
-/// The same after a start of tabit: a serial tab joins its console again
-/// (2 s later on a Mac) and that draws its last page.
-const JOINED: Duration = Duration::from_secs(4);
+/// So many files in one day are enough: something prints without an end.
+const MAX_FILES: u32 = 40;
+/// A log must not fill the disk: it stops with this much left.
+const KEEP_FREE: u64 = 500_000_000;
 /// The end of the last file that is read to go on after it.
 const LOOK_AT: u64 = 100_000;
+/// The end of screen's raw log that a new recording begins with.
+const SHOWN: u64 = 1_000_000;
+const MISSING: &str = "some lines may be missing here";
+/// So many last lines tell the place in what tmux still holds.
+const SAME: usize = 5;
 
 pub fn log_dir() -> PathBuf {
     PathBuf::from(crate::session::expand_tilde("~/tabit-logs"))
@@ -74,6 +77,10 @@ struct LogFile {
     file: File,
     day: String,
     bytes: u64,
+    /// Files of this recording today.
+    files: u32,
+    /// Bytes until the disk is looked at again.
+    check: u64,
     /// The time at the start of each line.
     times: bool,
 }
@@ -92,7 +99,7 @@ impl LogFile {
                 Err(e) => return Err(e),
             }
         };
-        let mut log = LogFile { dir: dir.into(), label: label.into(), path, file, day: day.clone(), bytes: 0, times };
+        let mut log = LogFile { dir: dir.into(), label: label.into(), path, file, day: day.clone(), bytes: 0, files: 1, check: 0, times };
         log.put(&format!("# {} \u{2014} {day} {time}\n", label.replace(char::is_control, " ")))?;
         Ok(log)
     }
@@ -112,6 +119,8 @@ impl LogFile {
                 file: OpenOptions::new().append(true).open(path)?,
                 day,
                 bytes: m.len(),
+                files: 1,
+                check: 0,
                 times,
             },
             _ => LogFile::create(dir, label, times)?,
@@ -128,8 +137,16 @@ impl LogFile {
             fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
             self.file = OpenOptions::new().append(true).create(true).mode(0o600).open(&self.path)?;
         }
+        let len = text.len() as u64;
+        self.check = self.check.saturating_sub(len);
+        if self.check == 0 {
+            self.check = 1_000_000;
+            if free_space(&self.dir).is_some_and(|free| free < KEEP_FREE) {
+                return Err(io::Error::other("the disk is nearly full"));
+            }
+        }
         self.file.write_all(text.as_bytes())?;
-        self.bytes += text.len() as u64;
+        self.bytes += len;
         Ok(())
     }
 
@@ -139,10 +156,22 @@ impl LogFile {
         }
         let (day, time, ms) = now();
         if day != self.day || self.bytes >= MAX_BYTES {
-            *self = LogFile::create(&self.dir, &self.label, self.times)?;
+            let files = if day == self.day { self.files + 1 } else { 1 };
+            if files > MAX_FILES {
+                return Err(io::Error::other(format!("{MAX_FILES} full files today are enough")));
+            }
+            *self = LogFile { files, ..LogFile::create(&self.dir, &self.label, self.times)? };
         }
         let head = if self.times { format!("[{time}.{ms:03}] ") } else { String::new() };
         self.put(&lines.iter().map(|l| format!("{head}{l}\n")).collect::<String>())
+    }
+
+    /// Lines whose time nobody knows.
+    fn plain(&mut self, lines: &[String]) -> io::Result<()> {
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            return Ok(());
+        }
+        self.put(&format!("{}\n", lines.join("\n")))
     }
 
     /// A line of tabit's own.
@@ -150,6 +179,13 @@ impl LogFile {
         let (_, time, _) = now();
         self.put(&format!("# --- {what} {time} ---\n"))
     }
+}
+
+fn free_space(dir: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(dir.to_string_lossy().as_bytes()).ok()?;
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    #[allow(clippy::unnecessary_cast)] // u32 on a Mac
+    (unsafe { libc::statvfs(c.as_ptr(), &mut v) } == 0).then(|| v.f_bavail as u64 * v.f_frsize as u64)
 }
 
 /// The last lines of a log, without times and without tabit's own.
@@ -180,151 +216,101 @@ fn bare(line: &str) -> &str {
     }
 }
 
-pub struct Recorder {
-    /// The tab's own terminal, or the one tmux's output is put in.
-    term: Rc<VteTerminal>,
-    log: RowLog,
+/// The log being written, fed from the thread that has the bytes.
+struct Writer {
+    maker: LineMaker,
     file: LogFile,
-    /// The place in the log is lost since then, and the last output.
-    lost: Instant,
-    moved: Instant,
-    /// The longest wait before it is looked for.
-    wait: Duration,
-    waiting: bool,
-    pipe: Option<TmuxPipe>,
-    /// The tab's own terminal of a tmux tab and its last size: tmux sizes
-    /// the pane after it.
-    shown: Option<(Weak<VteTerminal>, (i64, i64))>,
-    /// It could not write: told once, by `failed`.
-    broken: bool,
-    failed: Box<dyn Fn(String)>,
+    /// It ended, or could not write.
+    over: bool,
+    failed: Box<dyn Fn(String) + Send>,
 }
 
-type Shared = Rc<RefCell<Recorder>>;
+type Shared = Arc<Mutex<Writer>>;
 
-impl Recorder {
-    fn new(term: Rc<VteTerminal>, log: RowLog, file: LogFile, wait: Duration, failed: Box<dyn Fn(String)>) -> Shared {
-        let ptr = term.as_ptr();
-        term.set_scrollback_lines(tabit_vte::rowlog::SCROLLBACK);
-        let rec = Rc::new(RefCell::new(Recorder { term, log, file, lost: Instant::now(), moved: Instant::now(), wait, waiting: false, pipe: None, shown: None, broken: false, failed }));
-        // the terminal keeps this for good; after Stop there is no recorder
-        let weak = Rc::downgrade(&rec);
-        connect_void(ptr, "contents-changed", move || {
-            if let Some(rec) = weak.upgrade() {
-                Recorder::on_output(&rec);
-            }
-        });
-        rec
-    }
+fn lock(w: &Shared) -> MutexGuard<'_, Writer> {
+    w.lock().unwrap_or_else(|e| e.into_inner())
+}
 
-    fn on_output(rec: &Shared) {
-        let Ok(mut r) = rec.try_borrow_mut() else { return };
-        r.follow_size();
-        let term = Rc::clone(&r.term);
-        match r.log.grab(&term) {
-            Some(lines) => r.write(&lines),
-            None => {
-                r.moved = Instant::now();
-                if !std::mem::replace(&mut r.waiting, true) {
-                    r.lost = r.moved;
-                    let weak = Rc::downgrade(rec);
-                    timeout_add(100, move || Recorder::settle_soon(&weak));
-                }
-            }
+impl Writer {
+    fn feed(&mut self, bytes: &[u8]) {
+        if !self.over {
+            let lines = self.maker.feed(bytes);
+            let done = self.file.lines(&lines);
+            self.check(done);
         }
     }
 
-    /// The tab has another size now: ask tmux for the pane's, off this thread.
-    fn follow_size(&mut self) {
-        let (Some((shown, size)), Some(pipe)) = (&mut self.shown, &self.pipe) else { return };
-        let Some(t) = shown.upgrade() else { return };
-        let is = (t.column_count(), t.row_count());
-        if std::mem::replace(size, is) == is {
-            return;
-        }
-        let (key, pane) = (pipe.key, pipe.pane.clone());
-        std::thread::spawn(move || {
-            let got = tmux(&["display-message", "-p", "-t", &pane, "#{pane_width} #{pane_height}"]).unwrap_or_default();
-            let n: Vec<i64> = got.split_whitespace().filter_map(|n| n.parse().ok()).filter(|n| *n > 0).collect();
-            if let [w, h] = n[..] {
-                idle_add(move || {
-                    if let Some(t) = HIDDEN.with(|h| h.borrow().get(&key).and_then(Weak::upgrade)) {
-                        t.set_size(w, h);
-                    }
-                });
-            }
-        });
-    }
-
-    fn settle_soon(weak: &Weak<RefCell<Recorder>>) -> bool {
-        let Some(rec) = weak.upgrade() else { return false };
-        let Ok(mut r) = rec.try_borrow_mut() else { return true };
-        // a console that is joined again draws its page late: no short cut
-        let quiet = r.wait == LONGEST && r.moved.elapsed() >= QUIET;
-        if !quiet && r.lost.elapsed() < r.wait {
-            return true;
-        }
-        r.settle();
-        false
-    }
-
-    fn settle(&mut self) {
-        (self.waiting, self.wait) = (false, LONGEST);
-        let term = Rc::clone(&self.term);
-        let lines = self.log.settle(&term);
-        self.write(&lines);
-    }
-
-    fn write(&mut self, lines: &[String]) {
-        let missed = self.log.missed();
-        if self.broken {
-            return;
-        }
-        let said = match missed {
-            Some(0) => self.file.mark("some lines may be missing here"),
-            Some(n) => self.file.mark(&format!("{n} lines came too fast and are missing here")),
-            None => Ok(()),
-        };
-        if let Err(e) = said.and_then(|()| self.file.lines(lines)) {
-            self.broken = true;
+    fn check(&mut self, done: io::Result<()>) {
+        if let Err(e) = done {
+            self.over = true;
             (self.failed)(e.to_string());
         }
     }
 
-    /// The last lines and the unfinished one, then `why` it ends here.
+    /// The unfinished line, then `why` it ends here.
     fn finish(&mut self, why: &str) {
-        self.settle();
-        if let Some(line) = self.log.unfinished(&self.term) {
-            self.write(&[line]);
+        if !self.over {
+            let rest: Vec<String> = self.maker.rest().into_iter().collect();
+            let _ = self.file.lines(&rest).and_then(|()| self.file.mark(why));
+            self.over = true;
         }
-        if !self.broken {
-            let _ = self.file.mark(why);
+    }
+}
+
+/// Where the bytes come from; dropped, they stop.
+enum Source {
+    Tap(Tap),
+    Tmux { _open: TmuxPipe },
+    Follow(Follow),
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Source::Tap(t) = self {
+            t.listen(None);
         }
-        self.pipe = None;
-        self.term.set_scrollback_lines(tabit_vte::PLAIN_SCROLLBACK_LINES);
+    }
+}
+
+pub struct Recorder {
+    writer: Shared,
+    source: Source,
+}
+
+impl Recorder {
+    fn finish(&self, why: &str) {
+        if let Source::Follow(f) = &self.source {
+            // what screen has written by now
+            f.catch_up();
+        }
+        lock(&self.writer).finish(why);
+    }
+
+    fn path(&self) -> PathBuf {
+        lock(&self.writer).file.path.clone()
     }
 }
 
 // ---- tmux tabs ------------------------------------------------------
 
-thread_local! {
-    /// The terminals no one sees, by the number their reader has.
-    static HIDDEN: RefCell<HashMap<u64, Weak<VteTerminal>>> = RefCell::new(HashMap::new());
-}
-
 /// tmux's `pipe-pane` of one pane, into a pipe that a thread reads.
 struct TmuxPipe {
-    key: u64,
     pane: String,
-    fifo: PathBuf,
+    stop: Arc<AtomicBool>,
 }
 
 impl Drop for TmuxPipe {
     fn drop(&mut self) {
-        HIDDEN.with(|h| h.borrow_mut().remove(&self.key));
-        let _ = fs::remove_file(&self.fifo);
-        // no command: tmux closes the pipe it has
-        let _ = crate::ai_launch::run_timeout(Command::new("tmux").args(["pipe-pane", "-t", &self.pane]), TMUX_GTK_LIMIT);
+        // also when tmux does not answer: the thread closes its end
+        self.stop.store(true, Ordering::Relaxed);
+        // no command: tmux closes the pipe it has, and the thread ends
+        if tmux(&["pipe-pane", "-t", &self.pane]).is_err() {
+            let pane = self.pane.clone();
+            std::thread::spawn(move || {
+                let mut close = Command::new("tmux");
+                crate::ai_launch::run_timeout(close.args(["pipe-pane", "-t", &pane]), Duration::from_secs(20))
+            });
+        }
     }
 }
 
@@ -336,66 +322,58 @@ fn tmux(args: &[&str]) -> Result<String, String> {
     }
 }
 
-const PANE_FACTS: &str = "#{pane_id} #{pane_width} #{pane_height} #{cursor_x} #{alternate_on} #{pane_pipe}";
-
-/// What tmux's pane shows, and its hidden terminal with that in it.
-struct TmuxStart {
-    term: Rc<VteTerminal>,
-    pipe: TmuxPipe,
-    /// The finished lines the pane held already.
-    before: Vec<String>,
+/// The shown pane of a session as tmux has it.
+struct Pane {
+    id: String,
+    cols: usize,
+    other_screen: bool,
+    /// tmux writes it to a file or a program already.
+    piped: bool,
 }
 
-/// Have tmux hand over what the shown pane of `session` prints. `resume`:
-/// a pipe that is there already is the one of the last tabit.
-fn tmux_start(session: &str, fifo: &Path, resume: bool, on_end: impl Fn() + Send + 'static) -> Result<TmuxStart, String> {
-    let facts = tmux(&["display-message", "-p", "-t", &tmux_exact(session), PANE_FACTS])?;
+fn tmux_pane(session: &str) -> Result<Pane, String> {
+    let facts = tmux(&["display-message", "-p", "-t", &tmux_exact(session), "#{pane_id} #{pane_width} #{alternate_on} #{pane_pipe}"])?;
     let f: Vec<&str> = facts.split_whitespace().collect();
-    let [pane, w, h, _, alt, piped] = f[..] else { return Err(format!("tmux says: {facts}")) };
-    if piped == "1" && !resume {
-        return Err("tmux already writes this pane to a file or a program (pipe-pane).".into());
-    }
-    let (w, h) = (w.parse().unwrap_or(80), h.parse().unwrap_or(24));
-    let term = Rc::new(VteTerminal::new());
-    term.set_scrollback_lines(tabit_vte::rowlog::SCROLLBACK);
-    term.set_rewrap_on_resize(true);
-    term.set_size(w, h);
+    let [id, cols, other, piped] = f[..] else { return Err(format!("tmux says: {facts}")) };
+    Ok(Pane { id: id.into(), cols: cols.parse().unwrap_or(80), other_screen: other == "1", piped: piped == "1" })
+}
 
-    static KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let key = KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// Have tmux hand over what the pane prints from now on: `feed` gets it, and
+/// `ended` is called when tmux closes it. Gives what the pane held already
+/// and its unfinished line.
+fn tmux_pipe(
+    pane: &Pane,
+    fifo: &Path,
+    mut feed: impl FnMut(&[u8]) + Send + 'static,
+    ended: impl FnOnce() + Send + 'static,
+) -> Result<(TmuxPipe, Vec<String>, String), String> {
     let _ = fs::remove_file(fifo);
     let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
     if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
         return Err(io::Error::last_os_error().to_string());
     }
-    let pipe = TmuxPipe { key, pane: pane.to_string(), fifo: fifo.into() };
-    HIDDEN.with(|h| h.borrow_mut().insert(key, Rc::downgrade(&term)));
     let path = fifo.to_path_buf();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
     std::thread::spawn(move || {
         // opens once tmux's `cat` has it open too
-        if let Ok(mut f) = File::open(&path) {
-            let _ = fs::remove_file(&path);
-            let mut buf = vec![0u8; 65536];
-            while let Ok(n @ 1..) = f.read(&mut buf) {
-                let part = buf[..n].to_vec();
-                idle_add(move || {
-                    if let Some(t) = HIDDEN.with(|h| h.borrow().get(&key).and_then(Weak::upgrade)) {
-                        t.feed(&part);
-                    }
-                });
+        let Ok(mut f) = File::open(&path) else { return };
+        let _ = fs::remove_file(&path);
+        let mut buf = vec![0u8; 65536];
+        while let Ok(n @ 1..) = f.read(&mut buf) {
+            if stopped.load(Ordering::Relaxed) {
+                break;
             }
+            feed(&buf[..n]);
         }
-        idle_add(move || {
-            // not when Stop closed it
-            if HIDDEN.with(|h| h.borrow().contains_key(&key)) {
-                on_end();
-            }
-        });
+        ended();
     });
     // one call, so nothing is printed between the picture and the pipe
-    let cat = format!("exec cat > {}", sh_quote(&fifo.to_string_lossy()));
+    let quoted = sh_quote(&fifo.to_string_lossy());
+    let cat = format!("[ -p {quoted} ] && exec cat > {quoted}");
+    let id = pane.id.as_str();
     let got = tmux(&[
-        "display-message", "-p", "-t", pane, "#{cursor_x}", ";", "capture-pane", "-p", "-J", "-t", pane, "-S", "-", ";", "pipe-pane", "-t", pane, &cat,
+        "display-message", "-p", "-t", id, "#{cursor_x}", ";", "capture-pane", "-p", "-J", "-t", id, "-S", "-", ";", "pipe-pane", "-t", id, &cat,
     ]);
     let got = match got {
         Ok(g) => g,
@@ -405,21 +383,91 @@ fn tmux_start(session: &str, fifo: &Path, resume: bool, on_end: impl Fn() + Send
             return Err(e);
         }
     };
+    let pipe = TmuxPipe { pane: pane.id.clone(), stop };
     let (x, shown) = got.split_once('\n').unwrap_or(("0", &got));
-    let mut lines: Vec<String> = if alt == "1" { Vec::new() } else { shown.lines().map(str::to_string).collect() };
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+    let mut lines: Vec<String> = if pane.other_screen { Vec::new() } else { shown.lines().map(|l| l.trim_end().to_string()).collect() };
+    while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
     // the cursor's own line is not finished; it ends where the cursor is
     let x: usize = x.trim().parse().unwrap_or(0);
-    let open = if x == 0 { String::new() } else { format!("{:x$}", lines.pop().unwrap_or_default().trim_end()) };
-    let before: Vec<String> = lines.iter().map(|l| l.trim_end().to_string()).collect();
-    let mut text: String = before.iter().map(|l| format!("{l}\r\n")).collect();
-    text.push_str(&open);
-    if !text.is_empty() {
-        term.feed(text.as_bytes());
+    let open = if x == 0 { String::new() } else { format!("{:x$}", lines.pop().unwrap_or_default()) };
+    Ok((pipe, lines, open))
+}
+
+/// The lines of `now` after the last place where it has the end of `old`;
+/// None: that is not there.
+fn after<'a>(old: &[String], now: &'a [String]) -> Option<&'a [String]> {
+    let text = |l: &&String| !l.trim().is_empty();
+    let end: Vec<&String> = old.iter().rev().filter(text).take(SAME).collect();
+    let at: Vec<usize> = (0..now.len()).filter(|i| text(&&now[*i])).collect();
+    let n = (end.len()..=at.len()).rev().find(|n| !end.is_empty() && end.iter().enumerate().all(|(k, l)| now[at[n - 1 - k]] == **l))?;
+    Some(&now[at[n - 1] + 1..])
+}
+
+// ---- serial tabs on `screen` ----------------------------------------
+
+/// Reads what is added to a file.
+struct Follow {
+    path: PathBuf,
+    at: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    feed: Arc<Mutex<Box<dyn FnMut(&[u8]) + Send>>>,
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
-    Ok(TmuxStart { term, pipe, before })
+}
+
+impl Follow {
+    fn start(path: &Path, at: u64, feed: impl FnMut(&[u8]) + Send + 'static) -> Self {
+        let f = Follow { path: path.into(), at: Arc::new(AtomicU64::new(at)), stop: Arc::default(), feed: Arc::new(Mutex::new(Box::new(feed))) };
+        let (path, at, stop, feed) = (f.path.clone(), Arc::clone(&f.at), Arc::clone(&f.stop), Arc::clone(&f.feed));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                Follow::read(&path, &at, &feed);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        f
+    }
+
+    fn read(path: &Path, at: &AtomicU64, feed: &Mutex<Box<dyn FnMut(&[u8]) + Send>>) {
+        let mut feed = feed.lock().unwrap_or_else(|e| e.into_inner());
+        let from = at.load(Ordering::Relaxed);
+        if !fs::metadata(path).is_ok_and(|m| m.len() > from) {
+            return;
+        }
+        let Ok(mut f) = File::open(path) else { return };
+        if f.seek(SeekFrom::Start(from)).is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; 65536];
+        while let Ok(n @ 1..) = f.read(&mut buf) {
+            feed(&buf[..n]);
+            at.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn catch_up(&self) {
+        Follow::read(&self.path, &self.at, &self.feed);
+    }
+}
+
+/// The raw log of the `screen` that a serial tab shows, and the session's
+/// name; screen.sh names both after the device.
+fn screen_log(argv: &[String], dir: &Path) -> Option<(PathBuf, String)> {
+    let dev = argv.first().filter(|a| a.ends_with("/screen.sh")).and(argv.get(1))?;
+    let name = dev.rsplit('/').next().filter(|n| !n.is_empty())?;
+    let start = format!("screen-{name}-");
+    let log = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| {
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // screen-ttyUSB0-20261230-154620.log
+        n.strip_prefix(&start).and_then(|r| r.strip_suffix(".log")).is_some_and(|t| t.len() == 15 && t.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+    });
+    Some((log.max()?, format!("ap-{name}")))
 }
 
 // ---- the tabs -------------------------------------------------------
@@ -434,6 +482,12 @@ fn saved_log(saved: &SavedTab) -> Option<(PathBuf, bool)> {
 
 fn set_saved_log(saved: &mut SavedTab, path: &Path, on: bool) {
     saved.extra.insert("log".into(), json!({ "path": path.to_string_lossy(), "on": on }));
+}
+
+/// How far `screen`'s raw log was read when tabit ended.
+fn saved_place(saved: &SavedTab) -> Option<(PathBuf, u64)> {
+    let v = saved.extra.get("log")?;
+    Some((v.get("raw")?.as_str()?.into(), v.get("at")?.as_u64()?))
 }
 
 /// What the menus offer for tab `id`: (label, what it does).
@@ -499,82 +553,171 @@ impl TabitApp {
 
     /// The tabs that were recorded when tabit ended go on.
     pub(crate) fn log_resume_all(&mut self) {
-        let on: Vec<(String, PathBuf)> = self
-            .tabs
-            .iter()
-            .filter(|t| t.rec.is_none() && t.child_alive && !t.saved.is_ai())
-            .filter_map(|t| saved_log(&t.saved).filter(|(_, on)| *on).map(|(p, _)| (t.id.clone(), p)))
-            .collect();
+        let on = self.tabs.iter().filter(|t| t.rec.is_none() && t.child_alive && !t.saved.is_ai());
+        let on: Vec<(String, PathBuf)> = on.filter_map(|t| Some((t.id.clone(), saved_log(&t.saved).filter(|(_, on)| *on)?.0))).collect();
         for (id, path) in on {
-            if let Err(e) = self.log_open(&id, Some(&path)) {
-                eprintln!("[tabit] log of tab {id} not resumed: {e}");
-            }
+            self.log_resume(id, path, 0);
         }
+    }
+
+    /// The tab's program has just been started: tmux or `screen` may not be
+    /// there yet, so it is tried for ten seconds.
+    fn log_resume(&mut self, id: String, path: PathBuf, tried: u32) {
+        let still = |app: &TabitApp| app.tabs.iter().any(|t| t.id == id && t.rec.is_none() && t.child_alive);
+        if !still(self) {
+            return;
+        }
+        let Err(why) = self.log_open(&id, Some(&path)) else { return };
+        if tried < 40 {
+            let mut next = Some((id, path));
+            timeout_add(if tried < 20 { 50 } else { 450 }, move || {
+                let Some(rc) = crate::chrome::app_rc() else { return false };
+                let Ok(mut app) = rc.try_borrow_mut() else { return true };
+                if let Some((id, path)) = next.take() {
+                    app.log_resume(id, path, tried + 1);
+                }
+                false
+            });
+            return;
+        }
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            set_saved_log(&mut t.saved, &path, false);
+            log_failed(&format!("\u{201c}{}\u{201d} is not recorded any more", t.saved.label), &why);
+        }
+        self.save_state_soon();
     }
 
     fn log_open(&mut self, id: &str, resume: Option<&Path>) -> Result<(), String> {
         let times = self.settings.get("log_times").and_then(Value::as_bool).unwrap_or(true);
         let fifo = self.cfg_dir.join(format!("log-{id}.fifo"));
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Ok(()) };
-        let Some(own) = t.terminal() else { return Ok(()) };
+        let Some(term) = t.terminal() else { return Ok(()) };
         if t.rec.is_some() {
             return Ok(());
         }
-        let (dir, label) = (log_dir(), t.saved.label.clone());
+        // what can fail for a tab that has just been started comes first
         let session = t.saved.tmux_session();
-        // asked first: a tab that cannot be recorded leaves no empty file
-        let from_tmux = match &session {
-            Some(s) => {
-                let id = id.to_string();
-                let end = move || {
-                    let id = id.clone();
-                    crate::remote_setup::on_app(move |app| app.log_stop(&id, "tmux ended it"));
-                };
-                Some(tmux_start(s, &fifo, resume.is_some(), end)?)
-            }
-            None => None,
-        };
+        let pane = session.as_deref().map(tmux_pane).transpose()?;
+        if pane.as_ref().is_some_and(|p| p.piped) && resume.is_none() {
+            return Err("tmux already writes this pane to a file or a program (pipe-pane).".into());
+        }
+        let raw = if pane.is_none() { serial_log(&t.saved.argv, resume.is_some())? } else { None };
+        let tap = if pane.is_none() && raw.is_none() { Some(Tap::of(&term).map_err(|e| e.to_string())?) } else { None };
+
+        let (dir, label) = (log_dir(), t.saved.label.clone());
         let bad = |e: io::Error| format!("{}: {e}", dir.display());
         let (mut file, last) = match resume {
             Some(p) => LogFile::reopen(p, &dir, &label, times).map_err(bad)?,
             None => (LogFile::create(&dir, &label, times).map_err(bad)?, Vec::new()),
         };
-        let (term, log, before, wait) = match (&from_tmux, resume) {
-            (Some(s), Some(_)) => (Rc::clone(&s.term), RowLog::resume(&last), Vec::new(), LONGEST),
-            (Some(s), None) => (Rc::clone(&s.term), RowLog::resume(&s.before), s.before.clone(), LONGEST),
-            (None, Some(_)) => (Rc::clone(&own), RowLog::resume(&last), Vec::new(), JOINED),
-            (None, None) => {
-                let (log, before) = RowLog::start(&own);
-                (Rc::clone(&own), log, before, LONGEST)
-            }
-        };
-        let started = (|| {
-            if resume.is_some() {
-                return file.mark("tabit was started again");
-            }
-            // what was there has no time of its own
-            if before.iter().any(|l| !l.trim().is_empty()) {
-                file.put(&format!("{}\n", before.join("\n").trim_start_matches('\n')))?;
-            }
-            file.mark("recording from here")
-        })();
-        started.map_err(bad)?;
         let path = file.path.clone();
+        let cols = usize::try_from(term.column_count()).unwrap_or(80);
+        let (before, open) = if tap.is_none() { Default::default() } else { term.text_so_far() };
         let id_f = id.to_string();
         let failed = Box::new(move |e: String| {
             let id = id_f.clone();
             crate::remote_setup::on_app(move |app| {
-                let path = app.log_path(&id).unwrap_or_default();
-                app.log_stop(&id, "stopped");
-                log_failed("The recording stopped", &format!("{}: {e}", path.display()));
+                let now = app.tabs.iter().find(|t| t.id == id).and_then(|t| t.rec.as_ref());
+                if let Some(path) = now.filter(|r| lock(&r.writer).over).map(Recorder::path) {
+                    app.log_stop(&id, "stopped");
+                    log_failed("The recording stopped", &format!("{}: {e}", path.display()));
+                }
             });
         });
-        let rec = Recorder::new(term, log, file, wait, failed);
-        if let Some(s) = from_tmux {
-            let mut r = rec.borrow_mut();
-            r.shown = Some((Rc::downgrade(&own), (own.column_count(), own.row_count())));
-            r.pipe = Some(s.pipe);
-        }
+        let begin = |file: &mut LogFile, before: &[String]| match resume {
+            None => file.plain(before).and_then(|()| file.mark("recording from here")),
+            Some(_) => file.plain(before).and_then(|()| file.mark("tabit was started again")),
+        };
+        let writer = |maker: LineMaker, file: LogFile| Arc::new(Mutex::new(Writer { maker, file, over: false, failed }));
+
+        let rec = if let Some(pane) = pane {
+            // held until the start of the log is written
+            let slot: Arc<Mutex<Option<Shared>>> = Arc::default();
+            let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let width = Arc::new(AtomicU64::new(pane.cols as u64));
+            if pane.cols == cols {
+                // the only pane of its window: as wide as the tab
+                let (w, t) = (Arc::downgrade(&width), std::rc::Rc::downgrade(&term));
+                tabit_vte::events::connect_size_allocate(term.as_ptr(), move |_| {
+                    if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
+                        w.store(t.column_count() as u64, Ordering::Relaxed);
+                    }
+                });
+            }
+            let to = Arc::clone(&slot);
+            let feed = move |b: &[u8]| {
+                if let Some(w) = to.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let mut w = lock(w);
+                    w.maker.set_cols(width.load(Ordering::Relaxed) as usize);
+                    w.feed(b);
+                }
+            };
+            let (id_e, mine) = (id.to_string(), Arc::clone(&slot));
+            let ended = move || {
+                crate::remote_setup::on_app(move |app| {
+                    // not one that was started since
+                    let mine = mine.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let now = app.tabs.iter().find(|t| t.id == id_e).and_then(|t| t.rec.as_ref());
+                    if mine.is_some_and(|m| now.is_some_and(|r| Arc::ptr_eq(&r.writer, &m))) {
+                        app.log_stop(&id_e, "tmux ended it");
+                    }
+                })
+            };
+            let (pipe, shown, open) = tmux_pipe(&pane, &fifo, feed, ended).inspect_err(|_| {
+                if resume.is_none() {
+                    let _ = fs::remove_file(&path);
+                }
+            })?;
+            match resume.map(|_| after(&last, &shown)) {
+                None => begin(&mut file, &shown),
+                Some(Some(new)) => begin(&mut file, new),
+                Some(None) => file.mark(MISSING).and_then(|()| begin(&mut file, &[])),
+            }
+            .map_err(bad)?;
+            let maker = LineMaker::new(pane.cols, &open);
+            let w = writer(if pane.other_screen { maker.on_other_screen() } else { maker }, file);
+            *held = Some(Arc::clone(&w));
+            drop(held);
+            Recorder { writer: w, source: Source::Tmux { _open: pipe } }
+        } else if let Some(raw) = raw {
+            let end = fs::metadata(&raw).map(|m| m.len()).unwrap_or(0);
+            // what came while tabit was closed is in screen's log too
+            let from = saved_place(&t.saved).filter(|(p, at)| resume.is_some() && *p == raw && *at <= end).map(|(_, at)| at);
+            let mut maker = LineMaker::new(cols, "");
+            if resume.is_none() {
+                // the tab shows its last page twice after a new size, or has
+                // joined late: screen's log is what the device said
+                let (bytes, all) = read_part(&raw, end.saturating_sub(SHOWN), end);
+                let lines = maker.feed(&bytes);
+                // the first one may be cut
+                begin(&mut file, &lines[usize::from(end > SHOWN || !all).min(lines.len())..])
+            } else {
+                // tabit was killed: there is no place, only the last lines
+                let (missed, all) = read_part(&raw, from.unwrap_or(0), end);
+                let lines = maker.feed(&missed);
+                let new = if from.is_some() { all.then_some(&lines[..]) } else { after(&last, &lines) };
+                let gap = if new.is_some() { Ok(()) } else { file.mark(MISSING) };
+                gap.and_then(|()| begin(&mut file, new.unwrap_or(if from.is_some() { &lines } else { &[] })))
+            }
+            .map_err(bad)?;
+            let w = writer(maker, file);
+            let to = Arc::clone(&w);
+            Recorder { writer: w, source: Source::Follow(Follow::start(&raw, end, move |b| lock(&to).feed(b))) }
+        } else if let Some(tap) = tap {
+            begin(&mut file, &before).map_err(bad)?;
+            let w = writer(LineMaker::new(cols, &open), file);
+            let (to, wide) = (Arc::clone(&w), tap.clone());
+            tap.listen(Some(Box::new(move |b| {
+                let mut w = lock(&to);
+                if let Some(c) = wide.cols() {
+                    w.maker.set_cols(c);
+                }
+                w.feed(b);
+            })));
+            Recorder { writer: w, source: Source::Tap(tap) }
+        } else {
+            return Ok(());
+        };
         set_saved_log(&mut t.saved, &path, true);
         t.rec = Some(rec);
         crate::groups_ui::set_rec_dot(t.status_lbl, Some(&path.to_string_lossy()));
@@ -582,22 +725,21 @@ impl TabitApp {
         Ok(())
     }
 
-    fn log_path(&self, id: &str) -> Option<PathBuf> {
-        let t = self.tabs.iter().find(|t| t.id == id)?;
-        Some(t.rec.as_ref()?.try_borrow().ok()?.file.path.clone())
-    }
-
     pub(crate) fn log_stop(&mut self, id: &str, why: &str) {
-        let path = self.log_path(id);
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
-        let Some(rec) = t.rec.take() else { return };
-        if let Ok(mut r) = rec.try_borrow_mut() {
-            r.finish(why);
-        }
-        if let Some(p) = path {
-            set_saved_log(&mut t.saved, &p, false);
-        }
-        crate::groups_ui::set_rec_dot(t.status_lbl, None);
+        let path = match t.rec.take() {
+            Some(rec) => {
+                rec.finish(why);
+                crate::groups_ui::set_rec_dot(t.status_lbl, None);
+                rec.path()
+            }
+            // it was to go on after a restart, and has not yet
+            None => match saved_log(&t.saved) {
+                Some((path, true)) => path,
+                _ => return,
+            },
+        };
+        set_saved_log(&mut t.saved, &path, false);
         self.save_state_soon();
     }
 
@@ -605,21 +747,50 @@ impl TabitApp {
     pub(crate) fn log_quit(&mut self) {
         for t in &mut self.tabs {
             let Some(rec) = t.rec.take() else { continue };
-            if let Ok(mut r) = rec.try_borrow_mut() {
-                r.finish("tabit ended");
-                set_saved_log(&mut t.saved, &r.file.path, true);
-            };
+            rec.finish("tabit ended");
+            set_saved_log(&mut t.saved, &rec.path(), true);
+            if let (Source::Follow(f), Some(Value::Object(log))) = (&rec.source, t.saved.extra.get_mut("log")) {
+                log.insert("raw".into(), json!(f.path.to_string_lossy()));
+                log.insert("at".into(), json!(f.at.load(Ordering::Relaxed)));
+            }
         }
     }
 
     /// A new day or a big file: the tab knows the file it is in now.
     pub(crate) fn log_paths_now(&mut self) {
         for t in &mut self.tabs {
-            if let Some(r) = t.rec.as_ref().and_then(|r| r.try_borrow().ok()) {
-                set_saved_log(&mut t.saved, &r.file.path, true);
+            if let Some(r) = &t.rec {
+                set_saved_log(&mut t.saved, &r.path(), true);
             }
         }
     }
+}
+
+/// Bytes `from..to` of a file, at most the last few MB: (bytes, all of them).
+fn read_part(path: &Path, from: u64, to: u64) -> (Vec<u8>, bool) {
+    let start = from.max(to.saturating_sub(5_000_000));
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(start))?;
+        f.take(to - start).read_to_end(&mut bytes)
+    });
+    (bytes, read.is_ok() && start == from)
+}
+
+/// The raw log of a serial tab's `screen`, and tell that `screen` to write
+/// each letter at once: it keeps them for ten seconds else. None: the tab
+/// has no such log. `just_started`: its session must be there first.
+fn serial_log(argv: &[String], just_started: bool) -> Result<Option<PathBuf>, String> {
+    let dir = std::env::var("SCREEN_SH_LOG_DIR").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+    let is_screen = argv.first().is_some_and(|a| a.ends_with("/screen.sh"));
+    let found = screen_log(argv, Path::new(&dir));
+    let runs = |name: &str| crate::serial::screen_sessions().iter().any(|(n, _)| n.rsplit('.').next() == Some(name) || n == name);
+    let Some((path, name)) = found.filter(|(_, name)| runs(name)) else {
+        return if is_screen && just_started { Err("its screen session is not there".into()) } else { Ok(None) };
+    };
+    let flush = ["-S", &name, "-X", "logfile", "flush", "0"];
+    let _ = crate::ai_launch::run_timeout(Command::new("screen").args(flush), TMUX_GTK_LIMIT);
+    Ok(Some(path))
 }
 
 fn log_failed(what: &str, why: &str) {
@@ -628,7 +799,7 @@ fn log_failed(what: &str, why: &str) {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
@@ -715,94 +886,128 @@ pub(crate) mod tests {
     }
 
     fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(8);
+        let end = std::time::Instant::now() + Duration::from_secs(8);
         while !ok() {
-            assert!(Instant::now() < end, "waited for {what}");
-            tabit_vte::settle_vte();
+            assert!(std::time::Instant::now() < end, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// Called by the one test that may use GTK (note.rs).
-    pub(crate) fn widget_checks() {
-        a_terminal_is_recorded();
-        a_tmux_pane_is_recorded();
+    fn writer(d: &Path) -> (Shared, PathBuf) {
+        let file = LogFile::create(d, "t", true).unwrap();
+        let path = file.path.clone();
+        (Arc::new(Mutex::new(Writer { maker: LineMaker::new(80, ""), file, over: false, failed: Box::new(|e| panic!("{e}")) })), path)
     }
 
-    fn rec_of(term: Rc<VteTerminal>, log: RowLog, d: &Path) -> Shared {
-        Recorder::new(term, log, LogFile::create(d, "t", true).unwrap(), LONGEST, Box::new(|e| panic!("{e}")))
-    }
-
-    fn a_terminal_is_recorded() {
-        let d = tmp("widget");
-        let term = Rc::new(VteTerminal::new());
-        term.set_scrollback_lines(1000);
-        term.set_size(80, 24);
-        let (log, _) = RowLog::start(&term);
-        let rec = rec_of(Rc::clone(&term), log, &d);
-        let path = rec.borrow().file.path.clone();
-        term.feed(b"one\r\ntwo\r\nlog");
-        wait_for("two lines", || read(&path).len() == 3);
-        // another size: the place is found again by itself
-        term.set_size(60, 20);
-        term.feed(b"in: \r\nthree\r\n");
-        wait_for("the line after it", || read(&path).last().unwrap() == "T three");
-        // also when the device never stops talking
-        term.set_size(70, 20);
-        let mut n = 0;
-        wait_for("a line in time", || {
-            n += 1;
-            term.feed(format!("n {n}\r\n").as_bytes());
-            read(&path).last().unwrap().starts_with("T n ")
-        });
-        wait_for("all of them", || read(&path).len() == 5 + n);
-        let all: Vec<String> = (1..=n).map(|i| format!("T n {i}")).collect();
-        assert_eq!(read(&path)[5..], all);
-        term.feed(b"last");
-        tabit_vte::settle_vte();
-        rec.borrow_mut().finish("stopped");
+    #[test]
+    fn a_writer_ends_once_and_says_when_it_cannot_write() {
+        let d = tmp("writer");
+        let (w, path) = writer(&d);
+        lock(&w).feed(b"one\r\nlog");
+        lock(&w).feed(b"in: ");
+        lock(&w).finish("stopped");
+        lock(&w).feed(b"late\r\n");
+        lock(&w).finish("stopped");
         let got = read(&path);
-        assert_eq!(got[1..5], v(&["T one", "T two", "T login:", "T three"]));
-        assert_eq!(got[5 + n], "T last");
-        assert!(got[6 + n].starts_with("# --- stopped "));
-        drop(rec);
-        term.feed(b"\r\nafter\r\n");
-        tabit_vte::settle_vte();
-        assert_eq!(read(&path).len(), 7 + n);
+        assert_eq!(got[1..3], v(&["T one", "T login:"]));
+        assert!(got.len() == 4 && got[3].starts_with("# --- stopped "));
+
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let s2 = Arc::clone(&said);
+        lock(&w).over = false;
+        lock(&w).failed = Box::new(move |e| s2.lock().unwrap().push(e));
+        lock(&w).file.files = MAX_FILES;
+        lock(&w).file.bytes = MAX_BYTES;
+        lock(&w).feed(b"a\r\nb\r\n");
+        lock(&w).feed(b"c\r\n");
+        assert_eq!(said.lock().unwrap().len(), 1);
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn the_place_in_what_tmux_holds_is_after_the_last_lines() {
+        let now = v(&["a", "b", "", "c", "d", "e", "b", "c", "d", "e", "f", "", "g"]);
+        assert_eq!(after(&v(&["x", "b", "c", "d", "", "e", "f"]), &now).unwrap(), v(&["", "g"]));
+        assert_eq!(after(&v(&["a", "b"]), &now).unwrap()[..2], v(&["", "c"]));
+        assert_eq!(after(&v(&["g"]), &now).unwrap(), v(&[]));
+        assert!(after(&v(&["b", "x"]), &now).is_none());
+        assert!(after(&[], &now).is_none());
+    }
+
+    #[test]
+    fn a_serial_tab_is_known_by_its_screen_log() {
+        let d = tmp("screen");
+        fs::create_dir_all(&d).unwrap();
+        for f in ["screen-ttyUSB0-20261224-154506.log", "screen-ttyUSB0-20261211-105711.log", "screen-ttyUSB01-20271211-105711.log", "screen-ttyUSB0-20271211-105711.log.gz"] {
+            fs::write(d.join(f), "x").unwrap();
+        }
+        let argv = v(&["/home/me/.config/tabit/screen.sh", "/dev/ttyUSB0", "115200"]);
+        assert_eq!(screen_log(&argv, &d), Some((d.join("screen-ttyUSB0-20261224-154506.log"), "ap-ttyUSB0".into())));
+        assert_eq!(screen_log(&v(&["/home/me/.config/tabit/screen.sh", "/dev/ttyUSB7"]), &d), None);
+        assert_eq!(screen_log(&v(&["/usr/bin/picocom", "/dev/ttyUSB0"]), &d), None);
+        assert_eq!(screen_log(&v(&["/bin/bash"]), &d), None);
+
+        // what is added is read, from the place that is asked for
+        let raw = d.join("raw");
+        fs::write(&raw, "old\r\nnew\r\n").unwrap();
+        let (w, path) = writer(&d);
+        let to = Arc::clone(&w);
+        let f = Follow::start(&raw, 5, move |b| lock(&to).feed(b));
+        wait_for("the first line", || read(&path).len() == 2);
+        let mut add = OpenOptions::new().append(true).open(&raw).unwrap();
+        add.write_all(b"more\r\nand mo").unwrap();
+        wait_for("the next line", || read(&path).len() == 3);
+        add.write_all(b"re\r\n").unwrap();
+        f.catch_up();
+        assert_eq!(read(&path)[1..], v(&["T new", "T more", "T and more"]));
+        assert_eq!(f.at.load(Ordering::Relaxed), fs::metadata(&raw).unwrap().len());
+        assert_eq!(read_part(&raw, 5, 10), (b"new\r\n".to_vec(), true));
+        assert!(!read_part(&d.join("none"), 0, 10).1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_tmux_pane_is_recorded() {
         // the tests' own tmux server (TMUX_TMPDIR), never the user's
-        if crate::session::which("tmux").is_none() || std::env::var_os("TMUX_TMPDIR").is_none() {
+        let own = std::env::var_os("TMUX_TMPDIR").is_some() && std::env::var_os("TMUX").is_none();
+        if crate::session::which("tmux").is_none() || !own {
             return;
         }
         let d = tmp("tmux");
         fs::create_dir_all(&d).unwrap();
         let sess = format!("reclog{}", std::process::id());
+        assert!(tmux_pane(&sess).is_err());
         let say = d.join("say");
         let sh = format!("echo before; printf 'open '; while [ ! -e '{0}' ]; do sleep 0.05; done; cat '{0}'; sleep 60", say.display());
         tmux(&["new-session", "-d", "-x", "70", "-y", "20", "-s", &sess, &sh]).unwrap();
         wait_for("tmux", || tmux(&["capture-pane", "-p", "-t", &tmux_exact(&sess)]).is_ok_and(|t| t.contains("open")));
-        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let e2 = std::sync::Arc::clone(&ended);
-        let set = move || e2.store(true, std::sync::atomic::Ordering::Relaxed);
-        let s = tmux_start(&sess, &d.join("p.fifo"), false, set).unwrap();
-        assert_eq!(s.before, v(&["before"]));
-        // a second one is refused: the first would stop silently
-        assert!(tmux_start(&sess, &d.join("q.fifo"), false, || ()).is_err_and(|e| e.contains("pipe-pane")));
-        let rec = rec_of(s.term, RowLog::resume(&s.before), &d);
-        rec.borrow_mut().pipe = Some(s.pipe);
-        let path = rec.borrow().file.path.clone();
-        let long = "long ".repeat(40);
+        let pane = tmux_pane(&sess).unwrap();
+        assert_eq!((pane.cols >= 70, pane.other_screen, pane.piped), (true, false, false));
+        let (w, path) = writer(&d);
+        let (to, ended) = (Arc::clone(&w), Arc::new(AtomicBool::new(false)));
+        let e2 = Arc::clone(&ended);
+        let set = move || e2.store(true, Ordering::Relaxed);
+        let (pipe, before, open) = tmux_pipe(&pane, &d.join("p.fifo"), move |b| lock(&to).feed(b), set).unwrap();
+        assert_eq!((before, open.as_str()), (v(&["before"]), "open "));
+        // a second one would end the first: the tab is refused then
+        assert!(tmux_pane(&sess).unwrap().piped);
+        lock(&w).maker = LineMaker::new(pane.cols, &open);
+        let long = "long ".repeat(4000);
         fs::write(d.join("say.new"), format!("end\n\x1b[31mred\x1b[0m\n{long}\n")).unwrap();
         fs::rename(d.join("say.new"), &say).unwrap();
         wait_for("its lines", || read(&path).len() >= 4);
         assert_eq!(read(&path)[1..], v(&["T open end", "T red", &format!("T {}", long.trim_end())]));
         assert!(!d.join("p.fifo").exists());
-        // the session ends: the tab is told
+        // stopped: tmux closes it, and the thread ends
+        drop(pipe);
+        wait_for("the end", || ended.load(Ordering::Relaxed));
+        assert!(!tmux_pane(&sess).unwrap().piped);
+        // begun and stopped at once, again and again: nothing stays behind
+        for _ in 0..10 {
+            drop(tmux_pipe(&pane, &d.join("p.fifo"), |_| (), || ()).unwrap());
+        }
+        wait_for("the pipes to go", || !d.join("p.fifo").exists());
         tmux(&["kill-session", "-t", &tmux_exact(&sess)]).unwrap();
-        wait_for("the end", || ended.load(std::sync::atomic::Ordering::Relaxed));
-        drop(rec);
         fs::remove_dir_all(&d).unwrap();
     }
 }

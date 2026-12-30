@@ -183,7 +183,7 @@ pub struct TabEntry {
     /// wakes once its program has ended (Python `_wake_on_exit`).
     pub wake_on_exit: bool,
     /// Its output is being written to a file (reclog.rs).
-    pub rec: Option<Rc<RefCell<crate::reclog::Recorder>>>,
+    pub rec: Option<crate::reclog::Recorder>,
 }
 
 impl TabEntry {
@@ -4495,6 +4495,11 @@ impl TabitApp {
                     }
                     self.save_state_soon();
                     timeout_add(300, || {
+                        if let Some(Ok(mut app)) = crate::chrome::app_rc().as_ref().map(|rc| rc.try_borrow_mut()) {
+                            // the logs being recorded end at a known place
+                            app.log_quit();
+                            app.save_state_soon();
+                        }
                         restart_failed(restart_self());
                         false
                     });
