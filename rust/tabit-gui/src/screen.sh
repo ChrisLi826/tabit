@@ -87,6 +87,9 @@ if [ -n "$holder_pid" ] && [ "$FORCE" = "0" ]; then
         $1 ~ "^"pid"\\." { print $1; exit }')
     if [ -n "$existing_session" ]; then
         echo "screen.sh: $DEV already held by screen session '$existing_session' — multi-attaching with -x"
+        # a Mac's own screen (2006) hangs when it is joined while it still
+        # lets go of the last client, as when tabit restarts
+        [ "$(uname)" = Darwin ] && sleep 2
         exec screen -x "$existing_session"
     fi
     holder_cmd=$(ps -p "$holder_pid" -o cmd= 2>/dev/null | head -c 120)

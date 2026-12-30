@@ -649,6 +649,7 @@ vte-terminal {{ padding: 6px 8px; }}
 scrollbar.term-scroll {{ border-left-color: transparent; }}
 scrollbar.term-scroll slider {{ min-width: 5px; margin: 2px; border-radius: 4px; }}
 dialog, dialog .dialog-action-area, dialog notebook > stack, dialog notebook > header {{ background-color: {sidebar_bg}; color: {text}; }}
+dialog .dialog-action-area {{ padding: 4px 8px 8px 8px; }}
 entry:focus {{ border-color: {accent}; box-shadow: inset 0 0 0 1px {accent}; }}
 entry selection, textview text selection {{ background-color: {accent}; color: {bg}; }}
 check:checked, radio:checked, check:checked:hover, radio:checked:hover {{ background-image: image({accent}); border-color: {accent}; color: {bg}; }}

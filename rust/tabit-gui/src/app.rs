@@ -1160,14 +1160,33 @@ impl TabitApp {
                 envv.push(format!("TABIT_AGENT={id}"));
             }
         }
-        let title_for_err = saved.label.clone();
+        let (id_err, vte_err) = (id.to_string(), pane.term.as_ptr() as usize);
+        let prog = spawn_argv.first().cloned().unwrap_or_default();
         let pid_cell = Rc::clone(&pane.child_pid);
         pid_cell.set(0);
         pane.term.spawn_async(Some(&cwd), &spawn_argv, &envv, move |res| match res {
             // kept for the live folder (Python `_term_cwd`)
             Ok(pid) => pid_cell.set(pid),
-            Err(e) => eprintln!("[tabit] spawn {title_for_err} failed: {e}"),
+            Err(e) => {
+                eprintln!("[tabit] spawn {prog} failed: {e}");
+                crate::remote_setup::on_app(move |app| {
+                    if app.tabs.iter().any(|t| t.id == id_err && t.vte().is_some_and(|v| v.as_ptr() as usize == vte_err)) {
+                        app.on_spawn_failed(&id_err, &prog, &e);
+                    }
+                });
+            }
         });
+    }
+
+    /// The tab's program did not start (it is not installed): the tab says
+    /// so and has exited. It stayed empty and "running" before.
+    fn on_spawn_failed(&mut self, id: &str, prog: &str, err: &str) {
+        let installed = crate::session::which(prog).is_some();
+        if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+            t.feed_note(&crate::serial::start_failed_text(prog, installed, err), false);
+        }
+        // 127 is what a shell gives for a command that is not there
+        self.on_child_exited(id, 127 << 8, std::time::Duration::ZERO);
     }
 
     /// A restored asleep or exited AI tab: its terminal, with `note` in
@@ -2833,7 +2852,7 @@ impl TabitApp {
                 continue;
             }
             if !crate::serial::ssh_tool_has_pexpect() {
-                crate::ui_util::message(dlg, "Connect needs pexpect", "Install it with:  sudo apt install python3-pexpect\n(or: pip install pexpect)");
+                crate::ui_util::message(dlg, "Connect needs pexpect", &format!("Install it with:  {}", crate::serial::PEXPECT_HOW));
                 continue;
             }
             break Some(ConnectFields {
@@ -3237,7 +3256,7 @@ impl TabitApp {
         let fields = connect_phone_values(body, &last, &crate::serial::ssh_tool_device_types())
             .map_err(|k| connect_phone_error(k).to_string())?;
         if !crate::serial::ssh_tool_has_pexpect() {
-            return Err("connect needs pexpect".into());
+            return Err(format!("connect needs pexpect: {}", crate::serial::PEXPECT_HOW));
         }
         crate::serial::save_connect_last(&last_path, &connect_remember(&fields));
         let spec = connect_launch(&fields, &ssh_tool_dir().join("connect.py").to_string_lossy());

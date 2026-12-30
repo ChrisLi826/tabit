@@ -158,6 +158,15 @@ class TestNewTabPage(unittest.TestCase):
         self.assertIn("else clearAiName()", body)
         self.assertIn('id="nhid"', body)
 
+    def test_only_tools_that_are_installed_are_offered(self):
+        # the list the server gives replaces the page's own, also an empty
+        # one; what is missing is named under it, as text
+        with open(PAGE, encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("if (opt.tools) {", page)
+        self.assertIn('$("ntoolhint").textContent = opt.tools_missing || "";', page)
+        self.assertIn('id="ntoolhint" class="note forser" hidden', page)
+
     def test_server_still_accepts_a_cached_command(self):
         with open(os.path.join(ROOT, "tabit.py"), encoding="utf-8") as f:
             src = f.read()

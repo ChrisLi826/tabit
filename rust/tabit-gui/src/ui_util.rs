@@ -148,6 +148,7 @@ pub mod ffi {
         pub fn gtk_label_set_markup(l: *mut c_void, s: *const c_char);
         pub fn gtk_label_set_line_wrap(l: *mut c_void, on: c_int);
         pub fn gtk_label_set_max_width_chars(l: *mut c_void, n: c_int);
+        pub fn gtk_label_set_selectable(l: *mut c_void, on: c_int);
         pub fn gtk_separator_new(orientation: c_int) -> *mut c_void;
         pub fn gtk_widget_set_focus_on_click(w: *mut c_void, on: c_int);
         pub fn gtk_popover_new(relative_to: *mut c_void) -> *mut c_void;

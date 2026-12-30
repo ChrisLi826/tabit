@@ -41,6 +41,56 @@ pub const SERIAL_BACKENDS: [&str; 5] = ["screen", "kermit", "picocom", "ssh", "t
 pub const SERIAL_NET_BACKENDS: [&str; 2] = ["ssh", "telnet"];
 pub const CONNECT_DEVICE_TYPES: [&str; 4] = ["auto", "ap", "gateway", "camera"];
 
+/// The tools that are on this computer, in the list's order: one that is not
+/// would open a tab with nothing in it.
+pub fn tools_here(has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    SERIAL_BACKENDS.into_iter().filter(|t| has(t)).collect()
+}
+
+/// The package that brings a tool. On a Mac screen and ssh are always there,
+/// and Homebrew's kermit is no longer looked after: nothing to suggest.
+fn tool_package(tool: &str, mac: bool) -> Option<&'static str> {
+    match (tool, mac) {
+        ("picocom", _) => Some("picocom"),
+        ("telnet", _) => Some("telnet"),
+        ("screen", false) => Some("screen"),
+        ("kermit", false) => Some("ckermit"),
+        ("ssh", false) => Some("openssh-client"),
+        _ => None,
+    }
+}
+
+/// Which of `tools` are missing and how to add them, in one line; "" when
+/// there is nothing to say.
+pub fn tools_missing(tools: &[&str], has: impl Fn(&str) -> bool, mac: bool) -> String {
+    let (names, packs): (Vec<&str>, Vec<&str>) =
+        tools.iter().filter(|t| !has(t)).filter_map(|t| Some((*t, tool_package(t, mac)?))).unzip();
+    if names.is_empty() {
+        return String::new();
+    }
+    let with = if mac { "brew install" } else { "sudo apt install" };
+    format!("Not installed: {}. To add: {with} {}", names.join(", "), packs.join(" "))
+}
+
+const ON_A_MAC: bool = cfg!(target_os = "macos");
+
+fn is_here(tool: &str) -> bool {
+    crate::session::which(tool).is_some()
+}
+
+/// Why a tab's program did not start, for the tab to say.
+pub fn start_failed_text(prog: &str, installed: bool, err: &str) -> String {
+    let name = prog.rsplit('/').next().unwrap_or(prog);
+    if installed {
+        return format!("could not start {name}: {err}");
+    }
+    let add = tools_missing(&[name], |_| false, ON_A_MAC);
+    match add.split_once(". ") {
+        Some((_, how)) => format!("{name} is not installed. {how}"),
+        None => format!("{name} is not installed."),
+    }
+}
+
 pub fn screen_sh_path(cfg_dir: &Path) -> PathBuf {
     cfg_dir.join("screen.sh")
 }
@@ -495,6 +545,14 @@ pub fn connect_launch(f: &ConnectFields, conn_py: &str) -> ConnectSpec {
     }
 }
 
+/// How to add pexpect. A Mac has no apt, and its python3 may be Homebrew's,
+/// which takes a package only with the second flag.
+pub const PEXPECT_HOW: &str = if cfg!(target_os = "macos") {
+    "python3 -m pip install --user pexpect  (Homebrew's python3: add --break-system-packages)"
+} else {
+    "sudo apt install python3-pexpect  (or: pip install pexpect)"
+};
+
 /// Python `_ssh_tool_has_pexpect`: connect.py needs it.
 pub fn ssh_tool_has_pexpect() -> bool {
     Command::new("python3")
@@ -523,11 +581,12 @@ pub fn tmux_apply_user_conf() {
 }
 
 /// Python `_remote_new_options`, with the facts passed in.
-pub fn new_options_reply(devices: Vec<String>, connect_form: Option<Value>) -> Value {
+pub fn new_options_reply(devices: Vec<String>, connect_form: Option<Value>, tools: Vec<&str>, missing: String) -> Value {
     let mut out = json!({
         "devices": devices,
         "baud": DEFAULT_BAUD,
-        "tools": SERIAL_BACKENDS,
+        "tools": tools,
+        "tools_missing": missing,
         "connect": connect_form.is_some(),
     });
     if let Some(f) = connect_form {
@@ -556,7 +615,7 @@ pub fn remote_new_options(cfg_dir: &Path) -> Value {
         let (envs, types) = crate::session::connect_lists();
         connect_public(&load_connect_last(&cfg_dir.join("connect_last.json")), &envs, &types)
     });
-    new_options_reply(detect_serial_ports(), form)
+    new_options_reply(detect_serial_ports(), form, tools_here(is_here), tools_missing(&SERIAL_BACKENDS, is_here, ON_A_MAC))
 }
 
 /// Python `_screen_sessions`: running GNU screen sessions as
@@ -651,10 +710,11 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
     let baud = unsafe { gtk_entry_new() };
     let port = unsafe { gtk_entry_new() };
     let tool = unsafe { gtk_combo_box_text_new() };
-    for t in SERIAL_BACKENDS {
+    for t in tools_here(is_here) {
         unsafe { gtk_combo_box_text_append(tool, cstr(t).as_ptr(), cstr(t).as_ptr()) };
     }
     unsafe { gtk_combo_box_set_active(tool, 0) }; // screen
+    let missing = tools_missing(&SERIAL_BACKENDS, is_here, ON_A_MAC);
     let screens_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     unsafe {
         gtk_entry_set_placeholder_text(host, cstr("user@host").as_ptr());
@@ -689,8 +749,17 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         uf::gtk_grid_attach(grid, field2_box, 1, 1, 1, 1);
         uf::gtk_grid_attach(grid, crate::ui_util::label_left("Tool"), 0, 2, 1, 1);
         uf::gtk_grid_attach(grid, tool, 1, 2, 1, 1);
+        if !missing.is_empty() {
+            // the command can be marked and copied
+            let l = crate::ui_util::label_left(&missing);
+            uf::gtk_label_set_line_wrap(l, 1);
+            uf::gtk_label_set_max_width_chars(l, 44);
+            uf::gtk_label_set_selectable(l, 1);
+            add_class(l, "session-sub");
+            uf::gtk_grid_attach(grid, l, 1, 3, 1, 1);
+        }
         uf::gtk_widget_set_margin_top(screens_box, 8);
-        uf::gtk_grid_attach(grid, screens_box, 0, 3, 2, 1);
+        uf::gtk_grid_attach(grid, screens_box, 0, 4, 2, 1);
         // Python puts Cancel / Open right under the fields, not in the
         // far-right action area; Open is the default (Enter)
         let btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -700,7 +769,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         let open_b = gtk_button_new_with_label(cstr("Open").as_ptr());
         gtk_box_pack_start(btns, cancel_b, 0, 0, 0);
         gtk_box_pack_start(btns, open_b, 0, 0, 0);
-        uf::gtk_grid_attach(grid, btns, 0, 4, 2, 1);
+        uf::gtk_grid_attach(grid, btns, 0, 5, 2, 1);
         connect_void(cancel_b, "clicked", move || gtk_dialog_response(dlg, GTK_RESPONSE_CANCEL));
         connect_void(open_b, "clicked", move || gtk_dialog_response(dlg, GTK_RESPONSE_OK));
         crate::ui_util::make_default(dlg, open_b);
@@ -852,7 +921,12 @@ impl TabitApp {
     /// `_remote_new` kind "serial").
     pub(crate) fn serial_spec_from_api(&self, body: &Value) -> Result<SerialSpec, String> {
         let s = |k: &str, d: &'static str| body.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
-        serial_spec(&s("tool", "screen"), &s("target", ""), &s("rate", ""), &screen_sh_path(&self.cfg_dir), &kermrc())
+        let tool = s("tool", "screen");
+        let spec = serial_spec(&tool, &s("target", ""), &s("rate", ""), &screen_sh_path(&self.cfg_dir), &kermrc())?;
+        if !is_here(&tool) {
+            return Err(start_failed_text(&tool, false, ""));
+        }
+        Ok(spec)
     }
 }
 
@@ -1011,6 +1085,35 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// A Mac's screen is from 2006: joined just after its last client lost its
+    /// terminal (tabit restarted) it hangs. There the script waits first.
+    #[test]
+    fn a_mac_waits_before_it_joins_a_running_screen() {
+        let d = std::env::temp_dir().join(format!("tabit-scrwait-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let put = |name: &str, body: &str| {
+            let p = d.join(name);
+            fs::write(&p, format!("#!/bin/bash\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put("fuser", "echo ' 4242'");
+        put("uname", "echo \"$FAKE_OS\"");
+        put("sleep", "echo \"sleep $1\" >> \"$STEPS\"");
+        put("screen", "case $1 in -ls) printf '\\t4242.ap-null\\t(Detached)\\n';; *) echo \"screen $*\" >> \"$STEPS\";; esac");
+        let sh = d.join("screen.sh");
+        ensure_screen_sh(&sh);
+        let steps = |os: &str| {
+            let log = d.join(format!("steps-{os}"));
+            let path = format!("{}:{}", d.display(), std::env::var("PATH").unwrap());
+            let out = Command::new("bash").arg(&sh).args(["/dev/null", "115200"]).env("PATH", path).env("FAKE_OS", os).env("STEPS", &log).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            fs::read_to_string(&log).unwrap()
+        };
+        assert_eq!(steps("Darwin"), "sleep 2\nscreen -x 4242.ap-null\n");
+        assert_eq!(steps("Linux"), "screen -x 4242.ap-null\n");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn serial_spec_matches_python() {
         let sh = Path::new("/cfg/screen.sh");
@@ -1034,6 +1137,23 @@ mod tests {
         assert_eq!(serial_spec("ssh", " ", "", sh, kr).unwrap_err(), "give a host");
         assert_eq!(serial_spec("screen", "", "", sh, kr).unwrap_err(), "give a device path");
         assert_eq!(serial_spec("screen", "/dev/a\nb", "", sh, kr).unwrap_err(), "that value is too long");
+    }
+
+    #[test]
+    fn only_tools_that_are_here_are_listed_and_the_rest_says_how() {
+        let has = |t: &str| t == "screen" || t == "ssh";
+        assert_eq!(tools_here(has), ["screen", "ssh"]);
+        assert_eq!(tools_here(|_| true), SERIAL_BACKENDS);
+        assert_eq!(tools_missing(&SERIAL_BACKENDS, |_| true, false), "");
+        assert_eq!(
+            tools_missing(&SERIAL_BACKENDS, has, false),
+            "Not installed: kermit, picocom, telnet. To add: sudo apt install ckermit picocom telnet"
+        );
+        // Homebrew's kermit is not looked after any more: not suggested
+        assert_eq!(tools_missing(&SERIAL_BACKENDS, has, true), "Not installed: picocom, telnet. To add: brew install picocom telnet");
+        assert_eq!(start_failed_text("/x/foo", false, "e"), "foo is not installed.");
+        assert_eq!(start_failed_text("foo", true, "no more memory"), "could not start foo: no more memory");
+        assert!(start_failed_text("picocom", false, "").starts_with("picocom is not installed. To add: "));
     }
 
     #[test]
@@ -1077,13 +1197,14 @@ mod tests {
         assert_eq!(form["saved_password"], true);
         assert_eq!(form["saved_ticket"], false);
         assert!(form.get("password").is_none(), "secrets never leave");
-        let out = new_options_reply(vec!["/dev/ttyUSB0".into()], Some(form));
+        let out = new_options_reply(vec!["/dev/ttyUSB0".into()], Some(form), SERIAL_BACKENDS.to_vec(), String::new());
         assert_eq!(out["devices"], json!(["/dev/ttyUSB0"]));
         assert_eq!(out["baud"], "115200");
         assert_eq!(out["tools"], json!(["screen", "kermit", "picocom", "ssh", "telnet"]));
         assert_eq!(out["connect"], true);
         assert_eq!(out["connect_form"]["envs"], json!(["prod", "dev"]));
-        let out = new_options_reply(vec![], None);
+        let out = new_options_reply(vec![], None, vec![], "Not installed: screen".into());
+        assert_eq!((&out["tools"], &out["tools_missing"]), (&json!([]), &json!("Not installed: screen")));
         assert_eq!(out["connect"], false);
         assert!(out.get("connect_form").is_none());
     }

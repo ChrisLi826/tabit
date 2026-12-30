@@ -248,7 +248,6 @@ shortcuts.
 - The Desktop view needs **Screen Recording** and **Accessibility** in System
   Settings > Privacy & Security; then restart tabit. The AI tabs run inside
   tabit, so they get the same rights.
-- Not tried yet on a Mac: serial cables.
 
 ## Requirements
 
@@ -259,7 +258,8 @@ These are for Linux; for a Mac see above.
   `cargo`
 - WebKit2 for the note Markdown preview (tabit 2 also needs `python3-markdown`)
 - libnotify for AI status notifications
-- `screen` and `picocom` for serial sessions
+- `screen` and `picocom` for serial sessions (`kermit` and `telnet` too, when
+  you add them)
 - Tailscale for Remote (tabit can install it for you)
 - Tested on Ubuntu / Xubuntu
 

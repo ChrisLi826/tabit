@@ -7,6 +7,9 @@
 //! card, and the desktop dialog shows too; the first answer wins.
 
 mod chat;
+#[cfg(target_os = "macos")]
+#[path = "../../tabit-vte/src/mac_dialogs.rs"]
+mod mac_dialogs;
 
 use libc::{c_char, c_int, c_void};
 use std::env;
@@ -143,6 +146,7 @@ fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
         const THIS_PROCESS: [u32; 2] = [0, 2];
         const WINDOWS_ONLY: u32 = 4;
         unsafe { TransformProcessType(&THIS_PROCESS, WINDOWS_ONLY) };
+        mac_dialogs::solid_title_bars();
     }
 
     let user = env::var("USER")
