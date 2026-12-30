@@ -84,7 +84,8 @@ impl Answer {
                 break;
             }
             if let Some((k, v)) = line.split_once(':') {
-                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                // a lone \r could end the line for a browser
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().replace(|c: char| c.is_control(), " ")));
             }
         }
         Some(Answer { status, headers, body: Box::new(r) })
@@ -263,18 +264,20 @@ fn ips_of(st: &Value, host: &str) -> Vec<String> {
         .collect()
 }
 
+/// The computer's name in front of an id of its own.
+fn put_name(id: &mut Value, pc: &str) {
+    if let Some(s) = id.as_str() {
+        *id = json!(format!("{pc}{MARK}{s}"));
+    }
+}
+
 /// The other computer's list as ours: its name in front of every id that a
-/// page sends back. Its groups and its usage stay with it.
+/// page sends back. Its groups stay with it.
 fn ours(mut data: Value, pc: &str) -> Value {
-    let put = |v: &mut Value| {
-        if let Some(id) = v.as_str() {
-            *v = json!(format!("{pc}{MARK}{id}"));
-        }
-    };
+    let put = |v: &mut Value| put_name(v, pc);
     let planner = data.get("planner").cloned().unwrap_or(Value::Null);
     if let Some(all) = data.as_object_mut() {
         all.remove("groups");
-        all.remove("usage");
     }
     let rows = data.get_mut("chats").and_then(Value::as_array_mut).into_iter().flatten();
     for r in rows {
@@ -307,18 +310,25 @@ pub fn elsewhere(req: &HttpRequest) -> Option<(String, String)> {
     let (path, query) = split_target(&req.target);
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let with = |p: String, q: &str| if q.is_empty() { p } else { format!("{p}?{q}") };
+    // ...&pc=mac: the other tabit is asked without it
+    let named = |path: &str, query: &str| {
+        let pc = parse_query(query).remove("pc").filter(|p| !p.is_empty())?;
+        let kept: Vec<&str> = query.split('&').filter(|kv| kv.split('=').next() != Some("pc")).collect();
+        Some((pc, with(path.to_string(), &kept.join("&"))))
+    };
+    let post = req.method == "POST";
     match parts.as_slice() {
+        // a new chat there, and what its form asks: the folders, the past
+        // conversations. Before the ids: "sessions" is not one
+        ["api", "chats"] | ["api", "chats", "sessions"] | ["api", "dirs", "new"] if post => named(&path, query),
+        ["api", "dirs"] if !post => named(&path, query),
         ["api", kind @ ("chats" | "chat-groups" | "tabs"), id, rest @ ..] => {
             let id = pct_decode(id);
             let (pc, id) = id.split_once(MARK)?;
             let rest: String = rest.iter().map(|p| format!("/{p}")).collect();
             Some((pc.to_string(), with(format!("/api/{kind}/{}{rest}", pct_encode(id)), query)))
         }
-        ["api", "file" | "upload"] | ["api", "desk", _] => {
-            let pc = parse_query(query).remove("pc").filter(|p| !p.is_empty())?;
-            let kept: Vec<&str> = query.split('&').filter(|kv| kv.split('=').next() != Some("pc")).collect();
-            Some((pc, with(path, &kept.join("&"))))
-        }
+        ["api", "file" | "upload"] | ["api", "desk", _] => named(&path, query),
         _ => None,
     }
 }
@@ -365,7 +375,8 @@ impl Computers {
             .collect();
         // a first look, or one after something was done there
         let busy = st.looked.is_none() || st.pcs.values().any(|p| p.asking && (p.hash.is_empty() || p.asked.is_none()));
-        json!({ "me": st.me, "computers": shown, "busy": busy })
+        // "new": this tabit can start a chat on them
+        json!({ "me": st.me, "computers": shown, "busy": busy, "new": true })
     }
 
     /// Now and then, with no page open: which computers there are, and what
@@ -574,9 +585,11 @@ impl Computers {
             return;
         }
         let status = answer.status;
-        // how a file may be shown (a page from it must not act as tabit's own)
-        let kept = ["content-disposition", "content-security-policy", "x-frame-options", "x-content-type-options", "cache-control", "x-desk-id", "x-desk-size", "x-desk-parts", "x-desk-hash"];
-        let extra_headers = answer.headers.iter().filter(|(k, _)| kept.contains(&k.as_str())).cloned().collect();
+        // what the other computer sends is shown under our own rules for a file,
+        // whatever its answer says: a page from it must not act as tabit's own
+        let kept = ["content-disposition", "x-desk-id", "x-desk-size", "x-desk-parts", "x-desk-hash"];
+        let mut extra_headers = crate::http::file_headers();
+        extra_headers.extend(answer.headers.iter().filter(|(k, _)| kept.contains(&k.as_str())).cloned());
         let Some(body) = answer.all() else {
             writer.send_json(502, &json!({ "error": format!("the answer of {name} was cut off") }));
             return;
@@ -593,6 +606,12 @@ impl Computers {
                         let from = req.header("X-Forwarded-For").and_then(|f| f.rsplit(',').next()).map(str::trim);
                         if from.is_some_and(|f| ips.iter().any(|ip| ip == f)) {
                             v["here"] = json!(true);
+                        }
+                    }
+                    if path == "/api/chats" {
+                        // a chat made there: our name for it, as in the list
+                        if let Some(id) = v.pointer_mut("/chat/id") {
+                            put_name(id, pc);
                         }
                     }
                     writer.send_json(status, &v);
@@ -646,7 +665,17 @@ mod tests {
         assert_eq!(to("/api/upload?name=x~y.png&pc=mac").as_deref(), Some("mac /api/upload?name=x~y.png"));
         assert_eq!(to("/api/desk/live?have=a.1&wait=10000&pc=mac").as_deref(), Some("mac /api/desk/live?have=a.1&wait=10000"));
         assert_eq!(to("/api/desk/tap?pc=mac").as_deref(), Some("mac /api/desk/tap"));
-        for t in ["/api/desk/state", "/api/chats", "/api/chats/3f/events", "/api/file?path=~/a", "/api/file?path=a&pc=", "/api/admin/mac~x", "/api/kb/mac~x", "/api/desk/mac~x", "/mac~x", "/"] {
+        assert_eq!(to("/api/dirs?path=~%2Fa&pc=mac").as_deref(), Some("mac /api/dirs?path=~%2Fa"));
+        let sent = |t: &str| elsewhere(&req("POST", t)).map(|(a, b)| format!("{a} {b}"));
+        assert_eq!(sent("/api/chats?pc=mac").as_deref(), Some("mac /api/chats"));
+        assert_eq!(sent("/api/chats/sessions?pc=mac").as_deref(), Some("mac /api/chats/sessions"));
+        assert_eq!(sent("/api/dirs/new?pc=mac").as_deref(), Some("mac /api/dirs/new"));
+        assert_eq!(sent("/api/chats/mac~3f/send").as_deref(), Some("mac /api/chats/3f/send"));
+        for t in ["/api/chats", "/api/chats?pc=", "/api/chats/sessions", "/api/dirs/new", "/api/chats/account-colors?pc=mac", "/api/admin/set?pc=mac", "/api/new?pc=mac"] {
+            assert_eq!(sent(t), None, "{t}");
+        }
+        // a list comes from /api/computers, with our names for the ids
+        for t in ["/api/chats?pc=mac", "/api/dirs?path=~", "/api/desk/state", "/api/chats", "/api/chats/3f/events", "/api/file?path=~/a", "/api/file?path=a&pc=", "/api/admin/mac~x", "/api/kb/mac~x", "/api/desk/mac~x", "/mac~x", "/"] {
             assert_eq!(to(t), None, "{t}");
         }
     }

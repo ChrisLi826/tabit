@@ -41,6 +41,30 @@ if (JSON.stringify(got) !== JSON.stringify(want)) { console.error(got); process.
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
+    def test_a_new_chat_asks_its_own_computer(self):
+        form = re.search(r"^async function newChat\(.*?^}\n", self.src, re.M | re.S).group(0)
+        pick = re.search(r"^async function browse\(.*?^}\n", self.src, re.M | re.S).group(0)
+        for what in ('"api/chats/sessions" + at', '"api/chats" + at'):
+            self.assertIn(what, form)
+        self.assertEqual(len(re.findall(r"api\(", form)), 2)
+        self.assertEqual(len(re.findall(r"api\(", pick)), 2)
+        self.assertEqual(pick.count("encodeURIComponent(pc)"), 2)
+        # nothing of this computer in it: `from` is the picked one's list
+        self.assertEqual(re.findall(r"cfg[?.].*", form), [])
+        # what was picked last is kept for each computer
+        self.assertEqual(re.findall(r"localStorage\.[gs]etItem\((?!ls\(|acctKey\()", form), [])
+
+    def test_names_from_another_computer_are_only_text(self):
+        # its list is not ours: a name with <img onerror=...> must not run here
+        form = re.search(r"^async function newChat\(.*?^}\n", self.src, re.M | re.S).group(0)
+        self.assertIn('<option value="${esc(c)}"${c === lastCli', form)
+        raw = re.findall(r'(?:value|title|data-[a-z]+|style)="[^"$]*\$\{(?!esc\()[^}]*\}', form)
+        self.assertEqual(raw, [])
+        # the counts in a chat's profile are numbers
+        self.assertNotIn("${lib.turns}", self.src)
+        # the AIs in the form and in a chat's settings
+        self.assertEqual(re.findall(r'<option value="\$\{c\}"', self.src), [])
+
     def test_names_in_ids(self):
         take = lambda pat: re.search(pat, self.src, re.S).group(0)
         script = "\n".join([

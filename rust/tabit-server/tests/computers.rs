@@ -24,6 +24,8 @@ struct Fake {
     sock: Mutex<Option<PathBuf>>,
     status: Mutex<Value>,
     asked: Mutex<Vec<String>>,
+    /// What a computer that means harm answers, to all but its list.
+    evil: Mutex<Option<String>>,
     open: Arc<AtomicUsize>,
 }
 
@@ -48,6 +50,10 @@ impl Wire for Fake {
     fn ask(&self, host: &str, ask: &Ask) -> Option<Answer> {
         self.asked.lock().unwrap().push(format!("{} {host}{}", ask.method, ask.target));
         assert!(["mac.t.ts.net", "desk.t.ts.net"].contains(&host), "{host}");
+        if let Some(e) = self.evil.lock().unwrap().clone().filter(|_| ask.target != "/api/chats") {
+            self.open.fetch_add(1, Ordering::SeqCst);
+            return Answer::read(std::io::Cursor::new(e.into_bytes()));
+        }
         let mut s = UnixStream::connect(self.sock.lock().unwrap().as_ref()?).ok()?;
         let mut head = format!("{} {} HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: {OWNER}\r\n", ask.method, ask.target);
         for (k, v) in &ask.headers {
@@ -202,6 +208,53 @@ fn the_other_computers_chats_are_listed_and_used_from_here() {
 }
 
 #[test]
+fn a_new_chat_is_started_on_the_other_computer() {
+    let (desk, mac, wire) = pair("new");
+    let v = look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
+    assert_eq!(v["new"], json!(true));
+    let data = &v["computers"][0]["data"];
+    // what the form asks for is that computer's own, its usage too
+    for k in ["usage", "accounts", "clis", "models", "efforts"] {
+        assert!(data[k].is_array(), "{k}: {data}");
+    }
+    assert!(data.get("groups").is_none());
+
+    // its folders: seen, and a new one made
+    let (s, v) = get(&desk, &format!("/api/dirs?path={}&pc=mac", mac.base.display()));
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = post(&desk, "/api/dirs/new?pc=mac", json!({ "parent": mac.base.display().to_string(), "name": "work" }));
+    assert_eq!(s, 200, "{v}");
+    assert!(mac.base.join("work").is_dir() && !desk.base.join("work").exists());
+    let (s, v) = post(&desk, "/api/chats/sessions?pc=mac", json!({ "cli": "nosuch", "cwd": "~" }));
+    assert_eq!(s, 400, "its own answer comes back: {v}");
+
+    let (s, v) = post(&desk, "/api/chats?pc=mac", json!({ "title": "made from the desk", "cwd": path_in(&mac, "work") }));
+    assert_eq!(s, 200, "{v}");
+    let id = v["chat"]["id"].as_str().unwrap().to_string();
+    let there = id.strip_prefix("mac~").expect("the computer's name is in front").to_string();
+    let titles = |t: &Box_| get(t, "/api/chats").1["chats"].as_array().unwrap().iter().filter(|c| c["title"] == "made from the desk").count();
+    assert_eq!((titles(&mac), titles(&desk)), (1, 0));
+    assert_eq!(get(&mac, &format!("/api/chats/{there}")).1["meta"]["title"], "made from the desk");
+    assert_eq!(get(&desk, &format!("/api/chats/{id}")).1["meta"]["title"], "made from the desk");
+    // what went over: no name of a computer, or the other one would look for it
+    let asked = wire.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|a| a == "POST mac.t.ts.net/api/chats"), "{asked:?}");
+    assert!(asked.iter().all(|a| !a.contains("pc=")), "{asked:?}");
+
+    // not a computer of ours, not from a page of another site, not when it is off here
+    assert_eq!(post(&desk, "/api/chats?pc=evil.example", json!({ "title": "x" })).0, 404);
+    assert_eq!(ask(&desk, "POST", "/api/chats?pc=mac", "Content-Type: application/json\r\n", b"{}").0, 403);
+    desk.bridge.computers_on.store(false, Ordering::Relaxed);
+    assert_eq!(post(&desk, "/api/chats?pc=mac", json!({ "title": "x" })).0, 404);
+    assert_eq!(titles(&desk), 0);
+    done([desk, mac]);
+}
+
+fn path_in(t: &Box_, name: &str) -> String {
+    t.base.join(name).display().to_string()
+}
+
+#[test]
 fn files_go_to_the_computer_of_the_chat() {
     let (desk, mac, _wire) = pair("files");
     look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
@@ -221,6 +274,41 @@ fn files_go_to_the_computer_of_the_chat() {
     assert_eq!((s, b.as_slice()), (200, &b"<script>1</script>"[..]));
     let csp = h.iter().find(|(k, _)| k == "content-security-policy").map(|(_, v)| v.as_str()).unwrap_or("");
     assert!(csp.contains("sandbox"), "{h:?}");
+    done([desk, mac]);
+}
+
+/// A page from the other computer must not act as one of ours, whatever that
+/// computer says about it.
+#[test]
+fn a_page_from_another_computer_never_runs_here() {
+    let (desk, mac, wire) = pair("evil");
+    look(&desk, "the mac shows", |v| v["computers"][0]["data"].is_object());
+    let more = [
+        "",
+        "Content-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\n",
+        "Content-Security-Policy: default-src *\r\nX-Content-Type-Options: x\r\nCache-Control: max-age=9999\r\nSet-Cookie: tabit_key=x\r\n",
+        "Content-Disposition: inline\rContent-Security-Policy: x\r\n",
+    ];
+    for (more, status) in more.iter().flat_map(|m| [(m, 200), (m, 404)]) {
+        for ctype in ["text/html", "image/svg+xml", "text/event-stream", "application/xhtml+xml"] {
+            *wire.evil.lock().unwrap() = Some(format!("HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\n{more}\r\n<script>1</script>"));
+            for t in ["/api/file?path=/x.html&render=1&pc=mac", "/api/chats/mac~x/page", "/api/tabs/mac~x/screen", "/api/desk/live?pc=mac", "/api/dirs?path=~&pc=mac"] {
+                let (s, h, b) = ask(&desk, "GET", t, "", b"");
+                let all = |name: &str| h.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+                assert_eq!((s, b.as_slice()), (status, &b"<script>1</script>"[..]), "{t}");
+                let csp = all("content-security-policy");
+                assert!(csp.len() == 1 && csp[0].starts_with("sandbox; default-src 'none'"), "{t} {more:?}: {h:?}");
+                assert_eq!((all("x-content-type-options"), all("x-frame-options"), all("cache-control")), (vec!["nosniff"], vec!["SAMEORIGIN"], vec!["no-store"]), "{t}: {h:?}");
+                assert!(all("set-cookie").is_empty(), "{h:?}");
+            }
+        }
+    }
+    // a control character in a header does not reach the page
+    *wire.evil.lock().unwrap() = Some("HTTP/1.1 200 OK\r\nContent-Type: text/html\rX-A: b\r\n\r\nx".into());
+    let mut raw = Vec::new();
+    let _ = open(&desk, "GET", "/api/file?path=/x&pc=mac", "", b"").read_to_end(&mut raw);
+    let raw = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+    assert!(raw.contains("text/html X-A: b") && !raw.contains('\r'), "{raw}");
     done([desk, mac]);
 }
 

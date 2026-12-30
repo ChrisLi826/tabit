@@ -651,12 +651,16 @@
   body:not(.metro) #usage .who { flex: 1 0 100%; }
   body:not(.metro) #usage .w { flex: 1; }
   body:not(.metro) #usage .bar { flex: 1; width: auto; }
-  #usage .w { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); white-space: nowrap; }
-  #usage .bar { width: 34px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
-  #usage .bar i { display: block; height: 100%; background: var(--green); }
-  #usage .w.mid .bar i { background: var(--yellow); } #usage .w.hot .bar i { background: var(--red); }
-  #usage .w.hot { color: var(--red); }
+  :is(#usage, #n-use) .w { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); white-space: nowrap; }
+  :is(#usage, #n-use) .bar { width: 34px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  :is(#usage, #n-use) .bar i { display: block; height: 100%; background: var(--green); }
+  :is(#usage, #n-use) .w.mid .bar i { background: var(--yellow); } :is(#usage, #n-use) .w.hot .bar i { background: var(--red); }
+  :is(#usage, #n-use) .w.hot { color: var(--red); }
+  #n-use { padding: 6px 0 0; font-size: calc(12px * var(--fs, 1)); } #n-use .u { display: flex; flex-wrap: wrap; gap: 2px 14px; }
   #usage .u { cursor: pointer; border-radius: 6px; }
+  #usage .u-pc { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; color: var(--dim); font-weight: 600; cursor: pointer; }
+  #usage .u-pc span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #usage * + .u-pc { border-top: 1px solid var(--line); }
   #usage .who .n { color: var(--dim); font-weight: 400; }
   #usage.only .u:not(.on) { opacity: .45; }
   /* the state as a speech bubble on the picture's top right; none when idle.
@@ -821,6 +825,7 @@
     border-bottom: 0;
   }
   body.metro #usage .u + .u { border-top: 3px solid var(--ac, #00aba9); }
+  body.metro #usage .u-pc { grid-column: 1 / -1; padding: 0; border-top: 0; }
   body.metro #usage .u.hot { border-top-color: var(--ac, #00aba9); }
   body.metro #usage .u.on { outline: 2px solid #ffffff; outline-offset: -2px; }
   .u-swatch { display: none; }
@@ -2887,7 +2892,7 @@ let cur = null;                 // {kind: "chats"|"groups", id, es, lastSeq, pen
 let listTimer = null;
 const timeAgo = (t) => { const s = Date.now() / 1000 - t; return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d"; };
 const wide = matchMedia("(min-width: 900px)");
-const tilde = (p) => p.replace(/^\/home\/[^/]+/, "~");
+const tilde = (p) => p.replace(/^\/(home|Users)\/[^/]+/, "~");
 const MODE_NAME = { ask: "Ask each time", edits: "Accept edits", plan: "Plan first", bypass: "Bypass (no questions)" };
 const status = (msg, bad) => { const s = $("status"); s.textContent = msg || ""; s.className = bad ? "err" : ""; };
 
@@ -2922,9 +2927,14 @@ const untilT = (t) => { const s = t - Date.now() / 1000; return s < 3600 ? Math.
 // tapping usage rows keeps only the chats that use one of those logins
 const useKey = (cli, account) => `${cli || "claude"}/${account || ""}`;
 const chatUse = (r) => useKey(r.tab && r.tab.cli, r.account);
+// "mac~claude/Personal": that login on another computer. Two computers may each
+// have a "Personal"; the colour goes by the name alone
+const useAt = (pc, k) => (pc ? `${pc}~${k}` : k);
+const useSplit = (k) => { const m = /^([\w-]+)~(.*)$/s.exec(k || ""); return m ? [m[1], m[2]] : ["", k || ""]; };
+const chatAt = (r) => useAt(pcOf(r.id), chatUse(r));
 const only = new Set();
 // a chat is kept when it uses a picked login, a group when one of its members does
-const picked = (r, uses) => r.members ? r.members.some((m) => only.has(uses.get(m.id))) : only.has(chatUse(r));
+const picked = (r, uses) => r.members ? r.members.some((m) => only.has(uses.get(m.id))) : only.has(chatAt(r));
 // how many chats in the list use each login
 const useCount = (chats) => (chats || []).filter((r) => !r.default).reduce((n, r) => n.set(chatUse(r), (n.get(chatUse(r)) || 0) + 1), new Map());
 const TILE_CLI = { codex: "CODEX", grok: "GROK", agy: "AGY" };
@@ -3054,23 +3064,27 @@ async function reconcileDirtyAcctColors(serverColors) {
   }
 }
 const acctLabels = new Map();
-function buildAccountColors(data) {
+function buildAccountColors(own) {
   acctLabels.clear();
+  labelAccounts(own, "");
+  for (const p of pcs.computers) labelAccounts(p.data, p.id);
+}
+function labelAccounts(data, pc) {
   for (const a of (data && data.accounts) || []) {
-    const k = useKey("claude", a.name);
+    const k = useAt(pc, useKey("claude", a.name));
     acctLabels.set(k, `Claude · ${a.label || a.name || "Default"}`);
   }
   for (const a of (data && data.codex_accounts) || []) {
-    const k = useKey("codex", a.name);
+    const k = useAt(pc, useKey("codex", a.name));
     acctLabels.set(k, `Codex · ${a.label || a.name || "Default"}`);
   }
   for (const u of (data && data.usage) || []) {
-    const k = useKey(u.cli, u.account);
+    const k = useAt(pc, useKey(u.cli, u.account));
     acctLabels.set(k, `${AI_NAMES[u.cli] || "Claude"} · ${u.label || u.account || "Default"}`);
   }
   for (const r of (data && data.chats) || []) {
     if (r.default) continue;
-    const k = chatUse(r);
+    const k = useAt(pc, chatUse(r));
     if (!acctLabels.has(k)) {
       const cli = (r.tab && r.tab.cli) || "claude";
       acctLabels.set(k, `${AI_NAMES[cli] || "Claude"} · ${r.account || "Default"}`);
@@ -3300,7 +3314,7 @@ function metroTileHtml(r) {
   const ak = isGroup ? "" : chatUse(r);
   const ac = ak ? accountColor(ak) : "";
   const acFg = ac ? contrastInk(ac) : "#ffffff";
-  const acTitle = ak ? (acctLabels.get(ak) || ak) : "";
+  const acTitle = ak ? (acctLabels.get(chatAt(r)) || ak) : "";
   const cliHtml = `<span class="t-cli${isGroup ? "" : " has-ac"}"${isGroup ? "" : ` style="--ac:${ac};--ac-fg:${acFg}" title="${esc(acTitle)}"`}>${cli}</span>`;
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}" tabindex="0" role="link" aria-label="${esc(r.title)}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
@@ -3308,22 +3322,24 @@ function metroTileHtml(r) {
     `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings" aria-label="Settings">⋯</button></div></div>` +
     `</div>`;
 }
-function usageHtml(list, counts) {
+// the limits of one login: "5h ▬ 13% ↺9m"
+function usageWins(u) {
+  const now = Date.now() / 1000;
+  return (u.windows || []).map((w) => {
+    const fresh = w.resets && w.resets < now;      // the window started again since this reading
+    const pct = Math.max(0, Math.min(100, w.pct));
+    if (fresh) return `<span class="w" title="${esc(w.name)} limit: started again">${esc(w.name)} <span class="bar"><i style="width:0"></i></span> 0%</span>`;
+    return `<span class="w${pct >= 80 ? " hot" : pct >= 50 ? " mid" : ""}" title="${esc(w.name)} limit: ${pct}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}">${esc(w.name)} <span class="bar"><i style="width:${pct}%"></i></span> ${pct}%${w.resets ? " ↺" + untilT(w.resets) : ""}</span>`;
+  }).join("");
+}
+function usageHtml(list, counts, pc = "") {
   return (list || []).map((u) => {
     const n = (counts && counts.get(useKey(u.cli, u.account))) || 0;
-    const k = useKey(u.cli, u.account);
-    const ac = accountColor(k);
+    const own = useKey(u.cli, u.account), k = useAt(pc, own);
+    const ac = accountColor(own);
     // label: what the row is for when an AI has no logins of its own (Antigravity: one quota group)
     const who = `<i class="u-swatch" aria-hidden="true"></i>${AI_NAMES[u.cli] || "Claude"} · ${esc(u.label || u.account || "Default")} <span class="n" title="${n} chat${n === 1 ? "" : "s"}">(${n})</span>`;
-    const now = Date.now() / 1000;
-    let hasHot = false;
-    const ws = (u.windows || []).map((w) => {
-      const fresh = w.resets && w.resets < now;      // the window started again since this reading
-      const pct = fresh ? 0 : Math.max(0, Math.min(100, w.pct));
-      if (!fresh && pct >= 80) hasHot = true;
-      if (fresh) return `<span class="w" title="${esc(w.name)} limit: started again">${esc(w.name)} <span class="bar"><i style="width:0"></i></span> 0%</span>`;
-      return `<span class="w${pct >= 80 ? " hot" : pct >= 50 ? " mid" : ""}" title="${esc(w.name)} limit: ${pct}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}">${esc(w.name)} <span class="bar"><i style="width:${pct}%"></i></span> ${pct}%${w.resets ? " ↺" + untilT(w.resets) : ""}</span>`;
-    }).join("");
+    const ws = usageWins(u), hasHot = / hot"/.test(ws);
     // the limits the row leaves out, in its tooltip
     const more = (u.more || []).map((w) => `\n${w.name}: ${Math.max(0, Math.min(100, w.pct))}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`).join("");
     return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") + ". " : ""}Right-click or hold to change color.${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
@@ -3352,10 +3368,10 @@ if (CSS.supports("font", "-apple-system-body") && matchMedia("(hover: hover) and
   };
   frame();
 }
-// the parts of the list: this computer ("~"), then the others. Groups, and the
-// chats of a picked login, are this computer's
+// the parts of the list: this computer ("~"), then the others. Groups are this
+// computer's
 const PC_HERE = "~";
-const pcShown = () => (kind === "chats" && !only.size ? pcs.computers : []);
+const pcShown = () => (kind === "chats" ? pcs.computers : []);
 let pcPick = "";                                  // the one that is shown; "": all
 const pcFold = new Set((() => { try { return JSON.parse(localStorage.getItem("pcfold")) || []; } catch (_e) { return []; } })());
 const pcAsks = (rows) => rows.filter((r) => r.asks || r.state === "waiting" || pwFor(r).length).length;
@@ -3375,13 +3391,30 @@ function pcHeadHtml(p, rows) {
     `<span class="pc-n">${esc(p ? p.name : pcs.me || "This computer")}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}` +
     `${p && p.on && pcDesk.get(id)?.ok ? `<button type="button" class="pc-d" data-desk="${esc(id)}" title="its desktop" aria-label="the desktop of ${esc(p.name)}">${PC_ICON("")}</button>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
 }
+// whose usage bars show: those of the computer picked in the row of names, or
+// of each one that is on, under its name; a tap on the name folds them
+const useFold = new Set((() => { try { return JSON.parse(localStorage.getItem("usefold")) || []; } catch (_e) { return []; } })());
+function usageParts(data) {
+  const all = [{ id: PC_HERE, pc: "", name: pcs.me || "This computer", data }, ...pcShown().filter((p) => p.on && p.data).map((p) => ({ id: p.id, pc: p.id, name: p.name, data: p.data }))];
+  return all.filter((x) => (x.data.usage || []).length && (!pcPick || kind !== "chats" || pcPick === x.id));
+}
+function usagePartsHtml(parts) {
+  const named = parts.some((x) => x.pc);
+  return parts.map((x) => {
+    const shut = named && useFold.has(x.id);
+    return (named ? `<div class="u-pc" data-usepc="${esc(x.id)}" role="button" tabindex="0" aria-expanded="${!shut}" title="${shut ? "tap to show its usage" : "tap to fold its usage"}"><span>${esc(x.name)}</span><span aria-hidden="true">${shut ? "▸" : "▾"}</span></div>` : "") +
+      (shut ? "" : usageHtml(x.data.usage, useCount(x.data.chats), x.pc));
+  }).join("");
+}
 let lastCardsKey = "", lastPcsHtml = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
 const sinceClock = (html) => html.replace(/(--flip-at:|--ring-off:|animation-delay:)-\d+ms/g, "");
 function renderList(data, keep = listScroll().scrollTop) {
   if (!data) return;
-  const shown = new Set((data.usage || []).map((u) => useKey(u.cli, u.account)));
+  if (pcPick && pcPick !== PC_HERE && !pcById(pcPick)) pcPick = "";
+  const bars = usageParts(data);
+  const shown = new Set(bars.flatMap((x) => x.data.usage.map((u) => useAt(x.pc, useKey(u.cli, u.account)))));
   only.forEach((k) => { if (!shown.has(k)) only.delete(k); });
-  const uHtml = usageHtml(data.usage, useCount(data.chats));
+  const uHtml = usagePartsHtml(bars);
   if (uHtml !== lastUsageHtml) {
     lastUsageHtml = uHtml;
     $("usage").innerHTML = uHtml;
@@ -3392,19 +3425,20 @@ function renderList(data, keep = listScroll().scrollTop) {
   document.title = (need ? `(${need}) ` : "") + "tabit chat";
   const q = $("q").value.trim().toLowerCase();
   const uses = new Map((data.chats || []).map((c) => [c.id, chatUse(c)]));
-  const all = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
-    .filter((r) => !r.default && !(kind === "chats" && r.id === data.planner) && (!only.size || picked(r, uses)));
+  const listed = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
+    .filter((r) => !r.default && !(kind === "chats" && r.id === data.planner));
+  const ofPicked = (l) => l.filter((r) => !only.size || picked(r, uses));
+  const all = ofPicked(listed);
   const found = (l) => (q ? l.filter((r) => `${r.title} ${r.last_user || ""} ${r.last || ""}`.toLowerCase().includes(q)) : l);
   // with other computers: a part for each, the picked one alone
   const others = pcShown();
-  const pcsNew = others.length ? pcsHtml(all) : "";
+  const pcsNew = others.length ? pcsHtml(listed) : "";
   if (pcsNew !== lastPcsHtml) { lastPcsHtml = pcsNew; $("pcs").innerHTML = pcsNew; }
   $("pcs").hidden = !others.length;
-  if (pcPick && pcPick !== PC_HERE && !pcById(pcPick)) pcPick = "";
-  const parts = !others.length ? null : [{ p: null, all }, ...others.map((p) => ({ p, all: ((p.data && p.data.chats) || []).filter((r) => !r.default) }))]
+  const parts = !others.length ? null : [{ p: null, all }, ...others.map((p) => ({ p, all: ofPicked(((p.data && p.data.chats) || []).filter((r) => !r.default)) }))]
     .filter((x) => !pcPick || pcPick === (x.p ? x.p.id : PC_HERE))
     .map((x) => ({ ...x, id: x.p ? x.p.id : PC_HERE, rows: found(x.all) }))
-    .filter((x) => !q || x.rows.length);
+    .filter((x) => !(q || only.size) || x.rows.length);
   const rows = parts ? parts.flatMap((x) => x.rows) : found(all);
   $("cards").classList.toggle("many", !!parts);
   if ((q || only.size) && !rows.length) { lastCardsKey = ""; $("cards").innerHTML = '<div class="empty">Nothing found.</div>'; return; }
@@ -3427,8 +3461,8 @@ function renderList(data, keep = listScroll().scrollTop) {
         ${badges ? `<div class="meta">${badges}</div>` : ""}
       </div></div>`;
   };
-  // each part: its head, then its chats, when it is open (a search opens all)
-  const open = (x) => q || pcPick || !pcFold.has(x.id);
+  // each part: its head, then its chats, when it is open (a search or a picked login opens all)
+  const open = (x) => q || only.size || pcPick || !pcFold.has(x.id);
   const secs = parts && parts.map((x) => [pcHeadHtml(x.p, x.all), ...(open(x) ? x.rows.map(cardHtml) : [])]);
   const cardsHtml = secs ? secs.flat() : rows.map(cardHtml);
   // the same chats in the same order: only the cards that changed are drawn again.
@@ -3475,6 +3509,7 @@ async function loadComputers() {
   clearTimeout(pcTimer);
   const was = pcs;
   try { pcs = await poll("api/computers"); } catch (_e) { return; }      // one lost look keeps them
+  if (pcs !== was && cfg) buildAccountColors(cfg);
   if (pcs !== was && cfg && $("cards").offsetParent) renderList(cfg);
   if (pcs !== was && cur && cur.meta && pcOf(cur.id)) header(cur);      // its computer has a name now
   pcDesks();
@@ -3535,9 +3570,19 @@ $("pcs").addEventListener("click", (e) => {
   if (cfg) renderList(cfg, 0);
 });
 $("usage").addEventListener("click", (e) => {
+  const h = e.target.closest("[data-usepc]");
+  if (h) {
+    if (!useFold.delete(h.dataset.usepc)) useFold.add(h.dataset.usepc);
+    try { localStorage.setItem("usefold", JSON.stringify([...useFold])); } catch (_e) { /* folded until the page closes */ }
+    if (cfg) renderList(cfg);
+    return;
+  }
   const u = e.target.closest("[data-use]"); if (!u) return;
   if (!only.delete(u.dataset.use)) only.add(u.dataset.use);
   if (cfg) renderList(cfg); else loadList();
+});
+$("usage").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-usepc]")) { e.preventDefault(); e.target.click(); $("usage").querySelector(`[data-usepc="${e.target.dataset.usepc}"]`)?.focus(); }
 });
 $("tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -6028,11 +6073,19 @@ const opts = (list, pick, label) => list.map((v) => `<option value="${esc(v)}"${
 
 $("add").onclick = () => (kind === "chats" ? newChat() : newGroup());
 let newChatBusy = false;
-async function newChat() {
+// pc: the computer it starts on, "" for this one; none said: the one picked in
+// the list. kept: what was typed before another computer was picked
+async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
   if (!cfg) await loadList();              // the list asks every 5 s, so what is here is fresh: the sheet opens at once
-  const recent = [...new Set((cfg?.chats || []).map((c) => c.cwd))].slice(0, 6);
-  const last = localStorage.getItem("lastcwd") || "~";
-  const tg = cfg?.tabgroups || {};
+  const able = pcs.new ? pcs.computers.filter((p) => p.on && p.data && p.data.clis) : [];
+  const there = able.find((p) => p.id === pc);
+  if (!there) pc = "";
+  const from = there ? there.data : cfg;      // the chats, logins, models and groups of that computer
+  const at = pc ? "?pc=" + encodeURIComponent(pc) : "";
+  const ls = (k) => (pc ? `${k}@${pc}` : k);        // the last picks are kept for each computer
+  const recent = [...new Set((from?.chats || []).map((c) => c.cwd))].slice(0, 6);
+  const last = localStorage.getItem(ls("lastcwd")) || "~";
+  const tg = from?.tabgroups || {};
   const others = tg.groups || [];
   const free = tg.free || [];
   const freeClassic = free.filter((g) => !g.color.startsWith("rgb"));
@@ -6043,34 +6096,37 @@ async function newChat() {
     return `<button type="button" data-gc="${esc(g.color)}" title="${esc(tip)}" style="background:${esc(bg)}"></button>`;
   };
   // each AI's logins: more than one, and the form asks which; the last pick comes first
-  const acctsOf = (cli) => (cli === "codex" ? cfg?.codex_accounts : cli === "claude" ? cfg?.accounts : []) || [];   // Grok's and Antigravity's login is set in its tab
-  const acctKey = (cli) => (cli === "codex" ? "lastacct-codex" : "lastacct");
+  const acctsOf = (cli) => (cli === "codex" ? from?.codex_accounts : cli === "claude" ? from?.accounts : []) || [];   // Grok's and Antigravity's login is set in its tab
+  const acctKey = (cli) => ls(cli === "codex" ? "lastacct-codex" : "lastacct");
   const lastAcctOf = (cli) => { const kept = localStorage.getItem(acctKey(cli));
-    return acctsOf(cli).some((a) => a.name === kept) ? kept : cli === "claude" ? cfg?.account || "" : ""; };
-  const clis = cfg?.clis || ["claude"];       // Codex, Grok and Antigravity too, when they are installed
-  const lastCli = clis.includes(localStorage.getItem("lastcli")) ? localStorage.getItem("lastcli") : "claude";
+    return acctsOf(cli).some((a) => a.name === kept) ? kept : cli === "claude" ? from?.account || "" : ""; };
+  const clis = from?.clis || ["claude"];       // Codex, Grok and Antigravity too, when they are installed
+  const lastCli = clis.includes(localStorage.getItem(ls("lastcli"))) ? localStorage.getItem(ls("lastcli")) : clis.includes("claude") ? "claude" : clis[0];
   sheet(`<h2>New chat</h2>
     <div id="n-look"></div>
-    <label>Name (optional)</label><input id="n-title" maxlength="80">
+    ${able.length ? `<label>On</label><select id="n-pc"><option value="">${esc(pcs.me || "This computer")} (this computer)</option>${able.map((p) => `<option value="${esc(p.id)}"${p.id === pc ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}
+    <label>Name (optional)</label><input id="n-title" maxlength="80" value="${esc(kept?.title || "")}">
     <label>Group</label>
     <select id="n-group"><option value="">No group</option>${others.map((g) => `<option value="${esc(g.color)}">${esc(g.name)}</option>`).join("")}${free.length ? `<option value="__new__">＋ New group…</option>` : others.length ? `<option disabled>All group colours in use</option>` : ""}</select>
     <div id="n-newg" hidden>
       <label>New group name</label><input id="n-gname" maxlength="40" placeholder="Group name">
       <label>Group colour</label><div id="n-gcol">${freeClassic.length ? `<div class="gswatches">${freeClassic.map(swatchBtn).join("")}</div>` : ""}${freeRgb.length ? `<details class="gmore"${freeClassic.length ? "" : " open"}><summary>More colours (${freeRgb.length})</summary><div class="gswatches">${freeRgb.map(swatchBtn).join("")}</div></details>` : ""}</div>
     </div>
-    ${clis.length > 1 ? `<label>AI</label><select id="n-cli">${clis.map((c) => `<option value="${c}"${c === lastCli ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select>` : ""}
+    ${clis.length > 1 ? `<label>AI</label><select id="n-cli">${clis.map((c) => `<option value="${esc(c)}"${c === lastCli ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select>` : ""}
     <div id="n-acctbox" hidden><label>Account</label><select id="n-account"></select></div>
+    <div id="n-use" hidden></div>
     <div id="n-modelbox" hidden><label>Model</label><select id="n-model"></select>
     <label>Thinking effort</label><select id="n-effort"></select></div>
-    <label>Folder on this computer</label>
+    <label>Folder on ${there ? esc(there.name) : "this computer"}</label>
     <input id="n-cwd" value="${esc(last)}" autocapitalize="off" autocorrect="off" spellcheck="false">
     <div class="chips"><button id="n-browse" type="button">Browse…</button>${recent.map((c) => `<button type="button" data-cwd="${esc(c)}">${esc(tilde(c))}</button>`).join("")}</div>
     <label>Conversation</label>
     <select id="n-sess"><option value="">New conversation</option></select>
-    <div class="hint">This opens an AI tab in tabit, in that group. The chat is that tab.</div>
+    <div class="hint">This opens an AI tab in tabit${there ? ` on ${esc(there.name)}` : ""}, in that group. The chat is that tab.</div>
     <div class="hint" id="n-err" style="color:var(--red)"></div>
     <div class="acts"><button type="button" id="n-cancel">Cancel</button><button type="button" class="primary" id="n-go">Start</button></div>`);
-  const look = picker($("n-look"), { id: String(Math.random()), roll: true });
+  const look = picker($("n-look"), { id: String(Math.random()), roll: true, ...kept?.look });
+  if ($("n-pc")) $("n-pc").onchange = () => { newChat($("n-pc").value, { title: $("n-title").value, look: { ...look.get(), roll: false } }); $("n-pc")?.focus(); };
   let pickedColor = free[0]?.color || "";
   const paintGcol = () => $("n-gcol")?.querySelectorAll("[data-gc]").forEach((b) => b.classList.toggle("on", b.dataset.gc === pickedColor));
   paintGcol();
@@ -6088,18 +6144,27 @@ async function newChat() {
     const cli = cliOf(), list = acctsOf(cli), last = lastAcctOf(cli);
     $("n-acctbox").hidden = list.length < 2;
     $("n-account").innerHTML = list.map((a) => `<option value="${esc(a.name)}"${a.name === last ? " selected" : ""}>${esc(a.label)}</option>`).join("");
+    useShown();
   };
+  // how much of the login picked is used up
+  const useShown = () => {
+    const cli = cliOf(), list = acctsOf(cli), name = list.length > 1 ? $("n-account").value : (list[0] || {}).name || "";
+    const rows = (from?.usage || []).filter((u) => (u.cli || "claude") === cli && (cli !== "claude" && cli !== "codex" || (u.account || "") === name));
+    $("n-use").hidden = !rows.length;
+    $("n-use").innerHTML = rows.map((u) => `<div class="u">${cli === "agy" ? `<span>${esc(u.label || "")}</span>` : ""}${usageWins(u)}</div>`).join("");
+  };
+  $("n-account").onchange = useShown;
   // the models of the AI picked, and the efforts the model picked takes; the
   // last ones picked for that AI come first. Grok's model is set in its tab.
-  const modelsOf = (cli) => (cli === "codex" ? cfg?.codex_models : cli === "agy" ? cfg?.agy_models
-    : cli === "claude" ? (cfg?.models || []).map((x) => ({ name: x, label: x || "default", efforts: cfg?.efforts || [""] })) : null) || [];
+  const modelsOf = (cli) => (cli === "codex" ? from?.codex_models : cli === "agy" ? from?.agy_models
+    : cli === "claude" ? (from?.models || []).map((x) => ({ name: x, label: x || "default", efforts: from?.efforts || [""] })) : null) || [];
   const effortShown = (first) => {
     const cli = cliOf(), list = (modelsOf(cli).find((x) => x.name === $("n-model").value) || {}).efforts || [""];
-    const want = first ? localStorage.getItem("lasteffort-" + cli) || "" : $("n-effort").value;
+    const want = first ? localStorage.getItem(ls("lasteffort-" + cli)) || "" : $("n-effort").value;
     $("n-effort").innerHTML = opts(list, list.includes(want) ? want : "", (x) => x || "default");
   };
   const modelShown = () => {
-    const cli = cliOf(), list = modelsOf(cli), want = localStorage.getItem("lastmodel-" + cli) || "";
+    const cli = cliOf(), list = modelsOf(cli), want = localStorage.getItem(ls("lastmodel-" + cli)) || "";
     $("n-modelbox").hidden = list.length < 2;
     $("n-model").innerHTML = list.map((x) => `<option value="${esc(x.name)}"${x.name === want ? " selected" : ""}>${esc(x.label)}</option>`).join("");
     effortShown(true);
@@ -6111,7 +6176,7 @@ async function newChat() {
     const n = ++sessAsk, box = $("n-sess"), fresh = '<option value="">New conversation</option>';
     box.innerHTML = fresh + "<option disabled>Looking…</option>";
     try {
-      const { sessions } = await api("api/chats/sessions", { cli: cliOf(), cwd: $("n-cwd").value.trim() || "~" });
+      const { sessions } = await api("api/chats/sessions" + at, { cli: cliOf(), cwd: $("n-cwd").value.trim() || "~" });
       if (n !== sessAsk) return;
       box.innerHTML = fresh + (sessions.length
         ? sessions.map((x) => `<option value="${esc(x.id)}">${esc(timeAgo(x.ts) === "now" ? "now" : timeAgo(x.ts) + " ago")} · ${esc(x.title)}</option>`).join("")
@@ -6124,7 +6189,7 @@ async function newChat() {
   sessShown();
   $("n-cancel").onclick = closeSheet;
   $("n-cwd").onchange = sessShown;
-  $("n-browse").onclick = () => browse($("n-cwd").value, (p) => { $("n-cwd").value = p; sessShown(); });
+  $("n-browse").onclick = () => browse($("n-cwd").value, (p) => { $("n-cwd").value = p; sessShown(); }, pc);
   $("sheetin").querySelectorAll("[data-cwd]").forEach((b) => { b.onclick = () => { $("n-cwd").value = b.dataset.cwd; sessShown(); }; });
   $("n-go").onclick = async () => {
     const btn = $("n-go");
@@ -6145,24 +6210,25 @@ async function newChat() {
       const account = acctsOf(cli).length > 1 ? { account: $("n-account").value } : {};
       const go = $("n-sess").value ? { resume: $("n-sess").value } : {};
       const model = $("n-modelbox").hidden ? {} : { model: $("n-model").value, effort: $("n-effort").value };
-      const { chat } = await api("api/chats", { kind: "tab", cli, cwd, ...group, title: $("n-title").value, ...account, ...model, ...go, ...look.get() });
-      localStorage.setItem("lastcwd", cwd);
-      localStorage.setItem("lastcli", cli);
+      const { chat } = await api("api/chats" + at, { kind: "tab", cli, cwd, ...group, title: $("n-title").value, ...account, ...model, ...go, ...look.get() });
+      localStorage.setItem(ls("lastcwd"), cwd);
+      localStorage.setItem(ls("lastcli"), cli);
       if (account.account !== undefined) localStorage.setItem(acctKey(cli), account.account);
-      if (model.model !== undefined) { localStorage.setItem("lastmodel-" + cli, model.model); localStorage.setItem("lasteffort-" + cli, model.effort); }
+      if (model.model !== undefined) { localStorage.setItem(ls("lastmodel-" + cli), model.model); localStorage.setItem(ls("lasteffort-" + cli), model.effort); }
       closeSheet(); location.hash = "#c/" + chat.id;
-    } catch (e) { if (btn.isConnected) { $("n-err").textContent = e.message; btn.disabled = false; btn.textContent = "Start"; } }
+      if (pc) loadComputers();
+    } catch (e) { if (btn.isConnected) { $("n-err").textContent = e.message + (pc && e.status === 502 ? ". The tab may be open there all the same: look in the list first." : ""); btn.disabled = false; btn.textContent = "Start"; } }
     finally { newChatBusy = false; }
   };
 }
 // the folder picker is a second sheet on top, so the form under it keeps what was typed
-async function browse(start, done) {
+async function browse(start, done, pc = "") {
   const top = $("sheet2"), box = $("sheet2in");
   const close = () => { top.classList.remove("on"); box.innerHTML = ""; };
   top.classList.add("on");
   async function show(path) {
     try {
-      const d = await api("api/dirs?path=" + encodeURIComponent(path || "~"));
+      const d = await api("api/dirs?path=" + encodeURIComponent(path || "~") + (pc ? "&pc=" + encodeURIComponent(pc) : ""));
       box.innerHTML = `<h2>Pick a folder</h2><div class="hint">${esc(d.show)}</div>
         <div class="chips"><button type="button" id="d-new">＋ New folder</button></div>
         <div class="chips" id="d-form" hidden><input id="d-name" placeholder="Folder name" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1"><button type="button" class="primary" id="d-make">Create</button></div>
@@ -6173,7 +6239,7 @@ async function browse(start, done) {
       $("d-use").onclick = () => { close(); done(d.path); };
       $("d-new").onclick = () => { $("d-form").hidden = false; $("d-new").hidden = true; $("d-name").focus(); };
       $("d-make").onclick = async () => {
-        try { const out = await api("api/dirs/new", { parent: d.path, name: $("d-name").value }); show(out.path); }
+        try { const out = await api("api/dirs/new" + (pc ? "?pc=" + encodeURIComponent(pc) : ""), { parent: d.path, name: $("d-name").value }); show(out.path); }
         catch (e) { $("d-err").textContent = e.message; }
       };
     } catch (e) {
@@ -6266,7 +6332,7 @@ async function profile(t = cur) {
         }).join("")).join("");
       const stEl = $("p-stats"), el = $("p-lib");
       if (stEl) {
-        stEl.innerHTML = `<div class="stats"><div><b>${lib.turns}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
+        stEl.innerHTML = `<div class="stats"><div><b>${+lib.turns || 0}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
       }
       if (el) {
         el.innerHTML = bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
@@ -6341,7 +6407,7 @@ const settingsSheet = async (t, m, cfg) => {
     if ((codex || agy) && modelNow && !cmodels.some((x) => x.name === modelNow)) cmodels.push({ name: modelNow, label: modelNow, efforts: ["", ...(agyEffort ? [agyEffort] : [])] });
     sheet(`<h2>${t.planner ? "Planner" : "Chat"}</h2><div id="e-look"></div><div class="hint">${m.tab ? "Its tab in tabit: the name is the tab’s name" : esc(tilde(m.cwd))}</div>
       <label>Name</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
-      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${c}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">Switch</button></div>
+      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${esc(c)}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">Switch</button></div>
       <div class="hint">The tab runs the AI you pick instead, in the same folder. It gets the recent messages and goes on. Switch back, and the earlier AI goes on with its own conversation.</div>` : ""}
       <div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>Account</label><select id="e-account">${accts.map((a) => `<option value="${esc(a.name)}"${a.name === (m.account || "") ? " selected" : ""}>${esc(a.label)}</option>`).join("")}</select></div>
       <div ${m.tab ? "hidden" : ""}><label>When Claude wants to do something</label><select id="e-mode">${opts(cfg.modes, m.mode, (x) => MODE_NAME[x])}</select>
@@ -6821,8 +6887,7 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     }
   });
 }
-function openAccountColorSheet(k) {
-  const label = acctLabels.get(k) || k || "Account";
+function openAccountColorSheet(k, label = acctLabels.get(k) || k || "Account") {
   const cliPart = String(k || "").split("/")[0];
   const cliBadge = TILE_CLI[cliPart] || (cliPart ? cliPart.toUpperCase() : "CLAUDE");
   const defHex = defaultAccountColor(k);
@@ -6894,9 +6959,9 @@ function openAccountColorSheet(k) {
   };
 }
 function openUsageCtxMenu(uEl, clientX, clientY) {
-  const k = uEl.dataset.use || "";
-  const label = acctLabels.get(k) || k || "Account";
-  const filtered = only.has(k);
+  const at = uEl.dataset.use || "", [pc, k] = useSplit(at);
+  const label = acctLabels.get(at) || k || "Account";
+  const filtered = only.has(at);
   const curColor = accountColor(k).toLowerCase();
   const defColor = defaultAccountColor(k).toLowerCase();
   const isCustom = hasCustomAccountColor(k);
@@ -6920,17 +6985,17 @@ function openUsageCtxMenu(uEl, clientX, clientY) {
     if (act === "color") {
       await setAccountColor(k, val);
     } else if (act === "color-custom") {
-      openAccountColorSheet(k);
+      openAccountColorSheet(k, label);
     } else if (act === "color-reset") {
       await setAccountColor(k, null);
     } else if (act === "toggle") {
-      if (!only.delete(k)) only.add(k);
+      if (!only.delete(at)) only.add(at);
       await loadList();
     } else if (act === "clear-filter") {
       only.clear();
       await loadList();
     } else if (act === "new-chat") {
-      newChat();
+      newChat(pc);
     } else if (act === "refresh") {
       await loadList();
       toast("Refreshed");

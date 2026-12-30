@@ -112,7 +112,8 @@ in a terminal.
   own AI chat that keeps it and tells you what is coming up. A card can
   have sub-items to tick off one by one.
 - **Your other computers**: with tabit on more than one, all their chats are in
-  one list, and an AI tab can write to one on another computer. They find each
+  one list. You can start a new one there, and an AI tab can write to one on
+  another computer. They find each
   other through your own Tailscale account.
 - **Desktop**: see this computer's whole screen and click, type and press
   keys on it, for when you are away and must sign in again somewhere. Off
