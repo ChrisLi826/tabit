@@ -1627,17 +1627,17 @@ class TestTailscaleAccounts(unittest.TestCase):
     """Settings > Remote: the account Remote lets in, and the others known."""
 
     LIST = ("ID    Tailnet            Account\n"
-            "65be  zhli826@gmail.com  zhli826@gmail.com*\n"
+            "65be  me@home.example.com  me@home.example.com*\n"
             "a1b2  work.example.com   chris@work.example.com\n")
 
     def test_current_and_others(self):
         self.assertEqual(tabit.Tabit._tailscale_accounts(self.LIST),
-                         ("zhli826@gmail.com", ["chris@work.example.com"]))
+                         ("me@home.example.com", ["chris@work.example.com"]))
 
     def test_logged_out(self):
-        text = "ID    Tailnet            Account\n65be  zhli826@gmail.com  zhli826@gmail.com\n"
+        text = "ID    Tailnet            Account\n65be  me@home.example.com  me@home.example.com\n"
         self.assertEqual(tabit.Tabit._tailscale_accounts(text),
-                         (None, ["zhli826@gmail.com"]))
+                         (None, ["me@home.example.com"]))
 
     def test_nothing(self):
         self.assertEqual(tabit.Tabit._tailscale_accounts(""), (None, []))
