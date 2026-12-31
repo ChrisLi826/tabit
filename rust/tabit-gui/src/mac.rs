@@ -50,9 +50,30 @@ unsafe fn app() -> Id {
     send(objc_getClass(c"NSApplication".as_ptr()), c"sharedApplication")
 }
 
+/// GTK's own windows (open a file, pick a folder) go by the locale, not by the
+/// language picked in tabit. Set it for this thread's messages only: the
+/// environment, and so the programs in the tabs, stay as they are.
+fn gtk_words() {
+    const ALL: libc::locale_t = -1isize as libc::locale_t; // LC_GLOBAL_LOCALE
+    let name = if tabit_core::lang::is_chinese() { c"zh_TW.UTF-8" } else { c"en_US.UTF-8" };
+    unsafe {
+        let base = libc::duplocale(ALL);
+        let new = libc::newlocale(libc::LC_MESSAGES_MASK, name.as_ptr(), base);
+        if new.is_null() {
+            libc::freelocale(base);
+            return;
+        }
+        let old = libc::uselocale(new);
+        if old != ALL {
+            libc::freelocale(old);
+        }
+    }
+}
+
 /// Call it in the first thread, after GTK has started, and once more when
 /// another language was picked.
 pub fn menu_bar() {
+    gtk_words();
     unsafe {
         let bar = new(c"NSMenu");
         let add = |title: &CStr| {
