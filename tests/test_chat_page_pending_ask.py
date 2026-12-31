@@ -135,7 +135,7 @@ if (!oldCard.className.includes("closed")) {
 }
 console.log("ok");
 """
-        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        out = subprocess.run(["node", "-e", "const T = (s) => s, ownWords = T, ownLines = T;\n" + script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
 

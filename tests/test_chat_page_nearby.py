@@ -26,7 +26,7 @@ class TestNearbyPage(unittest.TestCase):
     def test_an_offer_can_go_on_to_a_chat_you_pick(self):
         src = _page()
         offer = re.search(r"async function nearbyOffer\(o\) \{.*?\n\}\n", src, re.S).group(0)
-        self.assertIn('<option value="">Just keep it (Received in 📡)</option>', offer)
+        self.assertIn('<option value="">${T("Just keep it (Received in 📡)")}</option>', offer)
         self.assertIn('api("api/chats/nearby/answer", { id: o.id, accept, chat: into })', offer)
         self.assertIn('const into = accept ? $("nb-into").value : "";', offer)
 

@@ -164,7 +164,7 @@ impl AppRouter {
         };
 
         if self.only_kb {
-            let page = matches!(path.as_str(), "/kb" | "/kb.js") || REMOTE_ICONS.contains(&path.as_str());
+            let page = matches!(path.as_str(), "/kb" | "/kb.js" | "/settings.js" | "/zh-hant.json") || REMOTE_ICONS.contains(&path.as_str());
             if !page && parts.get(..2) != Some(&["api", "kb"][..]) {
                 writer.send_bytes(404, "text/plain", b"Remote is off (tabit's Settings > Remote)");
                 return;
@@ -241,7 +241,7 @@ impl AppRouter {
             }
             "/settings.js" => self.send_page(req, "settings.js", "text/javascript; charset=utf-8", &mut writer),
             // the settings' texts in Traditional Chinese; an older tabit has none (404)
-            "/zh-hant.json" => writer.send_bytes(200, "application/json", tabit_core::lang::ZH_HANT.as_bytes()),
+            "/zh-hant.json" => Self::send_zh(req, &mut writer),
             "/terminal" => self.send_page(req, "remote.html", "text/html; charset=utf-8", &mut writer),
             "/kb" => self.send_page(req, "kb.html", "text/html; charset=utf-8", &mut writer),
             "/kb.js" => self.send_page(req, "kb.js", "text/javascript; charset=utf-8", &mut writer),
@@ -863,6 +863,19 @@ impl AppRouter {
     /// changed (`no-cache` + ETag): a page that did not change is a 304 with
     /// no body, and an update still shows on the next load. It is gzipped
     /// once per version of the file, not once per request.
+    /// The table of the texts in Chinese. A browser asks at each load whether its copy still holds.
+    fn send_zh(req: &HttpRequest, writer: &mut StreamWriter) {
+        let body = tabit_core::lang::ZH_HANT.as_bytes();
+        let etag = format!("W/\"{}\"", body_hash(body));
+        let same = req.header("If-None-Match").is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
+        writer.send_with_meta(ResponseMeta {
+            status: if same { 304 } else { 200 },
+            ctype: "application/json".into(),
+            extra_headers: vec![("Cache-Control".into(), "no-cache".into()), ("ETag".into(), etag), ("Vary".into(), "Accept-Encoding".into())],
+            body: if same { Vec::new() } else { body.to_vec() },
+        });
+    }
+
     fn send_page(&self, req: &HttpRequest, name: &str, ctype: &str, writer: &mut StreamWriter) {
         let found = self.asset_files(name).into_iter().find_map(|p| {
             let md = fs::metadata(&p).ok().filter(|m| m.is_file())?;
@@ -1204,7 +1217,7 @@ impl AppRouter {
     fn send_file_err(writer: &mut StreamWriter, code: u16, msg: &str) {
         let html = format!(
             "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style><p style='color:#f7768e'>{}</p>",
-            html_escape(msg)
+            html_escape(&writer.say(msg))
         );
         writer.send_with_meta(ResponseMeta {
             status: code,

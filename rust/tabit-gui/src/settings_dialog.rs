@@ -97,7 +97,7 @@ pub fn combined_notes(kept: &[ReleaseInfo], current: &str, ch: UpdateChannel) ->
             None => label,
         };
         let line = "=".repeat(40);
-        format!("{line}\n\u{1f4e6} Release {label}\n{line}")
+        format!("{line}\n{}\n{line}", trf(format!("\u{1f4e6} Release {label}")))
     };
     let cur = parse_release_version(current);
     let mut notes: Vec<String> = Vec::new();
@@ -107,12 +107,12 @@ pub fn combined_notes(kept: &[ReleaseInfo], current: &str, ch: UpdateChannel) ->
             if v > cur {
                 notes.push(format!("{}\n\n{}", banner(rel, None), rel.body.trim()));
             } else if v == cur && notes.is_empty() {
-                notes.push(format!("{}\n\n{}", banner(rel, Some("Current")), rel.body.trim()));
+                notes.push(format!("{}\n\n{}", banner(rel, Some(tr("Current"))), rel.body.trim()));
                 break;
             }
         }
     } else {
-        let mark = if parse_release_version(&top.tag_name) == cur { "Current" } else { crate::update_dialog::channel_title(ch) };
+        let mark = if parse_release_version(&top.tag_name) == cur { tr("Current") } else { tr(crate::update_dialog::channel_title(ch)) };
         let body = top.body.trim();
         let head = banner(top, Some(mark));
         notes.push(if body.is_empty() { head } else { format!("{head}\n\n{body}") });
@@ -638,7 +638,7 @@ where
     let lang = combo(
         &[("", tr("Same as this device")), ("en", "English"), ("zh-Hant", "\u{7e41}\u{9ad4}\u{4e2d}\u{6587}")],
         cur.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""),
-        tr("The language of Settings. Terminals, menus and the AIs stay as they are."),
+        tr("The language of tabit's own texts. What runs in the terminals and what the AIs say stays as it is."),
     );
     let demo = unsafe { gtk_entry_new() };
     unsafe {

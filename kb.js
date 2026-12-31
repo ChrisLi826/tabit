@@ -2,6 +2,8 @@
 // notes that may hold text from anywhere: they go in as text, never as HTML.
 // Only a note's own body and facts are HTML, made and escaped by tabit.
 "use strict";
+const T = tabitLang.T;       // settings.js: each text goes through it where it is shown
+tabitLang.page();
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const svg = (d) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
@@ -38,7 +40,7 @@ const post = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 let toastTimer = 0;
 function toast(text, bad) {
   const t = $("toast");
-  t.textContent = text; t.classList.toggle("bad", !!bad); t.hidden = false;
+  t.textContent = T(text); t.classList.toggle("bad", !!bad); t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 9000 : 3500);
 }
 
@@ -48,9 +50,9 @@ const nameOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 const link = (p) => "#n/" + encodeURIComponent(p);
 function when(sec) {
   const d = new Date(sec * 1000), days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
-  if (days <= 0) return "today";
-  if (days === 1) return "yesterday";
-  if (days < 7) return days + " days ago";
+  if (days <= 0) return T("today");
+  if (days === 1) return T("yesterday");
+  if (days < 7) return T(days + " days ago");
   return d.toLocaleDateString("sv-SE");       // 2026-12-23
 }
 function noteRow(i, sub, depth) {
@@ -149,17 +151,17 @@ function drawTopics(box) {
     const tiles = el("div", "tiles");
     for (const x of groups) {
       const b = el("button", "tile"); b.type = "button"; b.style.setProperty("--blk", colorOf(x.k));
-      b.append(el("span", "t", x.t), el("span", "n", `${x.n} note${x.n === 1 ? "" : "s"}${x.fresh ? `, ${x.fresh} changed this week` : ""}`));
+      b.append(el("span", "t", x.t), el("span", "n", T(`${x.n} note${x.n === 1 ? "" : "s"}${x.fresh ? `, ${x.fresh} changed this week` : ""}`)));
       b.onclick = () => { topic = x.k; drawList(); $("list").scrollTop = 0; };
       tiles.append(b);
     }
     box.append(tiles);
     const read = JSON.parse(store.get("tabit-kb-read") || "[]").filter((p) => byPath.has(p)).slice(0, 6);
-    if (read.length) box.append(el("div", "part", "Opened last"));
+    if (read.length) box.append(el("div", "part", T("Opened last")));
     for (const p of read) box.append(noteRow(byPath.get(p), topicsOf(p) || dirOf(p)));
     return;
   }
-  const back = el("button", "row dir open"); back.type = "button"; back.title = "all topics";
+  const back = el("button", "row dir open"); back.type = "button"; back.title = T("all topics");
   back.append(el("span", "t", g.t), el("span", "n", g.n)); back.onclick = () => { topic = ""; drawList(); $("list").scrollTop = 0; };
   box.append(back);
   for (const t of g.pages) {
@@ -169,7 +171,7 @@ function drawTopics(box) {
     b.onclick = () => fold(key, open);
     box.append(b);
     if (!open) continue;
-    const page = noteRow(i, undefined, 3); page.querySelector(".t").textContent = "Read this page"; box.append(page);
+    const page = noteRow(i, undefined, 3); page.querySelector(".t").textContent = T("Read this page"); box.append(page);
     for (const part of t.parts) {
       if (part.h) { const h = el("button", "part"); h.type = "button"; h.style.paddingLeft = "50px"; h.textContent = part.h; h.onclick = () => go(t.p, anchorOf(part.h)); box.append(h); }
       for (const p of part.o) if (byPath.has(p)) { const r = noteRow(byPath.get(p), undefined, 3); r.classList.add("wrap"); box.append(r); }
@@ -182,7 +184,7 @@ const topicsOf = (p) => (partOf.get(p) || []).slice(0, 2).map((x) => shortTitle(
 function drawPartOf() {
   const box = $("partof"), at = topics?.some((t) => t.p === cur.p) ? [] : (partOf.get(cur.p) || []).filter((x) => byPath.has(x.p)).slice(0, 3);
   box.hidden = !at.length;
-  box.replaceChildren("Part of ", ...at.flatMap((x, k) => {
+  box.replaceChildren(T("Part of") + " ", ...at.flatMap((x, k) => {
     const a = el("a", "n", shortTitle(notes[byPath.get(x.p)].t) + (x.h ? " \u203a " + x.h : ""));
     a.dataset.p = x.p; a.dataset.h = x.h ? anchorOf(x.h) : ""; a.href = link(x.p);
     return k ? [", ", a] : [a];
@@ -199,7 +201,7 @@ function drawTags(box) {
     const b = el("button", "row dir open"); b.type = "button";
     const of = notes.flatMap((n, i) => n.g.includes(tag) ? [i] : []);
     b.append(el("span", "t", "#" + tag), el("span", "n", of.length));
-    b.title = "all tags"; b.onclick = () => { tag = ""; drawList(); };
+    b.title = T("all tags"); b.onclick = () => { tag = ""; drawList(); };
     box.append(b);
     of.sort((a, b) => notes[b].m - notes[a].m);
     for (const i of of) box.append(noteRow(i, dirOf(notes[i].p) || when(notes[i].m)));
@@ -207,7 +209,7 @@ function drawTags(box) {
   }
   const count = new Map();
   for (const n of notes) for (const g of n.g) count.set(g, (count.get(g) || 0) + 1);
-  if (!count.size) box.append(el("div", "say", "No tags yet. A note has them in its first lines: tags: [one, two]"));
+  if (!count.size) box.append(el("div", "say", T("No tags yet. A note has them in its first lines: tags: [one, two]")));
   for (const [g, n] of [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
     const b = el("button", "row"); b.type = "button";
     b.append(el("span", "t", "#" + g), el("span", "n", n));
@@ -218,29 +220,29 @@ function drawTags(box) {
 function drawList() {
   const box = $("list"), top = box.scrollTop, part = document.createDocumentFragment();
   if (hits === null) for (const p of notes.length ? lostDrafts() : []) {
-    const b = el("button", "row"); b.type = "button"; b.append(el("span", "t", "Unsaved text of yours: " + nameOf(p))); b.onclick = () => homeless(p);
+    const b = el("button", "row"); b.type = "button"; b.append(el("span", "t", T("Unsaved text of yours: " + nameOf(p)))); b.onclick = () => homeless(p);
     part.append(b);
   }
   if (hits !== null) {
-    if (!hits.hits.length) part.append(el("div", "say", "Nothing found. Try other words."));
+    if (!hits.hits.length) part.append(el("div", "say", T("Nothing found. Try other words.")));
     const slips = Object.entries(hits.fixed || {});
-    if (slips.length) part.append(el("div", "say", "No note says " + slips.map(([a, b]) => `\u201c${a}\u201d: looked for \u201c${b}\u201d`).join(", ")));
+    if (slips.length) part.append(el("div", "say", T("No note says " + slips.map(([a, b]) => `\u201c${a}\u201d: looked for \u201c${b}\u201d`).join(", "))));
     for (const h of hits.hits) {
       const i = byPath.get(h.p); if (i === undefined) continue;
       const place = h.h && plain(h.h) !== notes[i].t ? plain(h.h) + ": " : "", row = noteRow(i, place + plain(h.s) || dirOf(h.p));
       row.onclick = () => { wantWords = hits.words; go(h.p, h.h ? anchorOf(plain(h.h)) : ""); };
       part.append(row);
     }
-    if (hits.all > hits.hits.length) part.append(el("div", "say", `${hits.all - hits.hits.length} more. Add a word to narrow it down.`));
-  } else if (!notes.length) part.append(el("div", "say", "No notes here yet."));
+    if (hits.all > hits.hits.length) part.append(el("div", "say", T(`${hits.all - hits.hits.length} more. Add a word to narrow it down.`)));
+  } else if (!notes.length) part.append(el("div", "say", T("No notes here yet.")));
   else if (kind === "topics") drawTopics(part);
   else if (kind === "dirs") drawDirs(part);
   else if (kind === "tags") drawTags(part);
   else {
     // what the note keeper (kb_curator.rs) did last
-    if (st.held?.length) part.append(el("div", "say bad", `Not sent: ${st.held.join(", ")} may hold a password or a key. Look at it, then press Sync.`));
-    if (st.tidy?.on && (st.tidy.runs || st.tidy.last)) part.append(el("div", "say ai" + (st.tidy.runs || st.tidy.last.ok ? "" : " bad"), st.tidy.runs ? "Being tidied now\u2026" : `Tidied by ${st.tidy.last.by}, ${when(st.tidy.last.at)}: ${st.tidy.last.said}`));
-    if (st.ai) part.append(el("div", "say ai", `${st.ai.by || "Claude"}, ${when(st.ai.at)}: ${st.ai.said}`));
+    if (st.held?.length) part.append(el("div", "say bad", T(`Not sent: ${st.held.join(", ")} may hold a password or a key. Look at it, then press Sync.`)));
+    if (st.tidy?.on && (st.tidy.runs || st.tidy.last)) part.append(el("div", "say ai" + (st.tidy.runs || st.tidy.last.ok ? "" : " bad"), T(st.tidy.runs ? "Being tidied now\u2026" : `Tidied by ${st.tidy.last.by}, ${when(st.tidy.last.at)}: ${st.tidy.last.said}`)));
+    if (st.ai) part.append(el("div", "say ai", tabitLang.chinese() ? `${st.ai.by || "Claude"}，${when(st.ai.at)}：${T(st.ai.said)}` : `${st.ai.by || "Claude"}, ${when(st.ai.at)}: ${st.ai.said}`));
     for (const i of notes.map((_n, i) => i).sort((a, b) => notes[b].m - notes[a].m).slice(0, 100)) part.append(noteRow(i, when(notes[i].m) + (dirOf(notes[i].p) ? " \u00b7 " + dirOf(notes[i].p) : "")));
   }
   box.replaceChildren(part);
@@ -357,7 +359,7 @@ async function openNote(path, quiet) {
     facts.append(b);
   }
   if (draft.get(path)) {
-    const b = el("button", "tag", "unsaved text of yours"); b.type = "button"; b.onclick = () => { location.hash = "#e/" + encodeURIComponent(path); };
+    const b = el("button", "tag", T("unsaved text of yours")); b.type = "button"; b.onclick = () => { location.hash = "#e/" + encodeURIComponent(path); };
     facts.append(b);
   }
   const dl = $("props").querySelector("dl");
@@ -395,16 +397,16 @@ let near = null;
 function drawRel() {
   const rel = $("rel"), me = notes[cur.i], box = document.createDocumentFragment();
   const around = [...new Set([...cur.back.map((b) => b.i), ...me.o])].filter((i) => !isHub(notes[i]));
-  if (around.length) box.append(Object.assign(el("canvas"), { id: "near", title: "the notes around this one; click one to open it" }));
-  box.append(el("h2", "", `Linked from ${cur.back.length + cur.more || "no note"}`));
+  if (around.length) box.append(Object.assign(el("canvas"), { id: "near", title: T("the notes around this one; click one to open it") }));
+  box.append(el("h2", "", T(`Linked from ${cur.back.length + cur.more || "no note"}`)));
   // a list of everything says the least: last
   for (const b of [...cur.back].sort((a, b) => isHub(notes[a.i]) - isHub(notes[b.i]))) box.append(noteRow(b.i, plain(b.s)));
-  if (cur.more) box.append(el("div", "say", `and ${cur.more} more`));
-  if (me.o.length) box.append(el("h2", "", `Links to ${me.o.length}`));
+  if (cur.more) box.append(el("div", "say", T(`and ${cur.more} more`)));
+  if (me.o.length) box.append(el("h2", "", T(`Links to ${me.o.length}`)));
   for (const i of me.o) box.append(noteRow(i));
   const heads = [...$("body").querySelectorAll("h1, h2, h3")];
   if (heads.length > 2 && innerWidth > 1100) {
-    box.append(el("h2", "", "On this page"));
+    box.append(el("h2", "", T("On this page")));
     const base = Math.min(...heads.map((h) => +h.tagName[1]));
     for (const h of heads) {
       const b = el("button", "row"); b.type = "button"; b.style.setProperty("--in", +h.tagName[1] - base);
@@ -426,7 +428,7 @@ function show(what) {
   document.body.classList.toggle("mapon", what === "map");
   $("mapbtn").classList.toggle("on", what === "map");
 }
-function say(text) { $("empty").textContent = text; show("say"); }
+function say(text) { $("empty").textContent = T(text); show("say"); }
 function drawHead() {
   const onNote = location.hash.startsWith("#n/");
   $("back").hidden = !document.body.classList.contains("open");
@@ -444,7 +446,7 @@ function route() {
   if (note) openNote(note);
   else if (pen) openPad(h === "#new" ? "" : decodeURIComponent(h.slice(3)));
   else if (map) openMap();
-  else if (!wide()) { cur = null; document.title = $("name").dataset.kb || "Notes"; drawList(); }
+  else if (!wide()) { cur = null; document.title = $("name").dataset.kb || T("Notes"); drawList(); }
   else {
     const first = START.find((p) => byPath.has(p)) || notes.reduce((a, b) => (b.m > (a?.m || 0) ? b : a), null)?.p;
     if (first) openNote(first); else say("No notes here yet. Turn on \u201cLet an AI add notes by itself\u201d in tabit's Settings > Knowledge, or put Markdown files in the folder.");
@@ -507,13 +509,13 @@ async function openPad(path) {
   $("wnew").hidden = !!path; $("wfront").hidden = !path || !(pad.front || now.front); $("wfront").open = false;
   if (!path) {
     const dirs = [...new Set(notes.map((n) => dirOf(n.p)))].sort((a, b) => a.localeCompare(b));
-    $("wdir").replaceChildren(...dirs.map((d) => Object.assign(el("option", "", d || "top folder"), { value: d })));
+    $("wdir").replaceChildren(...dirs.map((d) => Object.assign(el("option", "", d || T("top folder")), { value: d })));
     $("wdir").value = dirs.includes(pad.dir) ? pad.dir : dirs[0] ?? ""; pad.dir = $("wdir").value;
   }
   $("wtitle").value = pad.title; $("wtags").value = pad.tags; front.value = pad.front; $("wtext").value = pad.text;
   $("wtab").hidden = !(path && st.here);
   const i = byPath.get(path);
-  document.title = (path ? "Write: " + (i === undefined ? path : notes[i].t) : "New note") + " \u00b7 " + $("name").dataset.kb;
+  document.title = T(path ? "Write: " + (i === undefined ? path : notes[i].t) : "New note") + " \u00b7 " + $("name").dataset.kb;
   $("wlinks").hidden = true; $("wsave").disabled = false;
   show("write"); drawHead();
   $("wtext").setSelectionRange(0, 0); $("wtext").scrollTop = 0;
@@ -552,7 +554,7 @@ $("write").onsubmit = async (e) => {
       const text = (me.front.trim() ? `---\n${me.front.trimEnd()}\n---\n` : "") + me.text;
       try { out = await post("save", { p: me.p, text, have: me.have }); }
       catch (x) {
-        if (x.status !== 409 || !confirm("This note was changed meanwhile, maybe by an AI.\n\nOK: put your text in its place.\nCancel: go on writing; your text stays here.")) throw x;
+        if (x.status !== 409 || !confirm(T("This note was changed meanwhile, maybe by an AI.\n\nOK: put your text in its place.\nCancel: go on writing; your text stays here."))) throw x;
         out = await post("save", { p: me.p, text, have: (await api("raw?p=" + encodeURIComponent(me.p))).have });
       }
     }
@@ -572,7 +574,7 @@ $("write").onsubmit = async (e) => {
 function still(on) { for (const f of $("write").querySelectorAll("input, textarea")) f.readOnly = on; $("wdir").disabled = on; }
 $("wdrop").onclick = () => {
   keepPad();
-  if (padChanged() && !confirm("Throw away what you wrote?")) return;
+  if (padChanged() && !confirm(T("Throw away what you wrote?"))) return;
   if (pad) store.del(draft.key(pad.p));
   pad = null; leave();
 };
@@ -823,7 +825,7 @@ const isHub = (n) => n.o.length > Math.max(40, notes.length * .2);
 /** The map: "#map" the topics, "#map/<topic>" its pages, "#map/<page>" the notes on it; "#dots" every note at once. */
 function openMap() {
   show("map"); $("tip").hidden = true;
-  document.title = "Map \u00b7 " + $("name").dataset.kb;
+  document.title = T("Map") + " \u00b7 " + $("name").dataset.kb;
   big?.stop(); big = null;
   const dots = location.hash === "#dots" || topics?.length === 0;
   $("map").querySelector("canvas").hidden = $("pick").hidden = $("left").hidden = !dots;
@@ -839,7 +841,7 @@ function crumbs(...at) {
     if (k) box.append(el("span", "up", "\u203a"));
     box.append(b);
   });
-  const dots = location.hash === "#dots", b = el("button", "other", dots ? "In blocks" : "All as dots"); b.type = "button";
+  const dots = location.hash === "#dots", b = el("button", "other", T(dots ? "In blocks" : "All as dots")); b.type = "button";
   b.onclick = () => { location.hash = dots ? "#map" : "#dots"; };
   box.append(b);
 }
@@ -867,25 +869,25 @@ let mapWas = "";
 function openBlocks(want) {
   const box = $("blocks"), isTopic = new Set(topics.map((t) => t.p)), groups = topicGroups(), now = Date.now() / 1000 - 7 * 86400;
   const own = (t) => [...new Set(t.parts.flatMap((p) => p.o))].filter((p) => byPath.has(p) && !isTopic.has(p));
-  const at = (p) => notes[byPath.get(p)], said = (l) => { const f = l.filter((p) => at(p).m > now).length; return `${l.length} note${l.length === 1 ? "" : "s"}${f ? `, ${f} changed this week` : ""}`; };
+  const at = (p) => notes[byPath.get(p)], said = (l) => { const f = l.filter((p) => at(p).m > now).length; return T(`${l.length} note${l.length === 1 ? "" : "s"}${f ? `, ${f} changed this week` : ""}`); };
   const page = topics.find((t) => t.p === want), g = groups.find((x) => x.k === (page ? topicKey(page.p) : want));
   const loose = notes.filter((n) => !partOf.has(n.p) && !isTopic.has(n.p) && !isHub(n)).map((n) => n.p);
   const keep = mapWas === want ? box.scrollTop : 0; mapWas = want;
-  const all = ["All topics", "#map"];
+  const all = [T("All topics"), "#map"];
   // the last step: the notes themselves, below their headings
   const cards = (color, parts) => {
     const c = el("div", "cards"); c.style.setProperty("--blk", color);
     for (const [head, l, open] of parts) {
       const card = el("div", "card"), h = el("h2", "", head); card.append(h);
-      if (open) { h.style.cursor = "pointer"; h.title = "read it on its page"; h.onclick = open; }
+      if (open) { h.style.cursor = "pointer"; h.title = T("read it on its page"); h.onclick = open; }
       for (const p of l) card.append(noteRow(byPath.get(p)));
       c.append(card);
     }
     box.replaceChildren(c); box.scrollTop = keep;
   };
   if (want === "-") {
-    crumbs(all, ["In no topic yet", "#map/-"]);
-    const by = new Map(); for (const p of loose) { const d = dirOf(p) || "top folder"; if (!by.has(d)) by.set(d, []); by.get(d).push(p); }
+    crumbs(all, [T("In no topic yet"), "#map/-"]);
+    const by = new Map(); for (const p of loose) { const d = dirOf(p) || T("top folder"); if (!by.has(d)) by.set(d, []); by.get(d).push(p); }
     cards("#6b6b6b", [...by].sort((a, b) => b[1].length - a[1].length)); return;
   }
   const only = page || (g?.pages.length === 1 ? g.pages[0] : null);
@@ -893,7 +895,7 @@ function openBlocks(want) {
     const t = shortTitle(at(only.p).t);
     crumbs(...(g.pages.length === 1 ? [all, [g.t, mapLink(g.k)]] : [all, [g.t, mapLink(g.k)], [t, mapLink(only.p)]]));
     cards(colorOf(g.k), [["", [only.p]], ...only.parts.map((p) => [p.h, p.o.filter((o) => byPath.has(o)), () => go(only.p, anchorOf(p.h))]).filter((p) => p[1].length)]);
-    const read = box.querySelector(".card"); read.querySelector("h2").remove(); read.querySelector(".t").textContent = "Read the page: " + at(only.p).t;
+    const read = box.querySelector(".card"); read.querySelector("h2").remove(); read.querySelector(".t").textContent = T("Read the page: " + at(only.p).t);
     return;
   }
   let items;
@@ -904,7 +906,7 @@ function openBlocks(want) {
     crumbs(all);
     items = groups.map((x) => ({ t: x.t, n: said([...new Set(x.pages.flatMap(own))]), size: x.n, to: mapLink(x.k), color: colorOf(x.k), top: true,
       lines: (x.pages.length > 1 ? x.pages.map((t) => [shortTitle(at(t.p).t), mapLink(t.p), own(t).length]).sort((a, b) => b[2] - a[2]) : own(x.pages[0]).sort((a, b) => at(b).m - at(a).m).map((p) => [at(p).t, link(p)])) }));
-    if (loose.length) items.push({ t: "In no topic yet", n: said(loose), size: loose.length, to: "#map/-", color: "#5c5c5c", top: true, lines: [...loose].sort((a, b) => at(b).m - at(a).m).map((p) => [at(p).t, link(p)]) });
+    if (loose.length) items.push({ t: T("In no topic yet"), n: said(loose), size: loose.length, to: "#map/-", color: "#5c5c5c", top: true, lines: [...loose].sort((a, b) => at(b).m - at(a).m).map((p) => [at(p).t, link(p)]) });
   }
   const draw = () => {
     const w = box.clientWidth - 24, room = box.clientHeight - 14;
@@ -931,17 +933,17 @@ function openBlocks(want) {
   big = { stop: () => eye.disconnect() };
 }
 function openDots() {
-  crumbs(["Every note, a dot; every link, a line", "#dots"]);
+  crumbs([T("Every note, a dot; every link, a line"), "#dots"]);
   big = new Graph($("map").querySelector("canvas"), notes.flatMap((n, i) => isHub(n) ? [] : [i]), { me: cur ? cur.i : undefined });
   const hubs = notes.filter(isHub).map((n) => n.t);
-  $("left").textContent = hubs.length ? `Not on the map: ${hubs.join(", ")} (links to almost every note)` : "";
+  $("left").textContent = hubs.length ? T(`Not on the map: ${hubs.join(", ")} (links to almost every note)`) : "";
   const count = new Map();
   for (const n of notes) { const d = n.p.includes("/") ? n.p.split("/")[0] : ""; count.set(d, (count.get(d) || 0) + 1); }
   const box = $("pick"); box.replaceChildren();
   if (count.size < 2) return;
   for (const [d, n] of [...count].sort((a, b) => b[1] - a[1])) {
-    const b = el("button", "", (d || "top folder") + " "); b.type = "button"; b.append(el("span", "", n));
-    b.title = "show where this folder's notes are";
+    const b = el("button", "", (d || T("top folder")) + " "); b.type = "button"; b.append(el("span", "", n));
+    b.title = T("show where this folder's notes are");
     b.onclick = () => { big.folder = big.folder === d ? null : d; for (const o of box.children) o.classList.toggle("on", o === b && big.folder !== null); big.wake(); };
     box.append(b);
   }
@@ -953,7 +955,7 @@ function drawState() {
   b.hidden = !st.repo || !(st.here || st.send);
   b.innerHTML = ICON.sync;
   if (n) b.append(el("span", "n", n > 99 ? "99+" : n));
-  b.title = st.remote ? (n ? `Sync: ${n} to send` : "Sync: get new notes, send yours") : (n ? `Keep ${n} changed in the history (this computer only)` : "Nothing to keep; the notes stay on this computer only");
+  b.title = T(st.remote ? (n ? `Sync: ${n} to send` : "Sync: get new notes, send yours") : (n ? `Keep ${n} changed in the history (this computer only)` : "Nothing to keep; the notes stay on this computer only"));
   drawHead();
 }
 async function loadState() {
@@ -968,8 +970,8 @@ $("sync").onclick = async () => {
   try {
     let out;
     try { out = await post("sync"); }
-    catch (e) { if (!e.held || !confirm(e.message + (st.remote ? " Send it to GitHub all the same?" : " Keep it in the history all the same?"))) throw e; out = await post("sync", { anyway: true }); }
-    toast(out.said + ".");
+    catch (e) { if (!e.held || !confirm(T(e.message + (st.remote ? " Send it to GitHub all the same?" : " Keep it in the history all the same?")))) throw e; out = await post("sync", { anyway: true }); }
+    toast(out.said.split(", ").map(T).join(tabitLang.chinese() ? "，" : ", ") + (tabitLang.chinese() ? "。" : "."));
   } catch (e) { toast(e.message, true); }
   b.disabled = false; b.classList.remove("spin");
   loadState(); load();
@@ -999,7 +1001,7 @@ async function load(open = true) {
   if (!out) return;
   notes = out.notes; byPath = new Map(notes.map((n, i) => [n.p, i]));
   byStem = new Map(notes.map((n, i) => [stemOf(n.p), i]));
-  const h = $("name"); h.dataset.kb = out.name; h.replaceChildren(out.name, el("small", "", `${notes.length} note${notes.length === 1 ? "" : "s"}`));
+  const h = $("name"); h.dataset.kb = out.name; h.replaceChildren(out.name, el("small", "", T(`${notes.length} note${notes.length === 1 ? "" : "s"}`)));
   $("side").hidden = $("mapbtn").hidden = false;
   if (!started) { started = true; if (!openDirs.size && notes.length < 60) for (const n of notes) { const d = dirOf(n.p); if (d) openDirs.add(d.split("/")[0]); } drawList(); route(); loadTopics(); return; }
   loadTopics();

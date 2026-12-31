@@ -11,6 +11,7 @@ use crate::note_tools::{file_too_big, is_browser_page, is_markdown, is_text_file
 use libc::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use tabit_core::lang::tr;
 use tabit_vte::events::{connect_drag_data_received, connect_event, connect_void, idle_add};
 use tabit_vte::gtk::{
     clipboard_set_text, cstr, drag_dest_set_uri_list, event_button, event_type, filename_from_uri,
@@ -318,35 +319,35 @@ fn show_menu(term: &Rc<VteTerminal>, ev: *mut c_void, open_path: &PathOpener) {
     let menu = unsafe { gtk_menu_new() };
     if let Some((target, is_path)) = link_at_event(term, ev) {
         let (t1, op1) = (target.clone(), Rc::clone(open_path));
-        menu_item(menu, if is_path { "Open Path" } else { "Open Link" }, move || {
+        menu_item(menu, if is_path { tr("Open Path") } else { tr("Open Link") }, move || {
             open_target(&t1, is_path, &op1);
         });
         let page = is_path
             && resolve_term_path(&target).is_some_and(|(p, _)| is_browser_page(&p.to_string_lossy()));
         if page {
             let (t2, op2) = (target.clone(), Rc::clone(open_path));
-            menu_item(menu, "Open in Browser", move || op2(&t2, true));
+            menu_item(menu, tr("Open in Browser"), move || op2(&t2, true));
         }
-        menu_item(menu, if is_path { "Copy Path" } else { "Copy Link" }, move || {
+        menu_item(menu, if is_path { tr("Copy Path") } else { tr("Copy Link") }, move || {
             clipboard_set_text(&target);
         });
         unsafe { gtk_menu_shell_append(menu, gtk_separator_menu_item_new()) };
     }
     let w = Rc::downgrade(term);
-    let copy = menu_item(menu, "Copy", move || {
+    let copy = menu_item(menu, tr("Copy"), move || {
         if let Some(t) = w.upgrade() {
             t.copy_clipboard();
         }
     });
     unsafe { gtk_widget_set_sensitive(copy, i32::from(term.has_selection())) };
     let w = Rc::downgrade(term);
-    menu_item(menu, "Paste", move || {
+    menu_item(menu, tr("Paste"), move || {
         if let Some(t) = w.upgrade() {
             t.paste_clipboard();
         }
     });
     let w = Rc::downgrade(term);
-    menu_item(menu, "Select All", move || {
+    menu_item(menu, tr("Select All"), move || {
         if let Some(t) = w.upgrade() {
             t.select_all();
         }

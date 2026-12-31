@@ -36,7 +36,7 @@ if ((h.match(/class="u-grp/g) || []).length !== 2 || !h.includes("--n:2") || !h.
 if (h.includes("<u b3>") || !h.includes('class="u-grp shut"') || !h.includes('aria-expanded="false"')) no("folded: only its name " + h);
 if (h.includes("<b") || h.includes("<~")) no("a name is only text " + h);
 """
-        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        out = subprocess.run(["node", "-e", "const T = (s) => s;\n" + script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
 

@@ -367,7 +367,7 @@ pub fn ok_to_clean(dlg: *mut c_void, saved: &Map<String, Value>, now: &Map<Strin
     }
     let (files, bytes) = crate::settings_dialog::uploads_old(&share_dir().join("uploads"), days);
     files == 0
-        || crate::ui_util::settings_confirm(
+        || crate::ui_util::confirm(
             dlg,
             tr("Delete uploads"),
             &trf(format!(
@@ -520,7 +520,7 @@ impl Uploads {
         connect_void(up_now, "clicked", move || {
             let days = spin_value(up_days, keep, 1, 3650) as u64;
             unsafe { tabit_vte::gtk::gtk_entry_set_text(up_days, cstr(&days.to_string()).as_ptr()) };
-            if !crate::ui_util::settings_confirm(
+            if !crate::ui_util::confirm(
                 dlg,
                 tr("Delete uploads"),
                 &trf(format!("Delete uploads older than {days} days now?\nChats that show them can no longer open them.")),

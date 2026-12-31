@@ -10,6 +10,7 @@
 use crate::session::{
     expand_tilde, sh_quote, shlex_split, tmux_exact, AI_TMUX_OPTS, TMUX_AI_SERVER_UNIT, TMUX_AI_SOCKET, TMUX_OLD_SOCKET,
 };
+use tabit_core::lang::trf;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -764,7 +765,7 @@ pub fn ai_launch_pair(r: &LaunchReq, env: &LaunchEnv) -> (Vec<String>, Vec<Strin
                 tail.replacen(&qcli, &format!("{qcli} {}", words.join(" ")), 1)
             })
             .collect();
-        let note = sh_quote(&format!("\n[tabit] {} could not open session {resume_id} in {cwd}: see above\n", prog_of(cli)));
+        let note = sh_quote(&format!("\n{}\n", trf(format!("[tabit] {} could not open session {resume_id} in {cwd}: see above", prog_of(cli)))));
         launch = vec![
             "/bin/sh".into(),
             "-c".into(),

@@ -15,6 +15,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 // (i18n/zh-Hant.json); they are changed where they are shown, by the rules of
 // rust/tabit-core/src/lang.rs. Which language is this browser's own choice,
 // kept in it; at first the device's. A tabit without the table: English.
+// The table is here before a page draws anything: this browser keeps a copy.
 const LANGS = [["", "Same as this device"], ["en", "English"], ["zh-Hant", "繁體中文"]];
 const langNow = () => { try { return localStorage.getItem("tabit-lang") || ""; } catch (e) { return ""; } };
 const wantsChinese = (choice, langs) => choice === "zh-Hant" ||
@@ -31,6 +32,8 @@ function langTable(all) {
   t.shapes.sort((a, b) => b.text - a.text || (a.name < b.name ? -1 : 1));
   return t;
 }
+// a place for what a person or a program has named, or typed: shown as it is
+const langNamed = /^\{(names?|title|text|files?|dir|path|user|tabs|repo|url|command|cli|tool|editor|packages|key)\}$/;
 // what a place may hold
 const langFits = (p, s) => s !== "" && (p === "{n}" ? /^[\d.,]+$/.test(s) : p === "{word}" ? !/\s/.test(s) : p === "{file}" || p === "{files}" ? !s.includes(". ") : true);
 // what stands in the places of a key, when the text has its shape
@@ -53,7 +56,7 @@ function langWhole(t, s) {
   if (t.exact.has(s)) return t.exact.get(s);
   for (const shape of t.shapes) {
     const got = langPlaces(shape.key, s);
-    if (got) return shape.zh.reduce((out, b) => langJoin(out, isPlace(b) ? langText(t, got.get(b) || "") : b), "");
+    if (got) return shape.zh.reduce((out, b) => langJoin(out, !isPlace(b) ? b : langNamed.test(b) ? got.get(b) || "" : langText(t, got.get(b) || "")), "");
   }
   return null;
 }
@@ -75,16 +78,58 @@ function langText(t, s) {
   }
 }
 let langZh = null;
-const T = (s) => (langZh ? langText(langZh, String(s)) : s);
+const langDone = new Map();                  // lists are drawn again every few seconds: each text once
+const T = (s) => {
+  if (!langZh || !s) return s;
+  s = String(s);
+  let v = langDone.get(s);
+  if (v === undefined) {
+    if (langDone.size > 3000) langDone.clear();
+    langDone.set(s, v = langText(langZh, s));
+  }
+  return v;
+};
 const langWanted = () => wantsChinese(langNow(), globalThis.navigator?.languages);
-async function langLoad() {
-  if (!langWanted()) { langZh = null; return; }
-  if (langZh) return;
-  try { const res = await fetch("zh-hant.json"); if (res.ok) langZh = langTable(await res.json()); } catch (e) { /* English then */ }
+const langTake = (text) => { langZh = langTable(JSON.parse(text)); langDone.clear(); };
+// the page's own markup: each text and tooltip in it, once. Kept with its English for a newer table
+const langMarkup = [];
+function langPage() {
+  if (!langWanted()) return;
+  document.documentElement.lang = "zh-Hant";
+  document.title = T(document.title);
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = texts.nextNode());) if (/[a-z]/i.test(n.data) && !/^(SCRIPT|STYLE)$/.test(n.parentNode.tagName)) langMarkup.push([n.data, "", (v) => { if (v === undefined) return n.data; n.data = v; }]);
+  for (const el of document.body.querySelectorAll("[title],[aria-label],[placeholder]")) for (const k of ["title", "aria-label", "placeholder"]) {
+    if (el.hasAttribute(k)) langMarkup.push([el.getAttribute(k), "", (v) => { if (v === undefined) return el.getAttribute(k); el.setAttribute(k, v); }]);
+  }
+  langDraw();
+}
+function langDraw() {
+  for (const m of langMarkup) {
+    const [en, was, at] = m, core = en.trim(), zh = T(core);
+    if (at() !== (was || en)) continue;      // the page has put something else there
+    at(m[1] = zh === core ? en : zh);
+  }
+}
+if (langWanted() && globalThis.document) {
+  let had = "";
+  try { had = localStorage.getItem("tabit-zh") || ""; if (had) langTake(had); } catch (e) { had = ""; }
+  // the first table, or a newer one. With the first the page starts again: it drew itself in English
+  fetch("zh-hant.json").then((r) => (r.ok ? r.text() : "")).then((text) => {
+    if (!text || text === had) return;
+    langTake(text);
+    try {
+      localStorage.setItem("tabit-zh", text);
+      if (!had && localStorage.getItem("tabit-zh") === text) { location.reload(); return; }
+    } catch (e) { /* no room: asked for each time */ }
+    langDraw();
+  }).catch(() => {});
 }
 // the open sheet says its language: a browser picks the letters' shapes by it
 const langMark = () => { const box = $("sheet"); if (box) box.lang = langZh ? "zh-Hant" : "en"; };
-window.tabitLang = { load: langLoad, T, chinese: () => !!langZh, mark: langMark };
+// a group with no name of its own is called by its colour
+const groupName = (n) => (/^(Red|Orange|Yellow|Green|Teal|Cyan|Blue|Indigo|Purple|Pink|Gray|White|Brown)$/.test(n) ? T(n) : n);
+window.tabitLang = { T, groupName, chinese: () => !!langZh, mark: langMark, page: langPage };
 
 const SET_LABELS = {
   ai_use_tmux: "New AI tabs run in tmux",
@@ -172,11 +217,6 @@ function showRefused() {
   refused.seen = true;
 }
 window.openTabitSettings = (sheet, close) => {
-  if (langWanted() && !langZh) { langLoad().then(() => openSheet(sheet, close)); return; }
-  langLoad();                                // English: nothing to wait for
-  openSheet(sheet, close);
-};
-function openSheet(sheet, close) {
   refused = null;
   sheet(`<h3>${T("Settings")}</h3><div class="shead">${T("Text size (this browser)")}</div><div class="sgrp"><div class="tsize" id="sfs">${sizeChips()}</div>
       <div class="pathline"><label for="slang">${T("Language")}</label><select id="slang">${options(LANGS, langNow())}</select></div></div>
@@ -188,10 +228,10 @@ function openSheet(sheet, close) {
     for (const x of $("sfs").querySelectorAll("button")) x.classList.toggle("sel", x === b);
   };
   $("sclose").onclick = () => { clearTimeout(setTimer); close(); };
-  $("slang").onchange = () => {              // the same sheet again, in that language
+  $("slang").onchange = () => {              // the whole page again, in that language, and this sheet
     try { if ($("slang").value) localStorage.setItem("tabit-lang", $("slang").value); else localStorage.removeItem("tabit-lang"); } catch (e) { /* this page only */ }
-    clearTimeout(setTimer);
-    window.openTabitSettings(sheet, close);
+    try { sessionStorage.setItem("tabit-set", "1"); } catch (e) { /* the page only */ }
+    location.reload();
   };
   drawSettings();
 }

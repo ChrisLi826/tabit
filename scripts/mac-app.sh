@@ -42,6 +42,8 @@ cat > "$out/Contents/Info.plist" << PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>tabit</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hant</string></array>
     <key>CFBundleIdentifier</key><string>io.github.chrisli826.tabit</string>
     <key>CFBundleExecutable</key><string>tabit</string>
     <key>CFBundleIconFile</key><string>tabit</string>

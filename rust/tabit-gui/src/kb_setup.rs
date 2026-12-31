@@ -681,7 +681,7 @@ fn finished(plan: &Plan, out: Out, ok: u8) {
                 s.busy = false;
                 s.status.clear();
             });
-            if crate::ui_util::settings_confirm(u.win, title, &text, yes) {
+            if crate::ui_util::confirm(u.win, title, &text, yes) {
                 go_clicked(ok | more);
             }
         }
