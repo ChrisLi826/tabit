@@ -3,16 +3,21 @@
 the program (rust/tabit-core/src/lang.rs, the same cases), every text that is
 asked for has its translation, and every translation has its text."""
 import glob
+import html
 import json
 import os
 import re
 import subprocess
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from test_page_language import MADE as PAGE_MADE  # noqa: E402
+
 GUI = "rust/tabit-gui/src/"
 WINDOWS = sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, GUI, "*.rs"))) + ["rust/sudo_askpass/src/main.rs"]
-SERVER = [GUI + "bridge_impl.rs"] + ["rust/tabit-server/src/" + f + ".rs" for f in ("chat_service", "desk", "kb_curator", "kb_git", "kb_github", "kb_tidy", "routes", "tailscale")]
+SERVER = [GUI + "bridge_impl.rs"] + ["rust/tabit-server/src/" + f + ".rs" for f in ("bridge", "chat_service", "computers", "desk", "http", "kb", "kb_curator", "kb_git", "kb_github", "kb_tidy", "mirror", "routes", "tailscale")]
 
 # not in the code as they are: put together there from parts
 MADE = {"Update to {version}?", "Scan the code to get the app. Then log in there with the same account as here.",
@@ -36,6 +41,7 @@ FINE = {
     "登入項目": "Apple's own name for Login Items",
     "子項目": "an item, not a project",
     "符合的項目": "items, not projects",
+    "離線": "what Microsoft, Apple and Google write in Taiwan too",
 }
 # what a translation calls by an English name, in 「」, because the screen does
 NAMES = {
@@ -44,8 +50,6 @@ NAMES = {
     "分享", "加入主畫面",  # iOS
     ">", "- [ ]", "Assigned:", "Priority:",  # the signs of the planner's file
 }
-# still the English names: batch 13 of the translation changes them
-TODO = {"+ Terminal", "Resume when tabit reopens", "Run inside tmux", "Switch AI", "Knowledge…", "Sync", "Done", "Stop"}
 
 
 def read(p):
@@ -84,9 +88,10 @@ globalThis.window = globalThis;
 globalThis.document = {{ getElementById: () => null, documentElement: {{ style: {{ setProperty() {{}} }} }} }};
 Object.defineProperty(globalThis, "navigator", {{ value: {{ languages: {json.dumps(langs)} }}, configurable: true }});
 let asked = 0;
-globalThis.fetch = async () => {{ asked++; return {{ ok: true, json: async () => JSON.parse(require("fs").readFileSync("i18n/zh-Hant.json", "utf-8")) }}; }};
+globalThis.fetch = async () => {{ asked++; return {{ ok: true, text: async () => require("fs").readFileSync("i18n/zh-Hant.json", "utf-8") }}; }};
+globalThis.location = {{ reload() {{}} }};
 """
-        out = subprocess.run(["node", "-e", head + read("settings.js") + "\n(async () => { await tabitLang.load(); const T = tabitLang.T;\n" + script + "\n})();"],
+        out = subprocess.run(["node", "-e", head + read("settings.js") + "\n(async () => { await new Promise((r) => setTimeout(r, 5)); const T = tabitLang.T;\n" + script + "\n})();"],
                              capture_output=True, text=True, check=False, cwd=ROOT)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:] or out.stdout)
         return out.stdout
@@ -107,19 +112,10 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
     def test_a_tabit_without_the_table_shows_english(self):
         says = self.page('console.log(tabitLang.chinese(), T("Save"));', ["en"])
         self.assertEqual(says.split(), ["false", "Save"])
-        src = read("settings.js")
-        self.assertIn("if (res.ok) langZh =", src)
 
     def test_every_text_that_is_asked_for_is_in_the_table(self):
+        # those of the web pages: test_page_language.py
         missing = []
-        for p in ("settings.js", "chat.html"):
-            for q, s in re.findall(r'\bT\((["`])((?:(?!\1)[^\\\n]|\\.)*)\1\)', read(p)):
-                s = s.replace("\\n", "\n").replace('\\"', '"')
-                parts = [x for x in s.split("\n") if x]
-                # a verb in a place, and a path that is a place in the table
-                known = self.shapes | {"{} to {}?", "{} in {} files · ~/.local/share/tabit/uploads"}
-                if not all(x in self.fixed or shape(x) in known for x in ([s] if s in self.fixed else parts)):
-                    missing.append((p, s))
         for p in WINDOWS:
             src = read(p)
             for raw in re.findall(r'\btr\(\s*("(?:[^"\\]|\\.)*")', src, re.S):
@@ -130,10 +126,14 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
 
     def test_every_translation_has_its_text(self):
         # a text that was changed in the code would silently show in English
-        src = "\n".join(read(p) for p in WINDOWS + SERVER + ["settings.js", "chat.html"])
+        src = "\n".join(read(p) for p in WINDOWS + SERVER + ["settings.js", "chat.html", "remote.html", "kb.html", "kb.js", "rust/tabit-chat/src/planner.rs", "rust/tabit-chat/src/translate.rs", "rust/tabit-chat/src/manager.rs"])
         src = re.sub(r"\\\n\s*", "", src).replace("\\n", "\n").replace('\\"', '"')
         src = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), src)
-        lost = [k for k in self.table if k not in MADE and not all(bit.strip() in src for bit in re.split(r"\{\w+\}", k))]
+        src = html.unescape(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), src))
+
+        def made(k):  # of parts, in a page
+            return any(re.fullmatch(".+".join(map(re.escape, re.split(r"\{\w+\}", k))), line) for text in PAGE_MADE for line in [text, *text.split("\\n")])
+        lost = [k for k in self.table if k not in MADE and not all(bit.strip() in src for bit in re.split(r"\{\w+\}", k)) and not made(k)]
         self.assertEqual(lost, [])
 
     def test_the_words_are_those_of_taiwan(self):
@@ -148,7 +148,7 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
 
     def test_a_button_is_called_by_the_name_it_has(self):
         # "press 「同步」": a button of that name must be there
-        known = {re.sub(r"[…。：]$", "", v) for v in self.table.values()} | NAMES | TODO
+        known = {re.sub(r"[…。：]$", "", v) for v in self.table.values()} | NAMES
 
         def begins(name, but):  # a long label is called by its beginning, or its main words
             return any(name in v and v != but and "「" + name not in v for v in self.table.values())
@@ -161,9 +161,10 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
         self.assertEqual(lost, [])
 
     def test_the_words_agree(self):
+        # tags are typed with a comma of the keyboard: the example shows that one
         bad = [(k, v) for k, v in self.table.items()
                if re.search(r"[\u4e00-\u9fff][A-Za-z0-9]|[A-Za-z0-9][\u4e00-\u9fff]", re.sub(r"\{\w+\}", "", v).replace("  ", " ")) and "{" not in v
-               or re.search(r"[\u4e00-\u9fff][,;?!()]", v) or re.search("您|默認|設置|信息|軟件|程序|登錄|賬", v)]
+               or re.search(r"[\u4e00-\u9fff][,;?!()]", v) and k != "Tags: one, two" or re.search("您|默認|設置|信息|軟件|程序|登錄|賬", v)]
         self.assertEqual(bad, [])
 
 

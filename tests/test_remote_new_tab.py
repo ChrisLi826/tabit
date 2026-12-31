@@ -164,7 +164,7 @@ class TestNewTabPage(unittest.TestCase):
         with open(PAGE, encoding="utf-8") as f:
             page = f.read()
         self.assertIn("if (opt.tools) {", page)
-        self.assertIn('$("ntoolhint").textContent = opt.tools_missing || "";', page)
+        self.assertIn('$("ntoolhint").textContent = T(opt.tools_missing || "");', page)
         self.assertIn('id="ntoolhint" class="note forser" hidden', page)
 
     def test_server_still_accepts_a_cached_command(self):

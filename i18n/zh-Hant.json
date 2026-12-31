@@ -1415,7 +1415,6 @@
   "tab not open": "分頁沒有打開",
   "open its chat": "打開它的聊天",
   "Saved, but not every chat was told: {why}": "已儲存，但有些聊天沒有收到通知：{why}",
-  "Close this card and open it again.": "請關閉這張卡片再重新打開。",
   "That item changed meanwhile: tap it again.": "這一項剛剛被改過，請再點一次。",
   "Urgent": "緊急",
   "Important": "重要",
@@ -1756,7 +1755,6 @@
   "files": "個檔案",
   "{n} running": "{n} 個執行中",
   "server {ports}": "伺服器 {ports}",
-  "(this computer)": "（這台電腦）",
   "{why}. The tab may be open there all the same: look in the list first.": "{why}。那邊可能還是開了分頁，請先看一下清單。",
   "Rename group": "重新命名群組",
   "Rename chat": "重新命名聊天",
@@ -1929,5 +1927,11 @@
   "Pink": "粉紅色",
   "Gray": "灰色",
   "White": "白色",
-  "Brown": "棕色"
+  "Brown": "棕色",
+  "A helper of {who} wants to {what}": "{who} 的幫手想要{what}",
+  "Pick a tab": "請選擇分頁",
+  "Drop to attach": "放開就能附加檔案",
+  "{why} Close this card and open it again.": "{why}。請關閉這張卡片再重新打開。",
+  "Look at it, then press Sync.": "請先看一下，再按「同步」。",
+  "the Planner chat": "Planner 的聊天"
 }
