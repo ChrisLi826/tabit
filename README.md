@@ -29,6 +29,8 @@ Native GTK + VTE. No Electron, no pip. One install script.
 
 ### New lately
 
+- **In Traditional Chinese too (繁體中文).** The window, its menus and messages,
+  Tabit Chat, the Planner and the notes. It follows your computer's language.
 - **All your computers in one Tabit Chat.** Read and answer the chats of your
   other computers, start a new one there, and see how much of their AI limits
   is used. AI tabs can write to each other across computers.
