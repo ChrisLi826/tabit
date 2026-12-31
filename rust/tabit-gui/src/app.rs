@@ -2739,6 +2739,7 @@ impl TabitApp {
     pub(crate) fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
         use crate::serial::{connect_launch, connect_remember, load_connect_last, save_connect_last, ConnectFields};
         use crate::ui_util::ffi as uf;
+        use tabit_core::lang::{tr, trf};
         mod cf {
             extern "C" {
                 pub fn gtk_combo_box_set_active(cb: *mut libc::c_void, i: libc::c_int);
@@ -2759,7 +2760,7 @@ impl TabitApp {
         let b = |k: &str, d: bool| last.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
         let dlg = unsafe { gtk_dialog_new() };
         unsafe {
-            gtk_window_set_title(dlg, cstr("New Cloud Connect tab").as_ptr());
+            gtk_window_set_title(dlg, cstr(tr("New Cloud Connect tab")).as_ptr());
             gtk_window_set_transient_for(dlg, win);
             gtk_window_set_modal(dlg, 1);
             gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
@@ -2800,42 +2801,42 @@ impl TabitApp {
         let types = crate::serial::ssh_tool_device_types();
         let env_cur = if s("env").is_empty() { "prod".to_string() } else { s("env") };
         let dt_cur = if s("device_type").is_empty() { "auto".to_string() } else { s("device_type") };
-        let sn_e = entry(&s("sn"), "e.g. 2340X421DCGQ", false);
+        let sn_e = entry(&s("sn"), tr("e.g. 2340X421DCGQ"), false);
         let env_cb = choice(&envs, &env_cur);
-        let email_e = entry(&s("email"), "Email (e.g. user@senao.com)", false);
-        let pwd_e = entry(&s("password"), "Password", true);
-        let ticket_e = entry(&s("ticket"), "Passcode (optional)", false);
-        let org_e = entry(&s("org"), "Org name or ID (optional)", false);
-        let net_e = entry(&s("network"), "Network name or ID (optional)", false);
+        let email_e = entry(&s("email"), &trf("Email (e.g. user@senao.com)"), false);
+        let pwd_e = entry(&s("password"), tr("Password"), true);
+        let ticket_e = entry(&s("ticket"), tr("Passcode (optional)"), false);
+        let org_e = entry(&s("org"), tr("Org name or ID (optional)"), false);
+        let net_e = entry(&s("network"), tr("Network name or ID (optional)"), false);
         let dt_cb = choice(&types, &dt_cur);
-        let gw_e = entry(&s("gateway_pass"), "Gateway root password (optional)", true);
-        let magic_e = entry(&s("magic_words"), "e.g. word1,word2 (comma-separated)", false);
-        let agent_e = entry("", "EHR agent SN/MAC/IP or auto (optional)", false);
+        let gw_e = entry(&s("gateway_pass"), tr("Gateway root password (optional)"), true);
+        let magic_e = entry(&s("magic_words"), tr("e.g. word1,word2 (comma-separated)"), false);
+        let agent_e = entry("", tr("EHR agent SN/MAC/IP or auto (optional)"), false);
         unsafe {
             tabit_vte::gtk::gtk_widget_set_tooltip_text(
                 agent_e,
-                cstr("EHR mesh only: Serial Number is the controller; after connecting, hop into this agent (--agent)").as_ptr(),
+                cstr(tr("EHR mesh only: Serial Number is the controller; after connecting, hop into this agent (--agent)")).as_ptr(),
             )
         };
-        let nocache = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Bypass device cache (--no-cache)").as_ptr()) };
-        let use_tmux = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Run inside tmux session (AI collaboration)").as_ptr()) };
-        let reconnect = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("Force reconnect (kills existing tmux session)").as_ptr()) };
+        let nocache = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr(tr("Bypass device cache (--no-cache)")).as_ptr()) };
+        let use_tmux = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr(tr("Run inside tmux session (AI collaboration)")).as_ptr()) };
+        let reconnect = unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr(tr("Force reconnect (kills existing tmux session)")).as_ptr()) };
         unsafe {
             tabit_vte::gtk::gtk_toggle_button_set_active(nocache, i32::from(b("no_cache", false)));
-            tabit_vte::gtk::gtk_widget_set_tooltip_text(nocache, cstr("Bypass local device_cache.json and do a full cloud org scan").as_ptr());
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(nocache, cstr(tr("Bypass local device_cache.json and do a full cloud org scan")).as_ptr());
             tabit_vte::gtk::gtk_toggle_button_set_active(use_tmux, i32::from(b("use_tmux", true)));
             tabit_vte::gtk::gtk_toggle_button_set_active(reconnect, i32::from(b("reconnect", false)));
         }
         let rows: [(&str, *mut c_void); 11] = [
-            ("Serial Number", sn_e),
-            ("Environment", env_cb),
-            ("Email", email_e),
-            ("Password", pwd_e),
-            ("Passcode", ticket_e),
-            ("Organization", org_e),
-            ("Network", net_e),
-            ("Device Type", dt_cb),
-            ("Gateway Pass", gw_e),
+            (tr("Serial Number"), sn_e),
+            (tr("Environment"), env_cb),
+            (tr("Email"), email_e),
+            (tr("Password"), pwd_e),
+            (tr("Passcode"), ticket_e),
+            (tr("Organization"), org_e),
+            (tr("Network"), net_e),
+            (tr("Device Type"), dt_cb),
+            (tr("Gateway Pass"), gw_e),
             ("Magic Words", magic_e),
             ("EHR Agent", agent_e),
         ];
@@ -2847,8 +2848,8 @@ impl TabitApp {
         }
         // buttons right under the fields, Connect in the accent colour
         let btns = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-        let cancel_b = unsafe { gtk_button_new_with_label(cstr("Cancel").as_ptr()) };
-        let connect_b = unsafe { gtk_button_new_with_label(cstr("Connect").as_ptr()) };
+        let cancel_b = unsafe { gtk_button_new_with_label(cstr(tr("Cancel")).as_ptr()) };
+        let connect_b = unsafe { gtk_button_new_with_label(cstr(tr("Connect")).as_ptr()) };
         add_class(connect_b, "suggested-action");
         unsafe {
             uf::gtk_grid_attach(grid, nocache, 1, 11, 1, 1);
@@ -2878,11 +2879,11 @@ impl TabitApp {
             }
             let sn = text(sn_e);
             if sn.is_empty() {
-                crate::ui_util::message(dlg, "Please enter a serial number", "Device SN is required to open a Connect session.");
+                crate::ui_util::message(dlg, tr("Please enter a serial number"), tr("Device SN is required to open a Connect session."));
                 continue;
             }
             if !crate::serial::ssh_tool_has_pexpect() {
-                crate::ui_util::message(dlg, "Connect needs pexpect", &format!("Install it with:  {}", crate::serial::PEXPECT_HOW));
+                crate::ui_util::message(dlg, tr("Connect needs pexpect"), &trf(format!("Install it with:  {}", crate::serial::PEXPECT_HOW)));
                 continue;
             }
             break Some(ConnectFields {
