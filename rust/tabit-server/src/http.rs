@@ -42,6 +42,7 @@ fn use_ticket(got: &str) -> bool {
 
 const LOCAL_COOKIE: &str = "tabit_key";  // the name Python uses: the browser keeps its login
 const MAX_JSON_BODY: usize = 65536;
+const MAX_PLANNER_BODY: usize = 4 * 1024 * 1024;
 
 pub const REMOTE_ICONS: &[&str] = &[
     "/icon.svg",
@@ -463,6 +464,9 @@ fn read_head<R: BufRead>(reader: &mut R) -> Result<HttpRequest, ()> {
 fn read_body<R: BufRead>(reader: &mut R, req: &mut HttpRequest) -> Result<(), u16> {
     let max_body = match split_target(&req.target).0.as_str() {
         "/api/upload" => REMOTE_UPLOAD_MAX,
+        // the page sends a card's whole text along, to see that nobody changed
+        // it meanwhile; one with many comments is far over the usual size
+        p if p.starts_with("/api/planner/") => MAX_PLANNER_BODY,
         // a whole note; as JSON its line ends and quotes take twice the room
         "/api/kb/save" | "/api/kb/new" => 2 * crate::kb::MAX_NOTE_BYTES as usize + MAX_JSON_BODY,
         _ => MAX_JSON_BODY,

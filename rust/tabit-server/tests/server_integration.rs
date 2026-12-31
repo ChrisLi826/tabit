@@ -101,6 +101,64 @@ fn tcp_req(port: u16, raw: &[u8]) -> HttpResp {
     read_http_response(&mut s)
 }
 
+/// A card with years of comments is sent back whole with each tap: it was
+/// refused as too big once it had 64 KB.
+#[test]
+fn a_planner_card_of_200_kb_can_be_changed_and_its_guard_stays() {
+    let base = temp_dir("bigcard");
+    let bridge = MockBridge::new(base.clone());
+    let sock = base.join("remote.sock");
+    let owner = "me@example.ts.net".to_string();
+    let chat = ChatService::new(bridge.clone(), sock.clone(), owner.clone());
+    let router = Arc::new(AppRouter::new(bridge.clone(), chat.clone()));
+    let config = ServerConfig { unix_sock: Some(sock.clone()), owner: owner.clone(), local_bind: None, local_key: String::new() };
+    let _server = TabitServer::start(router, config).unwrap();
+    let post = |path: &str, body: Value| {
+        let b = serde_json::to_string(&body).unwrap();
+        let r = unix_req(
+            &sock,
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\nX-Tabit: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
+                b.len()
+            )
+            .as_bytes(),
+        );
+        (r.status, serde_json::from_slice::<Value>(&r.body).unwrap_or(Value::Null))
+    };
+    let comments: String = (0..700).map(|i| format!("  > 12-31 10:{:02} me: {}\n", i % 60, "\u{7559}\u{8a00} and words ".repeat(18))).collect();
+    fs::write(bridge.planner_file(), format!("- [ ] Release prepare\n{comments}- [ ] Another one\n")).unwrap();
+    let get = || {
+        let r = unix_req(&sock, format!("GET /api/planner HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n\r\n").as_bytes());
+        serde_json::from_slice::<Value>(&r.body).unwrap()["items"][0].clone()
+    };
+    let first = get();
+    assert!(first["block"].as_str().unwrap().len() > 200_000);
+    for (op, more) in [
+        ("comment", json!({ "text": "one more" })),
+        ("subadd", json!({ "text": "a step" })),
+        ("edit", json!({ "text": "Release prepare 2", "date": "", "time": "", "desc": "why", "priority": "medium", "assigned": [] })),
+        ("toggle", json!({})),
+    ] {
+        let it = get();
+        let mut body = json!({ "i": it["i"], "block": it["block"] });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (code, out) = post(&format!("/api/planner/{op}"), body);
+        assert_eq!(code, 200, "{op}: {}", out["error"]);
+        assert_ne!(get()["block"], it["block"], "{op}");
+    }
+    let now = fs::read_to_string(bridge.planner_file()).unwrap();
+    assert!(now.starts_with("- [x] Release prepare 2") && now.contains("one more") && now.contains("a step") && now.contains("- [ ] Another one"));
+    // the text of before all that: somebody changed the card meanwhile
+    let (code, _) = post("/api/planner/toggle", json!({ "i": first["i"], "block": first["block"] }));
+    assert_eq!(code, 409);
+    assert_eq!(fs::read_to_string(bridge.planner_file()).unwrap(), now);
+    // an AI is told of the comment, not of the whole card
+    assert!(bridge.sent.lock().unwrap().iter().all(|s| s.2.len() < 4_000));
+    // the other addresses keep the usual limit
+    let (code, _) = post("/api/chats", json!({ "title": "x".repeat(70_000) }));
+    assert_eq!(code, 413);
+}
+
 #[test]
 fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     let base = temp_dir("e2e");
