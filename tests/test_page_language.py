@@ -17,10 +17,10 @@ PAGES = ("chat.html", "remote.html", "kb.html", "kb.js", "settings.js")
 
 # shown in English on purpose: names of programs and keys, and what a person types
 NAMES = set("""AI|Claude|Codex|Grok|Antigravity|Planner|PLANNER|📅 Planner|Tabit Chat|tabit|tabit chat|BYPASS|bypass|English|Codex 
-Tab|Enter|Esc|IME|Backspace|Ctrl+A|Ctrl+C|Ctrl+V|Ctrl+Z|Ctrl+Shift+C|Ctrl+Shift+V|txt
+Tab|Enter|Esc|IME|Backspace|Ctrl+A|Ctrl+C|Ctrl+V|Ctrl+Z|Ctrl+Shift+C|Ctrl+Shift+V
 Magic Words|word1,word2|EHR Agent|user@host|/dev/ttyUSB0|prod|auto|ap|gateway|camera|screen|kermit|picocom|ssh|telnet|HTTP {}""".replace("\n", "|").split("|"))
 # words the code compares or looks up; where one of them shows, T() is there
-CODE = set("""use strict|Notification|Process|Files|Escape|Write|Edit|Read|Bash|Grep|Glob|Task|Agent|You|gav n|a.path, a.file|answered in the tab|time ran out|upload cut short|Failed to fetch|AbortError|Me|The tab asks you to choose|It wants to run outside the sandbox.|\\n\\nThe agent and its tmux session stop, as with × in tabit.
+CODE = set("""use strict|Notification|Process|Files|Escape|Write|Edit|Read|Bash|Grep|Glob|Task|Agent|You|gav n|a.path, a.file|answered in the tab|time ran out|upload cut short|Failed to fetch|AbortError|Me|Send to tab|The tab asks you to choose|It wants to run outside the sandbox.|\\n\\nThe agent and its tmux session stop, as with × in tabit.
 Animals|Work|People|Rides|Sport|Apps|Dev|Ops|Ask each time|Accept edits|Plan first|Bypass (no questions)|Urgent|Important|Medium|Low|Today|This week|Older
 Vermilion|Teal|Violet|Magenta|Cobalt|Emerald|Amber|Crimson|Indigo|Cyan|Rose|Slate|Steel|Phone|Chat|Mail|Headphones|Store|Web|Camera|Calendar|Bell|Home|Star|Terminal|Wrench|Bug|Rocket|Package|Database
 Lightning|Lab|Gear|Bot|Brain|Notes|Cloud|Signal|Lock|Key|Chart|Plug|Search|Folder|Flame|Target|Compass|Shield|[tabit handoff]|\\n\\n[tabit message]\\n
@@ -41,7 +41,7 @@ It deletes files, and a name in the path may be empty. Then it deletes the wrong
 This opens an AI tab in tabit, in that group. The chat is that tab.|This opens an AI tab in tabit on 7, in that group. The chat is that tab.|7. The tab may be open there all the same: look in the list first.|upload: 7
 the planner changed; look again Close this card and open it again.|Saved, but not sent to the chat: it failed|On until 7|On for 10 minutes|On for 1 hour|On for 8 hours|server :8080|Rename group|Rename chat
 The firewall is on, and tabit may not change it (sudo asks for a password). Run this once: sudo ufw allow 47811/tcp|71 MB in 212 files · ~/.local/share/tabit/uploads|Remove the Claude account “7”?\\n\\nThis computer forgets its login. Conversations and settings stay: they are shared.
-Update to v9?\\n\\ntabit restarts by itself when done: tabs outside tmux close.|Restart tabit?\\n\\nTabs outside tmux close and their programs stop. tmux tabs keep running.|talk to Planner|Answering as 7|as of 5m ago.|as of now.|3 changed files kept|… and 3 more that delete: see the whole command|7 was deleted and left the group.|7 was taken out of the group.|Each thing sent asks you first.|Close "7"?|Close "7"?\\n\\nThe agent and its tmux session stop, as with × in tabit.|Closed. Its text is kept in 7
+Update to v9?\\n\\ntabit restarts by itself when done: tabs outside tmux close.|Restart tabit?\\n\\nTabs outside tmux close and their programs stop. tmux tabs keep running.|talk to Planner|Answering as 7|as of 5m ago.|as of now.|3 changed files kept|Linked from no note|Linked from 3|Claude wants to use Send to tab|Type into the tab “7”|Tab: 7 (idle)|… and 3 more that delete: see the whole command|7 was deleted and left the group.|7 was taken out of the group.|Each thing sent asks you first.|Close "7"?|Close "7"?\\n\\nThe agent and its tmux session stop, as with × in tabit.|Closed. Its text is kept in 7
 "7" has unsaved changes.\\n\\nClose it without saving? tabit keeps a copy of the text in ~/.local/share/tabit/closed-notes.|3 days ago|1 note|2 notes|2 notes, 1 changed this week|Unsaved text of yours: 7|No note says “7”: looked for “8”|Write: 7|Read the page: 7
 7 may hold a password or a key. Look at it, then press Sync. Send it to GitHub all the same?|7 may hold a password or a key. Look at it, then press Sync. Keep it in the history all the same?
 Not sent. The user said no.|Not sent. No connection to tabit. The text waits in its chat.|Folder on this computer|Folder on 7|Asked by 7|Comments|Comments (3)|MESSAGE|ACCOUNT|PLAN|METRO|CLASSIC|WORKING|WAITING|READY|IDLE|BACKGROUND|EXITED|ASLEEP
@@ -86,6 +86,11 @@ const wait = () => new Promise((r) => setTimeout(r, 5)), start = () => (0, eval)
                 if text.replace("${}", "{}") not in NAMES | CODE and not STYLE.search(text):
                     lost.append((page, line, text))
         self.assertEqual(lost, [], "put it through T() and in i18n/zh-Hant.json, or on a list above with a reason")
+
+    def test_a_page_loads_a_script_once(self):
+        for page in ("chat.html", "remote.html", "kb.html"):
+            files = re.findall(r'<script src="([^"]+)"', read(page))
+            self.assertEqual(sorted(files), sorted(set(files)), page)
 
     def test_every_text_of_the_markup_is_in_the_table(self):
         lost = []

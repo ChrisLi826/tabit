@@ -378,15 +378,18 @@ function linkify(escaped) {
   return escaped.replace(/\u0000(\d+)\u0000/g, (_m, i) => a(held[i][0], held[i][1]));
 }
 
+// a new note has no name of its own yet
+const newNote = (t) => t.type === "note" && !t.path && t.title === "untitled";
+const tabName = (t) => (newNote(t) ? T("untitled") : t.title || T("(untitled)"));
 function tabRow(t, showGroup) {
   const st = t.type === "ai" ? (t.ai_status || "unknown") : "";
-  const sub = [showGroup && t.groupName, t.sub].filter(Boolean).join(" · ");
+  const sub = [showGroup && t.groupName, newNote(t) && t.sub === "note" ? T("note") : t.sub].filter(Boolean).join(" · ");
   const open = t.type !== "note" || t.path ? " open" : "";
   const menu = lastSnap && lastSnap.send
     ? `<button class="tmenu" type="button" data-id="${esc(t.id)}" title="${T("rename, group, move, close")}">⋯</button>` : "";
   return `<div class="tab${t.exited ? " exited" : ""}${open}" data-id="${esc(t.id)}">
     <span class="kind">${KIND[t.type] || "·"}</span>
-    <div class="t"><div class="title">${esc(t.title || T("(untitled)"))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
+    <div class="t"><div class="title">${esc(tabName(t))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
     ${st ? `<span class="badge s-${esc(st)}">${esc(T(st))}</span>` : ""}${menu}</div>`;
 }
 
@@ -536,7 +539,7 @@ function dmsg(text, err) { $("dmsg").textContent = T(text || ""); $("dmsg").clas
 function updateDetail() {
   const t = tabById(current);
   if (!t) { dmsg("that tab is gone", true); return; }
-  $("dname").textContent = t.title || T("(untitled)");
+  $("dname").textContent = tabName(t);
   $("dbadge").innerHTML = t.type === "ai"
     ? `<span class="badge s-${esc(t.ai_status || "unknown")}">${esc(T(t.ai_status || "unknown"))}</span>`
     : `<span class="badge s-idle">${esc(T(t.type))}</span>`;
@@ -1272,7 +1275,7 @@ async function loadDirs(path, keep) {
 function tabMenu(id) {
   const t = tabById(id || current);
   if (!t) return;
-  sheet(`<h3>${esc(t.title || T("(untitled)"))}</h3>
+  sheet(`<h3>${esc(tabName(t))}</h3>
     <label for="tname">${T("Name")}</label><input id="tname" value="${esc(t.title || "")}" maxlength="80">
     <div class="row"><button id="tsave" class="go">${T("Rename")}</button></div>
     <label>${T("Group")}</label><div class="chips" id="tgrp">${colorChips(t.group)}</div>
@@ -1715,7 +1718,7 @@ let viewing = null, rawView = false;
 function openFile(path, raw) {
   viewing = path;
   rawView = !!raw;
-  $("vraw").textContent = rawView ? "doc" : "txt";       // what the next tap shows
+  $("vraw").textContent = T(rawView ? "doc" : "txt"); $("vraw").title = T(rawView ? "formatted" : "as plain text");       // what the next tap shows
   $("vname").textContent = path.split("/").pop();
   $("vname").title = path;
   $("vframe").src = `api/file?path=${encodeURIComponent(path)}${raw ? "" : "&render=1"}`;

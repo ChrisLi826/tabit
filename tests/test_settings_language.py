@@ -26,7 +26,7 @@ MADE = {"Update to {version}?", "Scan the code to get the app. Then log in there
         "It holds {n} file already. Everything in it goes there, not only the notes.",
         "“{name}” is still working. Close it?", "“{name}” waits for your answer. Close it?", "“{name}” still has work in the background. Close it?",
         "The note editor would freeze on it. Open it in {editor} (terminal) instead?", "The note editor would freeze on it. Open it in {editor} (terminal), or decode it?",
-        "Tab (shortcuts)", "runs “{command}”", "types “{command}”",
+        "use Send to tab", "Tab (shortcuts)", "runs “{command}”", "types “{command}”",
         # a colour's name in the code, with a capital
         "Red", "Orange", "Yellow", "Green", "Purple", "Pink", "Gray", "Brown"}
 

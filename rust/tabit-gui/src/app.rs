@@ -975,7 +975,7 @@ impl TabitApp {
             saved.tg = Some(json!(id));
         }
         // Python `_make_sidebar_row` (groups_ui.rs)
-        let parts = crate::groups_ui::build_tab_row(&saved.label, &saved.sub, &saved.icon, &crate::groups_ui::row_tip(&saved));
+        let parts = crate::groups_ui::build_tab_row(crate::chrome::shown_label(&saved), &saved.sub, &saved.icon, &crate::groups_ui::row_tip(&saved));
         let (row, group_bar, title_lbl, sub_lbl, status_lbl, close_btn) =
             (parts.row, parts.group_bar, parts.title, parts.sub, parts.glyph, parts.close);
         unsafe { g_object_ref_sink(row) };

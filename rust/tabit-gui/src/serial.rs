@@ -228,7 +228,7 @@ pub fn serial_spec(tool: &str, target: &str, rate: &str, screen_sh: &Path, kermr
 
 /// Python `_agent_notify_title`: the group first, as the sidebar reads.
 pub fn tab_title(group: &str, title: &str) -> String {
-    let title = if title.is_empty() { "AI session" } else { title };
+    let title = if title.is_empty() { tr("AI session") } else { title };
     if group.is_empty() {
         title.to_string()
     } else {

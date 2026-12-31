@@ -1987,12 +1987,19 @@ impl TabitApp {
     }
 }
 
+/// The name a tab shows: a new note has none of its own yet.
+pub fn shown_label(saved: &SavedTab) -> &str {
+    if saved.is_note() && saved.note_path().is_none() && saved.label == "untitled" { tr("untitled") } else { &saved.label }
+}
+
 /// The subtitle a running tab shows: its saved one, or a shell's folder.
 pub fn shown_sub(saved: &SavedTab) -> String {
     // a folder-tracking tab always shows its live folder, also when an older
     // tabit 3 saved the folder it was opened in as its sub
     if saved.track_cwd {
         short_cwd(&crate::session::expand_tilde(&saved.cwd))
+    } else if saved.is_note() && saved.note_path().is_none() && saved.sub == "note" {
+        tr("note").to_string()
     } else {
         saved.sub.clone()
     }

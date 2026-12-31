@@ -5425,8 +5425,8 @@ function paintAsks(me) {
         `<button type="button" data-l="${esc(o.label)}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
       body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>' + T("Answer") + '</button><button data-act="deny">' + T("Skip") + '</button></div>' : "";
     } else {
-      body = ev.about ? askAbout(ev, open) : (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.summary || "")}</div>`) +
-        (ev.detail && !ev.plan ? `<details><summary>${T("details")}</summary><pre>${esc(ev.detail)}</pre></details>` : "");
+      body = ev.about ? askAbout(ev, open) : (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.tool === "Send to tab" ? T(ev.summary) : ev.summary || "")}</div>`) +
+        (ev.detail && !ev.plan ? `<details><summary>${T("details")}</summary><pre>${esc(ev.tool === "Send to tab" ? ev.detail.replace(/^.*/, (l) => T(l)) : ev.detail)}</pre></details>` : "");
       if (open) body += `<div class="row"><button class="primary" data-act="allow">${ev.plan ? T("Approve") : T("Allow")}</button>` +
         (ev.can_remember ? '<button data-act="always">' + T("Allow & don’t ask again") + '</button>' : "") +
         '<button class="danger" data-act="deny">' + T("Deny") + '</button></div>';
