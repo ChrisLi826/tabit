@@ -638,7 +638,7 @@ where
     let lang = combo(
         &[("", tr("Same as this device")), ("en", "English"), ("zh-Hant", "\u{7e41}\u{9ad4}\u{4e2d}\u{6587}")],
         cur.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""),
-        tr("The language of Settings. Terminals, menus and the AIs stay as they are."),
+        tr("The language of tabit's own texts. What runs in the terminals and what the AIs say stays as it is."),
     );
     let demo = unsafe { gtk_entry_new() };
     unsafe {

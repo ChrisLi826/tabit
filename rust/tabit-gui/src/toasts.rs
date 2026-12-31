@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use serde_json::Value;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, gtk_box_new, gtk_box_pack_end, gtk_box_pack_start, gtk_button_new_with_label,
@@ -67,9 +68,9 @@ extern "C" {
 /// A status change worth a card, and what it says (Python `_AGENT_NOTIFY`).
 pub fn notify_text(status: &str) -> Option<&'static str> {
     match status {
-        "ready" => Some("Finished \u{2014} open the tab to review."),
-        "blocked" => Some("Waiting for input or approval."),
-        "background" => Some("Replied \u{2014} background work still running."),
+        "ready" => Some(tr("Finished \u{2014} open the tab to review.")),
+        "blocked" => Some(tr("Waiting for input or approval.")),
+        "background" => Some(tr("Replied \u{2014} background work still running.")),
         _ => None,
     }
 }
@@ -91,7 +92,7 @@ pub fn should_arm(prev: &str, status: &str, pending: bool) -> bool {
 /// Python `_toast_more_label`.
 pub fn more_label(hidden: usize, blocked: usize, expanded: bool) -> String {
     if expanded {
-        return "Collapse \u{25be}".into();
+        return tr("Collapse \u{25be}").into();
     }
     if hidden == 0 {
         return String::new();
@@ -100,7 +101,7 @@ pub fn more_label(hidden: usize, blocked: usize, expanded: bool) -> String {
     if blocked > 0 {
         t.push_str(&format!(" \u{b7} {blocked} need input"));
     }
-    t + " \u{25b4}"
+    trf(t + " \u{25b4}")
 }
 
 pub const DELAY_S: f64 = 5.0;
@@ -182,7 +183,7 @@ pub fn server_lines(items: &[Value]) -> Vec<String> {
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|p| p.as_u64()).map(|p| format!(":{p}")).collect())
                 .unwrap_or_default();
-            format!("server {}: {}", ports.join(", "), it.get("label").and_then(|v| v.as_str()).unwrap_or(""))
+            trf(format!("server {}: {}", ports.join(", "), it.get("label").and_then(|v| v.as_str()).unwrap_or("")))
         })
         .collect()
 }
@@ -230,11 +231,11 @@ pub fn slot_glyph(st: &str) -> &'static str {
 
 pub fn slot_tip(st: &str) -> &'static str {
     match st {
-        "blocked" => "Needs input",
-        "ready" => "Done \u{2014} review",
-        "background" => "Replied \u{2014} background work still running",
-        "working" => "Working",
-        _ => "Idle",
+        "blocked" => tr("Needs input"),
+        "ready" => tr("Done \u{2014} review"),
+        "background" => tr("Replied \u{2014} background work still running"),
+        "working" => tr("Working"),
+        _ => tr("Idle"),
     }
 }
 
@@ -406,7 +407,8 @@ pub fn install(app: &Rc<RefCell<TabitApp>>) {
         b
     };
     let more = flat("");
-    let clear = flat("Clear all");
+    let clear = flat("");
+    crate::ui_util::in_lang(clear, move || unsafe { tabit_vte::gtk::gtk_button_set_label(clear, cstr(tr("Clear all")).as_ptr()) });
     connect_void(more, "clicked", || {
         if let Some(app) = crate::chrome::app_rc() {
             if let Ok(mut m) = app.try_borrow_mut() {
@@ -632,7 +634,7 @@ impl TabitApp {
         let Some(body) = notify_text(st) else { return };
         let title = self.tab_title_of(id);
         let id_c = id.to_string();
-        let note = tabit_vte::optional::DesktopNote::new(&title, body, urgency, "Switch to it", move || {
+        let note = tabit_vte::optional::DesktopNote::new(&title, body, urgency, tr("Switch to it"), move || {
             let id = id_c.clone();
             // libnotify may call from its own context: go through the main loop
             idle_add(move || notify_switch_to(&id));
@@ -728,7 +730,7 @@ impl TabitApp {
     }
 
     /// Python `_render_toasts`: the cards shown, then the control row.
-    fn render_toasts(&mut self) {
+    pub(crate) fn render_toasts(&mut self) {
         let stack = self.chrome.notes.stack as *mut c_void;
         if stack.is_null() {
             return;
@@ -822,7 +824,7 @@ impl TabitApp {
         let names = serde_json::Value::Object(self.group_names.clone());
         let color = t.and_then(|t| t.saved.color.clone());
         let group = color.as_deref().map(|c| crate::theme::group_label(c, Some(&names)).to_uppercase()).unwrap_or_default();
-        let title = t.map(|t| t.saved.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| "AI session".into());
+        let title = t.map(|t| t.saved.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| tr("AI session").into());
         let css = if n.status == "background" { "subagents" } else { n.status.as_str() };
         unsafe {
             let card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
@@ -880,7 +882,7 @@ impl TabitApp {
             tabit_vte::gtk::gtk_widget_set_valign(shut, 3); // GTK_ALIGN_CENTER
             add_class(shut, "ai-toast-close");
             gtk_widget_set_can_focus(shut, 0);
-            gtk_widget_set_tooltip_text(shut, cstr("Dismiss").as_ptr());
+            gtk_widget_set_tooltip_text(shut, cstr(tr("Dismiss")).as_ptr());
             gtk_box_pack_start(card, shut, 0, 0, 0);
             (card, open, shut)
         }
@@ -975,8 +977,8 @@ impl TabitApp {
                 let Some(ids) = ids_of.get(st).filter(|v| !v.is_empty()) else { continue };
                 any = true;
                 let names: Vec<String> = ids.iter().take(12).map(|id| self.tab_title_of(id)).collect();
-                let more = if ids.len() > 12 { format!(" (+{} more)", ids.len() - 12) } else { String::new() };
-                let tip = format!("{} ({}): {}{more}\nClick to jump (repeat to cycle)", slot_tip(st), ids.len(), names.join(", "));
+                let more = if ids.len() > 12 { format!(" {}", trf(format!("(+{} more)", ids.len() - 12))) } else { String::new() };
+                let tip = trf(format!("{} ({}): {}{more}\nClick to jump (repeat to cycle)", slot_tip(st), ids.len(), names.join(", ")));
                 let hit = slot_widget(st, ids.len(), &tip);
                 unsafe { gtk_box_pack_start(bx, hit, 0, 0, 0) };
                 let ids_c = ids.clone();

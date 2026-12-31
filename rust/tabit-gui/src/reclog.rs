@@ -28,6 +28,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tabit_core::lang::{tr, trf};
 use tabit_core::lines::LineMaker;
 use tabit_vte::events::{connect_void, timeout_add};
 use tabit_vte::gtk::{cstr, gtk_menu_item_new_with_label, gtk_menu_shell_append, gtk_separator_menu_item_new};
@@ -80,13 +81,13 @@ fn name_for(label: &str) -> String {
 fn chosen(name: &str, typed: &str) -> Result<PathBuf, &'static str> {
     let (name, folder) = (name.trim(), crate::session::expand_tilde(typed.trim()));
     if name.is_empty() || name == "." || name == ".." {
-        return Err("Give the file a name.");
+        return Err(tr("Give the file a name."));
     }
     if name.contains('/') {
-        return Err("A file name has no / in it. The folder has a field of its own.");
+        return Err(tr("A file name has no / in it. The folder has a field of its own."));
     }
     if typed.trim().is_empty() || !folder.starts_with('/') {
-        return Err("Give the whole path of the folder: it begins with / or ~/");
+        return Err(tr("Give the whole path of the folder: it begins with / or ~/"));
     }
     // as other programs do it: a name without an ending gets one
     let name = if name.trim_start_matches('.').contains('.') { name.to_string() } else { format!("{name}.log") };
@@ -118,7 +119,7 @@ impl LogFile {
         }
         let there = fs::metadata(path).ok();
         if there.as_ref().is_some_and(|m| !m.is_file()) {
-            return Err(io::Error::other("this is not a file"));
+            return Err(io::Error::other(tr("this is not a file")));
         }
         let file = OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
         Ok(LogFile {
@@ -158,7 +159,7 @@ impl LogFile {
                 Err(e) => return Err(e),
             }
         }
-        Err(io::Error::other("there are too many files of this name"))
+        Err(io::Error::other(tr("there are too many files of this name")))
     }
 
     fn put(&mut self, text: &str) -> io::Result<()> {
@@ -177,7 +178,7 @@ impl LogFile {
         if self.check == 0 {
             self.check = 1_000_000;
             if free_space(&self.path).is_some_and(|free| free < KEEP_FREE) {
-                return Err(io::Error::other("the disk is nearly full"));
+                return Err(io::Error::other(tr("the disk is nearly full")));
             }
         }
         self.file.write_all(text.as_bytes())?;
@@ -197,7 +198,7 @@ impl LogFile {
         }
         if self.bytes >= MAX_BYTES {
             if self.files >= MAX_FILES {
-                return Err(io::Error::other(format!("{MAX_FILES} full files today are enough")));
+                return Err(io::Error::other(trf(format!("{MAX_FILES} full files today are enough"))));
             }
             self.next()?;
         }
@@ -360,7 +361,7 @@ fn tmux(args: &[&str]) -> Result<String, String> {
     match crate::ai_launch::run_timeout(Command::new("tmux").args(args), TMUX_GTK_LIMIT) {
         Some((true, out)) => Ok(out),
         Some((false, out)) => Err(out.trim().to_string()),
-        None => Err("tmux does not answer".into()),
+        None => Err(tr("tmux does not answer").into()),
     }
 }
 
@@ -595,13 +596,13 @@ pub fn menu_items(app: &TabitApp, id: &str) -> Vec<(&'static str, &'static str)>
     }
     let mut items = Vec::new();
     if t.rec.is_some() {
-        items.push(("Stop Recording", "log-stop"));
+        items.push((tr("Stop Recording"), "log-stop"));
     } else if t.child_alive {
-        items.push(("Record Log\u{2026}", "log-start"));
+        items.push((tr("Record Log\u{2026}"), "log-start"));
     }
     if saved_log(&t.saved).is_some_and(|(p, _)| p.is_file()) {
-        items.push(("Open Log", "log-open"));
-        items.push(("Open Log Folder", "log-folder"));
+        items.push((tr("Open Log"), "log-open"));
+        items.push((tr("Open Log Folder"), "log-folder"));
     }
     items
 }
@@ -656,10 +657,10 @@ fn ask(id: &str) {
     };
     let (name, dir) = (entry(&name_for(&label)), entry(&folder));
     let hint = crate::ui_util::label_left("");
-    let with_times = unsafe { gtk_check_button_new_with_label(cstr("Time at the start of each line").as_ptr()) };
+    let with_times = unsafe { gtk_check_button_new_with_label(cstr(tr("Time at the start of each line")).as_ptr()) };
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("Record log").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("Record log")).as_ptr());
         gtk_window_set_transient_for(dlg, win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
@@ -667,9 +668,9 @@ fn ask(id: &str) {
         uf::gtk_grid_set_row_spacing(grid, 6);
         uf::gtk_grid_set_column_spacing(grid, 6);
         crate::ui_util::set_margin(grid, 12);
-        let browse = gtk_button_new_with_label(cstr("Browse\u{2026}").as_ptr());
+        let browse = gtk_button_new_with_label(cstr(tr("Browse\u{2026}")).as_ptr());
         connect_void(browse, "clicked", move || {
-            let ch = new_file_chooser(dlg, "Folder for the log", 2, "Use this folder"); // SELECT_FOLDER
+            let ch = new_file_chooser(dlg, tr("Folder for the log"), 2, tr("Use this folder")); // SELECT_FOLDER
             let now = crate::session::expand_tilde(text(dir).trim());
             if Path::new(&now).is_dir() {
                 gtk_file_chooser_set_current_folder(ch, cstr(&now).as_ptr());
@@ -685,19 +686,19 @@ fn ask(id: &str) {
         gtk_box_pack_start(dir_row, dir, 1, 1, 0);
         gtk_box_pack_start(dir_row, browse, 0, 0, 0);
         gtk_toggle_button_set_active(with_times, i32::from(times));
-        gtk_widget_set_tooltip_text(with_times, cstr("As in: [15:30:12.345] Link is up").as_ptr());
+        gtk_widget_set_tooltip_text(with_times, cstr(tr("As in: [15:30:12.345] Link is up")).as_ptr());
         add_class(hint, "session-sub");
-        uf::gtk_grid_attach(grid, crate::ui_util::label_left("File name"), 0, 0, 1, 1);
+        uf::gtk_grid_attach(grid, crate::ui_util::label_left(tr("File name")), 0, 0, 1, 1);
         uf::gtk_grid_attach(grid, name, 1, 0, 1, 1);
-        uf::gtk_grid_attach(grid, crate::ui_util::label_left("Folder"), 0, 1, 1, 1);
+        uf::gtk_grid_attach(grid, crate::ui_util::label_left(tr("Folder")), 0, 1, 1, 1);
         uf::gtk_grid_attach(grid, dir_row, 1, 1, 1, 1);
         uf::gtk_grid_attach(grid, hint, 1, 2, 1, 1);
         uf::gtk_grid_attach(grid, with_times, 1, 3, 1, 1);
         let btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         gtk_widget_set_halign(btns, 2); // GTK_ALIGN_END
         uf::gtk_widget_set_margin_top(btns, 6);
-        let cancel = gtk_button_new_with_label(cstr("Cancel").as_ptr());
-        let record = gtk_button_new_with_label(cstr("Record").as_ptr());
+        let cancel = gtk_button_new_with_label(cstr(tr("Cancel")).as_ptr());
+        let record = gtk_button_new_with_label(cstr(tr("Record")).as_ptr());
         gtk_box_pack_start(btns, cancel, 0, 0, 0);
         gtk_box_pack_start(btns, record, 0, 0, 0);
         uf::gtk_grid_attach(grid, btns, 0, 4, 2, 1);
@@ -710,7 +711,7 @@ fn ask(id: &str) {
     // a name that is there already is no accident to be warned of: say it
     let say = move || {
         let there = chosen(&text(name), &text(dir)).is_ok_and(|p| p.is_file());
-        unsafe { gtk_label_set_text(hint, cstr(if there { "This file is there: the new lines go at its end." } else { "" }).as_ptr()) };
+        unsafe { gtk_label_set_text(hint, cstr(if there { tr("This file is there: the new lines go at its end.") } else { "" }).as_ptr()) };
     };
     for e in [name, dir] {
         connect_void(e, "changed", say);
@@ -726,7 +727,7 @@ fn ask(id: &str) {
         let path = match chosen(&text(name), &text(dir)) {
             Ok(p) => p,
             Err(why) => {
-                crate::ui_util::message(dlg, "Not a file name", why);
+                crate::ui_util::message(dlg, tr("Not a file name"), why);
                 continue;
             }
         };
@@ -739,7 +740,7 @@ fn ask(id: &str) {
             }
             Err(why) => {
                 drop(app);
-                crate::ui_util::message(dlg, "Could not record this tab", &why);
+                crate::ui_util::message(dlg, tr("Could not record this tab"), &why);
             }
         }
     }
@@ -842,7 +843,7 @@ impl TabitApp {
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             set_saved_log(&mut t.saved, &path, false);
-            log_failed(&format!("\u{201c}{}\u{201d} is not recorded any more", t.saved.label), &why);
+            log_failed(&trf(format!("\u{201c}{}\u{201d} is not recorded any more", t.saved.label)), &why);
         }
         self.save_state_soon();
     }
@@ -857,7 +858,7 @@ impl TabitApp {
         let same = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
         let taken = same(path).is_some() && self.tabs.iter().filter_map(|t| t.rec.as_ref()).any(|r| same(&r.path()) == same(path));
         if taken {
-            return Err("Another tab is recorded into this file.".into());
+            return Err(tr("Another tab is recorded into this file.").into());
         }
         let fifo = self.cfg_dir.join(format!("log-{id}.fifo"));
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return Ok(()) };
@@ -869,13 +870,13 @@ impl TabitApp {
         let session = t.saved.tmux_session();
         let pane = session.as_deref().map(tmux_pane).transpose()?;
         if pane.as_ref().is_some_and(|p| p.piped) && !resume {
-            return Err("tmux already writes this pane to a file or a program (pipe-pane).".into());
+            return Err(tr("tmux already writes this pane to a file or a program (pipe-pane).").into());
         }
         // a restart that failed: the tab still shows what the log has
         let same_terminal = resume && self.log_kept;
         let raw = if pane.is_none() { serial_log(&t.saved.argv, resume)? } else { None };
         if raw.as_ref().is_some_and(|r| same(r).is_some() && same(r) == same(path)) {
-            return Err("This is the log that screen writes itself. Pick another name.".into());
+            return Err(tr("This is the log that screen writes itself. Pick another name.").into());
         }
         let tap = if pane.is_none() && raw.is_none() { Some(Tap::of(&term).map_err(|e| e.to_string())?) } else { None };
 
@@ -913,7 +914,7 @@ impl TabitApp {
                 let now = app.tabs.iter().find(|t| t.id == id).and_then(|t| t.rec.as_ref());
                 if let Some(path) = now.filter(|r| lock(&r.writer).over).map(Recorder::path) {
                     app.log_stop(&id, "stopped");
-                    log_failed("The recording stopped", &format!("{}: {e}", path.display()));
+                    log_failed(tr("The recording stopped"), &format!("{}: {e}", path.display()));
                 }
             });
         });
@@ -1094,7 +1095,7 @@ fn serial_log(argv: &[String], just_started: bool) -> Result<Option<PathBuf>, St
     let found = screen_log(argv, &screen_log_dir());
     let runs = |name: &str| crate::serial::screen_sessions().iter().any(|(n, _)| n.rsplit('.').next() == Some(name) || n == name);
     let Some((path, name)) = found.filter(|(_, name)| runs(name)) else {
-        return if is_screen && just_started { Err("its screen session is not there".into()) } else { Ok(None) };
+        return if is_screen && just_started { Err(tr("its screen session is not there").into()) } else { Ok(None) };
     };
     let flush = ["-S", &name, "-X", "logfile", "flush", "0"];
     let _ = crate::ai_launch::run_timeout(Command::new("screen").args(flush), TMUX_GTK_LIMIT);

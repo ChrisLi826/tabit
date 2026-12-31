@@ -1,4 +1,4 @@
-//! The settings in Traditional Chinese. The English text stays in the code
+//! tabit's texts in Traditional Chinese. The English text stays in the code
 //! and is the key of `i18n/zh-Hant.json`, which this program holds and also
 //! serves to the web pages (`settings.js` has the same rules as here). A text
 //! is changed only where it is shown: what the code compares or stores stays
@@ -6,7 +6,9 @@
 //!
 //! A key may have places: "Deleted {n} files ({size})." fits any text of that
 //! shape. `{n}` is a number, `{word}` holds no space, `{file}` and `{files}`
-//! end with the sentence, any other takes what is there.
+//! end with the sentence, any other takes what is there. What stands in a place
+//! is changed too ("switching to {what}"), but not in those of `named`: a tab
+//! called "Open" keeps its name.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +71,11 @@ fn table() -> &'static Table {
         t.shapes.sort_by_key(|s| (std::cmp::Reverse(s.text), s.name));
         t
     })
+}
+
+/// A place for what a person or a program has named, or typed: shown as it is.
+fn named(place: &str) -> bool {
+    matches!(place, "name" | "names" | "title" | "text" | "file" | "files" | "dir" | "path" | "user" | "tabs" | "repo" | "url" | "command" | "cli" | "tool" | "editor" | "packages" | "key")
 }
 
 /// What a place may hold.
@@ -140,7 +147,11 @@ fn whole(s: &str) -> Option<String> {
                 Bit::Text(x) => join(&mut out, x),
                 Bit::Place(p) => {
                     let v = got.iter().find(|(q, _)| q == p).map_or("", |(_, v)| v);
-                    join(&mut out, &chinese(v));
+                    if named(p) {
+                        join(&mut out, v);
+                    } else {
+                        join(&mut out, &chinese(v));
+                    }
                 }
             }
         }
@@ -185,7 +196,7 @@ fn chinese(s: &str) -> String {
 
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// Which language the settings show from now on.
+/// Which language tabit shows from now on.
 pub fn show_chinese(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
@@ -200,7 +211,14 @@ pub fn follow(choice: &str) {
     show_chinese(wants_chinese(choice, LANGS.get_or_init(system_langs)));
 }
 
-/// A fixed text in the language of the settings.
+/// The same, by the settings file: for a program that has not read it.
+pub fn follow_settings() {
+    let raw = std::fs::read_to_string(crate::config::config_dir().join("settings.json")).unwrap_or_default();
+    let all: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    follow(all.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""));
+}
+
+/// A fixed text in the language that was picked.
 pub fn tr(s: &'static str) -> &'static str {
     if !is_chinese() {
         return s;
@@ -218,7 +236,7 @@ pub fn trf(s: impl AsRef<str>) -> String {
     }
 }
 
-/// Whether the settings show in Chinese. `choice` is the setting `ui_lang`:
+/// Whether tabit shows in Chinese. `choice` is the setting `ui_lang`:
 /// "en", "zh-Hant", or nothing for the computer's own language, of which
 /// `langs` are the wishes, first one first ("zh_TW", "zh-Hant-TW", "en_US").
 pub fn wants_chinese(choice: &str, langs: &[String]) -> bool {

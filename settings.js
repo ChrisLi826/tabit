@@ -31,7 +31,7 @@ function langTable(all) {
   t.shapes.sort((a, b) => b.text - a.text || (a.name < b.name ? -1 : 1));
   return t;
 }
-// what a place may hold
+const langNamed = /^\{(names?|title|text|files?|dir|path|user|tabs|repo|url|command|cli|tool|editor|packages|key)\}$/;
 const langFits = (p, s) => s !== "" && (p === "{n}" ? /^[\d.,]+$/.test(s) : p === "{word}" ? !/\s/.test(s) : p === "{file}" || p === "{files}" ? !s.includes(". ") : true);
 // what stands in the places of a key, when the text has its shape
 function langPlaces(key, s) {
@@ -53,7 +53,7 @@ function langWhole(t, s) {
   if (t.exact.has(s)) return t.exact.get(s);
   for (const shape of t.shapes) {
     const got = langPlaces(shape.key, s);
-    if (got) return shape.zh.reduce((out, b) => langJoin(out, isPlace(b) ? langText(t, got.get(b) || "") : b), "");
+    if (got) return shape.zh.reduce((out, b) => langJoin(out, !isPlace(b) ? b : langNamed.test(b) ? got.get(b) || "" : langText(t, got.get(b) || "")), "");
   }
   return null;
 }

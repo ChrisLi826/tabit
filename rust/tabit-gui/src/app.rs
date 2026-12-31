@@ -20,6 +20,7 @@ use crate::settings_dialog::{
     uploads_clean, InstallGuard,
 };
 use crate::shortcuts::KeyMap;
+use crate::ui_util::in_lang;
 use crate::theme::{all_group_colors, build_theme_css, get_theme, group_hex_map, group_label};
 use libc::{c_int, c_void};
 use serde_json::{json, Map, Value};
@@ -33,6 +34,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use tabit_core::agent_detect::ManifestStore;
 use tabit_core::config::{config_dir, load_settings, save_settings, share_dir};
+use tabit_core::lang::{tr, trf};
 use tabit_server::bridge::TabitBridge;
 use tabit_server::{AppRouter, ChatService, MirrorPoller, ServerConfig, TabitServer};
 use tabit_vte::events::{connect_event, connect_int, connect_ptr, connect_void, idle_add, timeout_add};
@@ -240,7 +242,7 @@ impl TabEntry {
     fn feed_note(&self, text: &str, lead: bool) {
         if let Some(TabContent::Terminal(tp)) = &self.content {
             tp.note_fed.set(true);
-            tp.term.feed(&dim_note(text, lead));
+            tp.term.feed(&dim_note(&trf(text), lead));
         }
     }
 
@@ -317,7 +319,6 @@ impl TabitApp {
         let cfg_dir = config_dir();
         let data_dir = resolve_data_dir();
         let settings = load_settings(&cfg_dir.join("settings.json"));
-        tabit_core::lang::follow(settings.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""));
         let theme_key = settings
             .get("theme")
             .and_then(|v| v.as_str())
@@ -341,7 +342,8 @@ impl TabitApp {
         add_class(sidebar, "sidebar");
         unsafe { gtk_widget_set_size_request(sidebar, 175, -1) }; // Python min width
 
-        let hdr = unsafe { gtk_label_new(cstr("SESSIONS").as_ptr()) };
+        let hdr = unsafe { gtk_label_new(cstr("").as_ptr()) };
+        in_lang(hdr, move || unsafe { gtk_label_set_text(hdr, cstr(tr("SESSIONS")).as_ptr()) });
         add_class(hdr, "section");
         unsafe { gtk_label_set_xalign(hdr, 0.0) };
 
@@ -350,7 +352,7 @@ impl TabitApp {
         let search_entry = unsafe { gtk_entry_new() };
         add_class(search_entry, "tab-filter");
         unsafe {
-            gtk_entry_set_placeholder_text(search_entry, cstr("Filter tabs...").as_ptr());
+            in_lang(search_entry, move || gtk_entry_set_placeholder_text(search_entry, cstr(tr("Filter tabs...")).as_ptr()));
             gtk_box_pack_start(sidebar, hdr, 0, 0, 0);
             gtk_box_pack_start(sidebar, search_entry, 0, 0, 0);
         }
@@ -358,7 +360,8 @@ impl TabitApp {
         let listbox = unsafe { gtk_list_box_new() };
         // what the list shows when the filter finds nothing
         unsafe {
-            let none = gtk_label_new(cstr("No matching tabs").as_ptr());
+            let none = gtk_label_new(cstr("").as_ptr());
+            in_lang(none, move || gtk_label_set_text(none, cstr(tr("No matching tabs")).as_ptr()));
             add_class(none, "session-sub");
             crate::chrome::ffi::gtk_widget_set_margin_top(none, 16);
             tabit_vte::gtk::gtk_widget_show(none);
@@ -623,6 +626,9 @@ impl TabitApp {
                 app_m.keys = KeyMap::load(&app_m.cfg_dir.join("keys.json"));
                 app_m.refresh_accel_labels();
                 app_m.sync_chat_button();
+                if tabit_core::lang::is_chinese() != was_chinese {
+                    app_m.say_again();
+                }
             }
         });
         // Save just turned Remote on: show the rest of the way to the phone
@@ -631,6 +637,27 @@ impl TabitApp {
         } else if tabit_core::lang::is_chinese() != was_chinese {
             Self::settings_clicked(app); // once more, in the language just picked
         }
+    }
+
+    /// Another language was picked: what the window shows already follows.
+    fn say_again(&mut self) {
+        crate::ui_util::say_again();
+        self.rebuild_cmd_bar();
+        for t in &self.tabs {
+            if t.saved.asleep {
+                crate::chrome::set_row_sub(t.sub_lbl, tr(ASLEEP_SUB));
+            } else if t.exited {
+                crate::chrome::set_row_sub(t.sub_lbl, tr("exited"));
+            }
+            if t.saved.is_ai() && t.rec.is_none() {
+                set_status_glyph(t.status_lbl, &t.last_status);
+            }
+        }
+        self.rebuild_sidebar();
+        self.remote_say_again();
+        self.render_toasts();
+        #[cfg(target_os = "macos")]
+        crate::mac::menu_bar();
     }
 
     /// Chat… (Rust only): Tabit Chat in the browser.
@@ -643,9 +670,11 @@ impl TabitApp {
             // the page would not load
             show_message(
                 win,
-                "Tabit Chat is off",
-                "Tabit Chat runs on tabit's web server, which is off.\n\
-                 Turn on \"Show tabit in a browser: this computer and my Tailscale devices\" in Settings > Remote.",
+                tr("Tabit Chat is off"),
+                &trf(
+                    "Tabit Chat runs on tabit's web server, which is off.\n\
+                     Turn on \"Show tabit in a browser: this computer and my Tailscale devices\" in Settings > Remote.",
+                ),
             );
             return;
         }
@@ -956,7 +985,7 @@ impl TabitApp {
         // a shell's live folder; it follows the shell (chrome.rs)
         crate::chrome::set_row_sub(sub_lbl, &crate::chrome::shown_sub(&saved));
         if saved.asleep && saved.is_ai() && !saved.sub.is_empty() {
-            crate::chrome::set_row_sub(sub_lbl, ASLEEP_SUB);
+            crate::chrome::set_row_sub(sub_lbl, tr(ASLEEP_SUB));
         }
         if saved.asleep {
             set_status_glyph(status_lbl, "asleep");
@@ -1448,7 +1477,7 @@ impl TabitApp {
             add_class(t.row, "dead");
             // Python `_on_child_exited`: "exited" below the name; only an
             // AI tab shows the ✕
-            crate::chrome::set_row_sub(t.sub_lbl, "exited");
+            crate::chrome::set_row_sub(t.sub_lbl, tr("exited"));
             set_status_glyph(t.status_lbl, if t.saved.is_ai() { "exited" } else { "" });
         }
         self.log_stop(id, "the program ended");
@@ -1863,7 +1892,7 @@ impl TabitApp {
         t.last_status = "asleep".to_string();
         add_class(t.row, "dead");
         set_status_glyph(t.status_lbl, "asleep");
-        crate::chrome::set_row_sub(t.sub_lbl, ASLEEP_SUB);
+        crate::chrome::set_row_sub(t.sub_lbl, tr(ASLEEP_SUB));
         self.save_state_soon();
         true
     }
@@ -2018,14 +2047,14 @@ impl TabitApp {
                 });
             });
         }
-        let mut items: Vec<(&str, &str)> = vec![("Rename…", "rename")];
+        let mut items: Vec<(&str, &str)> = vec![(tr("Rename…"), "rename")];
         if let Some(i) = idx.filter(|_| is_ai) {
             // Python: an exited or asleep tab (`dead`) offers Resume tab
             if self.tabs[i].exited || self.tabs[i].saved.asleep {
-                items.push(("Resume tab", "resume"));
+                items.push((tr("Resume tab"), "resume"));
             } else if self.can_sleep_as(i, true) {
                 // Rust only: Python sleeps tabs on memory pressure alone
-                items.push(("Put to sleep (frees memory)", "sleep"));
+                items.push((tr("Put to sleep (frees memory)"), "sleep"));
             }
         }
         for (lbl, op) in items {
@@ -2095,10 +2124,10 @@ impl TabitApp {
             return;
         }
         let sub = unsafe { gtk_menu_new() };
-        let root = unsafe { gtk_menu_item_new_with_label(cstr(&format!("Background tasks ({})", items.len())).as_ptr()) };
+        let root = unsafe { gtk_menu_item_new_with_label(cstr(&trf(format!("Background tasks ({})", items.len()))).as_ptr()) };
         unsafe { gtk_menu_item_set_submenu(root, sub) };
         for it in &items {
-            let label = bg_menu_label(it);
+            let label = trf(bg_menu_label(it));
             let mi = unsafe { gtk_menu_item_new_with_label(cstr(&label).as_ptr()) };
             if it.get("stoppable").and_then(|v| v.as_bool()) == Some(true) {
                 let id_c = id.to_string();
@@ -2230,7 +2259,7 @@ impl TabitApp {
             let key = if qc.key.is_empty() { String::new() } else { crate::shortcuts::accel_text(&qc.key) };
             let label = if key.is_empty() { qc.short() } else { format!("{}  ({key})", qc.short()) };
             let btn = unsafe { gtk_button_new_with_label(cstr(&label).as_ptr()) };
-            let tip = format!("{} “{}”{}", if qc.enter { "runs" } else { "types" }, qc.cmd, if key.is_empty() { key } else { format!(" — {key}") });
+            let tip = trf(format!("{} “{}”", if qc.enter { "runs" } else { "types" }, qc.cmd)) + &if key.is_empty() { key } else { format!(" — {key}") };
             unsafe {
                 tabit_vte::gtk::gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr());
                 gtk_widget_set_can_focus(btn, 0);
@@ -2254,7 +2283,7 @@ impl TabitApp {
         unsafe {
             crate::chrome::ffi::gtk_button_set_relief(add_btn, crate::chrome::ffi::GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(add_btn, 0);
-            tabit_vte::gtk::gtk_widget_set_tooltip_text(add_btn, cstr("Edit quick commands…").as_ptr());
+            tabit_vte::gtk::gtk_widget_set_tooltip_text(add_btn, cstr(tr("Edit quick commands…")).as_ptr());
             gtk_box_pack_end(self.cmd_bar, add_btn, 0, 0, 0);
         }
         connect_void(add_btn, "clicked", || {
@@ -2621,11 +2650,11 @@ impl TabitApp {
                 if !cli.is_empty() && !on_path(&cli) {
                     show_message(
                         win,
-                        "AI not found",
-                        &format!(
+                        tr("AI not found"),
+                        &trf(format!(
                             "\"{cli}\" was not found on PATH, so this tab may stop at once.\n\
                              Install it, or start tabit from a shell where `{cli}` works."
-                        ),
+                        )),
                     );
                 }
                 app.borrow_mut().create_ai_tab(saved, launch, true);
@@ -2739,7 +2768,6 @@ impl TabitApp {
     pub(crate) fn run_prompt_new_connect(app: &Rc<RefCell<TabitApp>>) {
         use crate::serial::{connect_launch, connect_remember, load_connect_last, save_connect_last, ConnectFields};
         use crate::ui_util::ffi as uf;
-        use tabit_core::lang::{tr, trf};
         mod cf {
             extern "C" {
                 pub fn gtk_combo_box_set_active(cb: *mut libc::c_void, i: libc::c_int);
@@ -2950,7 +2978,7 @@ impl TabitApp {
             (b.win, note, ask)
         };
         if let Some((text, ok)) = ask {
-            if !crate::ui_util::confirm(win, "Close tab", &text, ok) {
+            if !crate::ui_util::confirm(win, tr("Close tab"), &text, ok) {
                 return;
             }
         }
@@ -3064,7 +3092,7 @@ impl TabitApp {
             m.save_state_soon();
             drop(m);
             if let Some(why) = why {
-                crate::ui_util::message(win, "Account not switched", &why);
+                crate::ui_util::message(win, tr("Account not switched"), &trf(&why));
             }
         });
         // Python `on_closed`: the keyboard goes back to the tab's terminal
@@ -4662,9 +4690,9 @@ fn confirm_note_close(win: *mut c_void, np: &NotePane, name: &str) -> bool {
     // only Discard throws the text away (Esc and the window X keep it)
     let resp = crate::ui_util::question(
         win,
-        &format!("\"{}\" has unsaved changes.", name.trim_end_matches(" *")),
-        "Save before closing?",
-        &[("Cancel", GTK_RESPONSE_CANCEL), ("Discard", GTK_RESPONSE_REJECT), ("Save", GTK_RESPONSE_ACCEPT)],
+        &trf(format!("\"{}\" has unsaved changes.", name.trim_end_matches(" *"))),
+        tr("Save before closing?"),
+        &[(tr("Cancel"), GTK_RESPONSE_CANCEL), (tr("Discard"), GTK_RESPONSE_REJECT), (tr("Save"), GTK_RESPONSE_ACCEPT)],
         GTK_RESPONSE_ACCEPT,
     );
     match resp {
@@ -5465,7 +5493,7 @@ fn restart_failed(err: std::io::Error) {
     tabit_vte::gtk::show_message(
         main_window().unwrap_or(ptr::null_mut()),
         tabit_vte::gtk::GTK_MESSAGE_ERROR,
-        "Could not restart tabit",
+        tr("Could not restart tabit"),
         Some(&err.to_string()),
     );
 }
@@ -5577,9 +5605,9 @@ fn close_question(name: &str, live_ai: bool, status: &str, last: bool, served: b
     };
     let quits = if served { "This is the last tab: tabit quits too, and the phone loses its page." } else { "This is the last tab: tabit quits too." };
     match (busy, last) {
-        (Some(b), false) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept."), "Close tab")),
-        (Some(b), true) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept.\n\n{quits}"), "Close and quit")),
-        (None, true) => Some((format!("Close \u{201c}{name}\u{201d} and quit tabit?\n{quits}"), "Close and quit")),
+        (Some(b), false) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept."), tr("Close tab"))),
+        (Some(b), true) => Some((format!("\u{201c}{name}\u{201d} {b}. Close it?\nIt stops in the middle. The conversation is kept.\n\n{quits}"), tr("Close and quit"))),
+        (None, true) => Some((format!("Close \u{201c}{name}\u{201d} and quit tabit?\n{quits}"), tr("Close and quit"))),
         (None, false) => None,
     }
 }

@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::process::Command;
 use std::rc::Rc;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::connect_void;
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_label,
@@ -137,8 +138,8 @@ pub fn attach_argv(name: &str) -> Vec<String> {
 /// and a tab on it could no longer sleep, wake or switch.
 pub fn rename_refusal(old: &str, new: &str) -> Option<&'static str> {
     match (old.starts_with("ai-"), new.starts_with("ai-")) {
-        (true, false) => Some("an AI session keeps the ai- prefix: tabit finds it by that name"),
-        (false, true) => Some("the ai- prefix is kept for AI sessions: tabit would take this one for an AI tab's"),
+        (true, false) => Some(tr("an AI session keeps the ai- prefix: tabit finds it by that name")),
+        (false, true) => Some(tr("the ai- prefix is kept for AI sessions: tabit would take this one for an AI tab's")),
         _ => None,
     }
 }
@@ -275,7 +276,7 @@ pub(crate) fn open_tag_label(holder: Option<String>, attached: bool) -> Option<*
         // the tab name is the half that gets read: a floor and a cap
         tabit_vte::gtk::gtk_label_set_width_chars(t, 20);
         tabit_vte::gtk::gtk_label_set_max_width_chars(t, 38);
-        gtk_widget_set_tooltip_text(t, cstr(if is_held { "Open in this tab" } else { "Attached from outside tabit" }).as_ptr());
+        gtk_widget_set_tooltip_text(t, cstr(if is_held { tr("Open in this tab") } else { tr("Attached from outside tabit") }).as_ptr());
     }
     Some(t)
 }
@@ -397,12 +398,12 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
     };
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("tmux sessions").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("tmux sessions")).as_ptr());
         gtk_window_set_transient_for(dlg, win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
         gtk_window_set_default_size(dlg, 520, 420);
-        gtk_dialog_add_button(dlg, cstr("Close").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Close")).as_ptr(), GTK_RESPONSE_CANCEL);
     }
     use crate::ui_util::ffi as uf;
     // Python: a box with margin 12, spacing 8
@@ -410,12 +411,12 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
     crate::ui_util::set_margin(col, 12);
     let new_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let entry = unsafe { gtk_entry_new() };
-    let create = unsafe { gtk_button_new_with_label(cstr("Create").as_ptr()) };
+    let create = unsafe { gtk_button_new_with_label(cstr(tr("Create")).as_ptr()) };
     // the category filter: radio buttons All / AI / Connect / Other
     let filter: Rc<RefCell<&'static str>> = Rc::new(RefCell::new("all"));
     let mut radios: Vec<(&'static str, *mut libc::c_void)> = Vec::new();
     let mut group: *mut libc::c_void = std::ptr::null_mut();
-    for (k, t) in [("all", "All"), ("ai", "AI"), ("connect", "Connect"), ("other", "Other")] {
+    for (k, t) in [("all", tr("All")), ("ai", "AI"), ("connect", tr("Connect")), ("other", tr("Other"))] {
         let rb = unsafe { uf::gtk_radio_button_new_with_label_from_widget(group, cstr(t).as_ptr()) };
         if group.is_null() {
             group = rb;
@@ -426,14 +427,14 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
     let list = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     let scroll = unsafe { gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut()) };
     unsafe {
-        gtk_entry_set_placeholder_text(entry, cstr("new session name").as_ptr());
+        gtk_entry_set_placeholder_text(entry, cstr(tr("new session name")).as_ptr());
         uf::gtk_entry_set_width_chars(entry, 22);
         gtk_box_pack_start(new_row, entry, 1, 1, 0);
         gtk_box_pack_start(new_row, create, 0, 0, 0);
         gtk_box_pack_start(col, new_row, 0, 0, 0);
         gtk_box_pack_start(col, uf::gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), 0, 0, 0);
         let fr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        gtk_box_pack_start(fr, crate::ui_util::hint_label("Show:"), 0, 0, 0);
+        gtk_box_pack_start(fr, crate::ui_util::hint_label(tr("Show:")), 0, 0, 0);
         for (_, rb) in &radios {
             gtk_box_pack_start(fr, *rb, 0, 0, 0);
         }
@@ -463,12 +464,12 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
         let held = held_or_all(now, &names);
         if rows.is_empty() {
             let t = match want.as_str() {
-                "all" | "" => "No running tmux sessions.".to_string(),
-                "ai" => "No AI tmux sessions.".into(),
-                "connect" => "No Connect tmux sessions.".into(),
-                _ => "No Other tmux sessions.".into(),
+                "all" | "" => "No running tmux sessions.",
+                "ai" => "No AI tmux sessions.",
+                "connect" => "No Connect tmux sessions.",
+                _ => "No Other tmux sessions.",
             };
-            let l = unsafe { gtk_label_new(cstr(&t).as_ptr()) };
+            let l = unsafe { gtk_label_new(cstr(&trf(t)).as_ptr()) };
             unsafe { gtk_label_set_xalign(l, 0.0) };
             add_class(l, "session-sub");
             unsafe { gtk_box_pack_start(list, l, 0, 0, 0) };
@@ -489,8 +490,8 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 if want == "all" {
                     let cat = match r.category {
                         "ai" => "AI",
-                        "connect" => "Connect",
-                        _ => "Other",
+                        "connect" => tr("Connect"),
+                        _ => tr("Other"),
                     };
                     gtk_box_pack_start(text_col, crate::ui_util::hint_label(cat), 0, 0, 0);
                 }
@@ -500,10 +501,10 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 unsafe { gtk_box_pack_start(row, t, 0, 0, 0) };
             }
             // Python: Attach, a copy-name icon, then rename / kill icons
-            let att = unsafe { gtk_button_new_with_label(cstr("Attach").as_ptr()) };
+            let att = unsafe { gtk_button_new_with_label(cstr(tr("Attach")).as_ptr()) };
             let copy = crate::ui_util::copy_name_button(&r.name);
-            let ren = crate::ui_util::flat_icon_button("document-edit-symbolic", "Rename");
-            let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", "Kill session");
+            let ren = crate::ui_util::flat_icon_button("document-edit-symbolic", tr("Rename"));
+            let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", tr("Kill session"));
             unsafe {
                 tabit_vte::gtk::gtk_widget_set_can_focus(att, 0);
                 uf::gtk_widget_set_focus_on_click(att, 0);
@@ -519,7 +520,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 for b in [ren, kill] {
                     unsafe {
                         gtk_widget_set_sensitive(b, 0);
-                        gtk_widget_set_tooltip_text(b, cstr("tabit is busy: reopen this list").as_ptr());
+                        gtk_widget_set_tooltip_text(b, cstr(tr("tabit is busy: reopen this list")).as_ptr());
                     }
                 }
             }
@@ -538,7 +539,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
             let name1 = r.name.clone();
             let app_ren = Rc::clone(&app_r);
             connect_void(ren, "clicked", move || {
-                let Some(new) = crate::ui_util::prompt_text(dlg, "Rename session", "", &name1, "Rename") else {
+                let Some(new) = crate::ui_util::prompt_text(dlg, tr("Rename session"), "", &name1, tr("Rename")) else {
                     return;
                 };
                 let new = clean_name(&new);
@@ -546,12 +547,12 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                     return;
                 }
                 if let Some(why) = rename_refusal(&name1, &new) {
-                    crate::ui_util::message(dlg, "Could not rename", why);
+                    crate::ui_util::message(dlg, tr("Could not rename"), why);
                     return;
                 }
                 // the tabs on it are pointed at the new name below
                 if app_ren.try_borrow_mut().is_err() {
-                    crate::ui_util::message(dlg, "Could not rename", "tabit is busy: try again");
+                    crate::ui_util::message(dlg, tr("Could not rename"), tr("tabit is busy: try again"));
                     return;
                 }
                 // GTK thread: a hung tmux server must not freeze the window
@@ -559,11 +560,11 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
                 let err = match out {
                     Some((true, _)) => None,
                     Some((false, e)) => Some(e.trim().to_string()),
-                    None => Some("tmux did not answer in time".to_string()),
+                    None => Some(tr("tmux did not answer in time").to_string()),
                 };
                 if let Some(e) = err {
                     // tabs keep the old name: it is still the session's name
-                    crate::ui_util::message(dlg, "Could not rename", &e);
+                    crate::ui_util::message(dlg, tr("Could not rename"), &e);
                     return;
                 }
                 retarget_tabs(&app_ren, &name1, &new);
@@ -575,7 +576,7 @@ pub fn run_prompt_tmux(app: &Rc<RefCell<TabitApp>>) {
             let name2 = r.name.clone();
             connect_void(kill, "clicked", move || {
                 let q = format!("Kill tmux session '{name2}'?");
-                if !crate::ui_util::confirm(dlg, "Kill session", &format!("{q}\nIts running programs will be terminated."), "Kill") {
+                if !crate::ui_util::confirm(dlg, tr("Kill session"), &format!("{q}\nIts running programs will be terminated."), tr("Kill")) {
                     return;
                 }
                 let _ = run_timeout(Command::new("tmux").args(tmux_sock(&name2)).args(kill_args(&name2)), TMUX_GTK_LIMIT);

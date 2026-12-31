@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tabit_core::lang::{tr, trf};
 use tabit_server::bridge::mock::MockBridge;
 use tabit_server::{AppRouter, ChatService, ServerConfig, TabitServer};
 use tabit_vte::events::{idle_add, timeout_add};
@@ -662,13 +663,11 @@ pub(crate) fn present_main_window() {
 /// Python's dialog when the running tabit could not be asked to show.
 fn show_already_running_dialog() {
     show_warning(
-        "tabit is already running",
-        concat!(
-            "Could not signal the existing process.\n",
-            "If you do not see the window, end the old process and remove ",
-            "the lock, then start again:\n",
-            "  killall -9 tabit 2>/dev/null; ",
-            "rm -f \"$XDG_RUNTIME_DIR/tabit.lock\""
+        tr("tabit is already running"),
+        &trf(
+            "Could not signal the existing process.\n\
+             If you do not see the window, end the old process and remove the lock, then start again:\n  \
+             killall -9 tabit 2>/dev/null; rm -f \"$XDG_RUNTIME_DIR/tabit.lock\"",
         ),
     );
 }
@@ -697,6 +696,7 @@ fn show_warning(text: &str, detail: &str) {
             return;
         }
         gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), detail.as_ptr());
+        tabit_vte::gtk::say_ok(d);
         gtk_dialog_run(d);
         gtk_widget_destroy(d);
     }
@@ -747,6 +747,8 @@ fn main() -> ExitCode {
         };
     }
 
+    tabit_core::lang::follow_settings();
+    ui_util::say_again();
     let _instance_lock = match acquire_single_instance_lock() {
         Ok(f) => f,
         Err(LockError::Busy) => {
@@ -766,7 +768,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Err(e) = own.settle() {
         eprintln!("tabit: {e}");
-        show_warning("tabit cannot start from here", &e);
+        show_warning(tr("tabit cannot start from here"), &trf(&e));
         return ExitCode::FAILURE;
     }
     // tmux servers that already run get the PATH set above; before any tab

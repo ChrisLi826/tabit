@@ -17,6 +17,7 @@ use std::ffi::{CStr, CString};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::ptr;
+use tabit_core::lang::{tr, trf};
 
 const GTK_RESPONSE_OK: c_int = -5;
 const GTK_RESPONSE_CANCEL: c_int = -6;
@@ -153,9 +154,9 @@ fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
         .or_else(|_| env::var("LOGNAME"))
         .unwrap_or_else(|_| "user".to_string());
 
-    let title = cstr("tabit — Authentication required");
-    let cancel_lbl = cstr("_Cancel");
-    let ok_lbl = cstr("_OK");
+    let title = cstr(tr("tabit — Authentication required"));
+    let cancel_lbl = cstr(tr("_Cancel"));
+    let ok_lbl = cstr(tr("_OK"));
 
     unsafe {
         let dialog = gtk_dialog_new_with_buttons(
@@ -185,20 +186,22 @@ fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
         gtk_widget_set_margin_end(content, 14);
 
         let head = gtk_label_new(ptr::null());
-        let head_markup = cstr(if ask == Ask::Sudo {
-            "<b>Administrator privileges are required</b>\n\
-             System packages (GTK/VTE/…) may need updating via apt."
+        let (what, more) = if ask == Ask::Sudo {
+            (tr("Administrator privileges are required"), tr("System packages (GTK/VTE/…) may need updating via apt."))
         } else {
-            "<b>A command in an AI tab asks you</b>\n\
-             You can also answer in Tabit Chat. The answer goes only to that command."
-        });
+            (
+                tr("A command in an AI tab asks you"),
+                tr("You can also answer in Tabit Chat. The answer goes only to that command."),
+            )
+        };
+        let head_markup = cstr(&format!("<b>{what}</b>\n{more}"));
         gtk_label_set_markup(head, head_markup.as_ptr());
         gtk_label_set_xalign(head, 0.0);
         gtk_label_set_line_wrap(head, 1);
         gtk_box_pack_start(content, head, 0, 0, 0);
 
         if ask == Ask::Sudo {
-            let who_txt = cstr(&format!("Password for {user}:"));
+            let who_txt = cstr(&trf(format!("Password for {user}:")));
             let who = gtk_label_new(who_txt.as_ptr());
             gtk_label_set_xalign(who, 0.0);
             gtk_box_pack_start(content, who, 0, 0, 0);
@@ -216,7 +219,7 @@ fn build_dialog(prompt: &str, ask: Ask) -> Option<(*mut c_void, *mut c_void)> {
         }
 
         if !prompt.is_empty() && (ask != Ask::Sudo || (prompt != "Password:" && prompt != "password:")) {
-            let p_c = cstr(prompt);
+            let p_c = cstr(&trf(prompt));
             let esc_ptr = g_markup_escape_text(p_c.as_ptr(), -1);
             if !esc_ptr.is_null() {
                 let esc = CStr::from_ptr(esc_ptr).to_string_lossy().into_owned();
@@ -290,6 +293,9 @@ pub fn dialog_or(prompt: &str, ask: Ask, mut poll: impl FnMut() -> Option<Option
 }
 
 fn main() -> ExitCode {
+    // sudo runs this with the environment it was started in: the language is
+    // the one of Settings, else that of the command that asks
+    tabit_core::lang::follow_settings();
     let prompt = env::args().nth(1).unwrap_or_else(|| "Password:".to_string());
     let answer = match chat::ask(&prompt) {
         Some(got) => got,

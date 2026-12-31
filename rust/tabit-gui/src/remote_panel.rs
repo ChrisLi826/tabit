@@ -451,7 +451,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
             );
             return;
         }
-        if !crate::ui_util::settings_confirm(
+        if !crate::ui_util::confirm(
             p(s3.w.dlg),
             tr("Turn Tailscale off"),
             "Turn Tailscale off on this computer?\nRemote stops working, and so does anything that reaches this computer \
@@ -475,7 +475,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
     });
     let s4 = sh.clone();
     connect_void(logout, "clicked", move || {
-        if crate::ui_util::settings_confirm(
+        if crate::ui_util::confirm(
             p(s4.w.dlg),
             tr("Log out"),
             "Log this computer out of Tailscale?\nRemote stops working until it logs in again. With Remote on, tabit then asks to log in, with any account.",

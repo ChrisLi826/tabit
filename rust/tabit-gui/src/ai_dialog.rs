@@ -12,6 +12,7 @@ use crate::ai_sessions::{ago, claude_free_sessions, FreeSession};
 use crate::session::{expand_tilde, SavedTab};
 use libc::{c_char, c_int, c_void};
 use serde_json::{json, Map, Value};
+use tabit_core::lang::{tr, trf};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -92,23 +93,23 @@ pub fn cli_tries(entries: &[AiCliEntry], tool: &str) -> Vec<String> {
 /// `newest`: the newest free claude session of the folder (id, title, ago).
 pub fn try_hint(entries: &[AiCliEntry], tool: &str, now_on: bool, later_on: bool, given: &str, newest: Option<(&str, &str, &str)>) -> String {
     let given = if now_on { given.trim() } else { "" };
-    let later_resume = if later_on { "After restart: this session" } else { "After restart: new session" };
-    let later_cont = if later_on { "After restart: continue" } else { "After restart: new session" };
+    let later_resume = if later_on { tr("After restart: this session") } else { tr("After restart: new session") };
+    let later_cont = if later_on { tr("After restart: continue") } else { tr("After restart: new session") };
     let (now, later) = if !given.is_empty() {
         let first = tries_with_id(tool, &[], given, entries).remove(0);
-        (format!("Now: {first} only"), later_resume)
+        (trf(format!("Now: {first} only")), later_resume)
     } else if now_on && is_claude(tool) {
         match newest {
             Some((id, title, when)) => (
-                format!("Now: the newest free session, “{}” ({when}, {})", title.chars().take(40).collect::<String>(), &id[..id.len().min(8)]),
+                trf(format!("Now: the newest free session, “{}” ({}, {})", title.chars().take(40).collect::<String>(), trf(when), &id[..id.len().min(8)])),
                 later_resume,
             ),
-            None => ("Now: no session to resume here, so a new one".to_string(), later_cont),
+            None => (tr("Now: no session to resume here, so a new one").to_string(), later_cont),
         }
     } else {
         let tries = cli_tries(entries, tool);
-        let chain = if tries.is_empty() { "plain start only".to_string() } else { format!("{} → plain", tries.join(" → ")) };
-        (if now_on { format!("Now: {chain}") } else { "Now: new session".to_string() }, later_cont)
+        let chain = if tries.is_empty() { tr("plain start only").to_string() } else { trf(format!("{} → plain", tries.join(" → "))) };
+        (if now_on { trf(format!("Now: {chain}")) } else { tr("Now: new session").to_string() }, later_cont)
     };
     format!("{now}\n{later}")
 }
@@ -221,7 +222,7 @@ fn new_dialog(parent: *mut c_void, title: &str, buttons: &[(&str, c_int)]) -> *m
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
         for (t, r) in buttons {
             let b = gtk_dialog_add_button(dlg, cstr(t).as_ptr(), *r);
-            if *t == "Open" {
+            if *t == tr("Open") {
                 add_class(b, "suggested-action");
             }
         }
@@ -231,7 +232,7 @@ fn new_dialog(parent: *mut c_void, title: &str, buttons: &[(&str, c_int)]) -> *m
 
 /// A question with Cancel and `yes`; true when `yes` was pressed.
 fn confirm(parent: *mut c_void, title: &str, text: &str, yes: &str) -> bool {
-    let dlg = new_dialog(parent, title, &[("Cancel", GTK_RESPONSE_CANCEL), (yes, GTK_RESPONSE_OK)]);
+    let dlg = new_dialog(parent, title, &[(tr("Cancel"), GTK_RESPONSE_CANCEL), (yes, GTK_RESPONSE_OK)]);
     unsafe {
         let l = label(text);
         gtk_label_set_line_wrap(l, 1);
@@ -278,8 +279,8 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
     let entries = load_ai_clis();
     let dlg = new_dialog(
         parent,
-        "Manage AI CLI list",
-        &[("Reset defaults", GTK_RESPONSE_APPLY), ("Cancel", GTK_RESPONSE_CANCEL), ("Save", GTK_RESPONSE_OK)],
+        tr("Manage AI CLI list"),
+        &[(tr("Reset defaults"), GTK_RESPONSE_APPLY), (tr("Cancel"), GTK_RESPONSE_CANCEL), (tr("Save"), GTK_RESPONSE_OK)],
     );
     unsafe {
         gtk_window_set_default_size(dlg, 560, 360);
@@ -292,10 +293,14 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
     unsafe {
         uf::gtk_label_set_markup(
             head,
-            cstr(
-                "<b>AI command list</b>\n<span size='small' foreground='#7a7a88'>Continue tries: arguments after the CLI, \
-                 tried left→right with <tt>||</tt>, then a plain start. Example: <tt>--continue</tt> or <tt>resume --last</tt></span>",
-            )
+            cstr(&format!(
+                "<b>{}</b>\n<span size='small' foreground='#7a7a88'>{}</span>",
+                tr("AI command list"),
+                trf(
+                    "Continue tries: arguments after the CLI, tried left→right with <tt>||</tt>, then a plain start. \
+                     Example: <tt>--continue</tt> or <tt>resume --last</tt>"
+                )
+            ))
             .as_ptr(),
         );
         gtk_box_pack_start(root, head, 0, 0, 0);
@@ -318,7 +323,7 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
         gtk_tree_view_set_headers_visible(tree, 1);
         gtk_tree_view_set_reorderable(tree, 1);
     }
-    for (col, title) in [(0, "CLI"), (1, "Continue tries ( || separated)")] {
+    for (col, title) in [(0, "CLI"), (1, &trf("Continue tries ( || separated)"))] {
         let cell = unsafe { gtk_cell_renderer_text_new() };
         unsafe {
             g_object_set(cell, c"editable".as_ptr(), 1 as libc::c_int, c"ypad".as_ptr(), 6 as libc::c_int, c"xpad".as_ptr(), 8 as libc::c_int, std::ptr::null::<libc::c_char>());
@@ -360,7 +365,7 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
     let mid = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8) };
     let side = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     let mut side_btns = Vec::new();
-    for (icon, tip) in [("go-up-symbolic", "Move up"), ("go-down-symbolic", "Move down"), ("list-remove-symbolic", "Remove")] {
+    for (icon, tip) in [("go-up-symbolic", tr("Move up")), ("go-down-symbolic", tr("Move down")), ("list-remove-symbolic", tr("Remove"))] {
         let b = unsafe { uf::gtk_button_new_from_icon_name(cstr(icon).as_ptr(), uf::GTK_ICON_SIZE_BUTTON) };
         unsafe {
             gtk_widget_set_tooltip_text(b, cstr(tip).as_ptr());
@@ -402,11 +407,11 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
     let (add_cli, add_try) = unsafe { (gtk_entry_new(), gtk_entry_new()) };
     let add_btn = unsafe { uf::gtk_button_new_from_icon_name(c"list-add-symbolic".as_ptr(), uf::GTK_ICON_SIZE_BUTTON) };
     unsafe {
-        uf::gtk_button_set_label(add_btn, c"Add".as_ptr());
+        uf::gtk_button_set_label(add_btn, cstr(tr("Add")).as_ptr());
         uf::gtk_button_set_always_show_image(add_btn, 1);
-        gtk_entry_set_placeholder_text(add_cli, cstr("CLI, e.g. claude").as_ptr());
+        gtk_entry_set_placeholder_text(add_cli, cstr(tr("CLI, e.g. claude")).as_ptr());
         uf::gtk_entry_set_width_chars(add_cli, 12);
-        gtk_entry_set_placeholder_text(add_try, cstr("Continue tries, e.g. --continue").as_ptr());
+        gtk_entry_set_placeholder_text(add_try, cstr(tr("Continue tries, e.g. --continue")).as_ptr());
         gtk_widget_set_hexpand(add_try, 1);
         gtk_box_pack_start(add_box, add_cli, 0, 0, 0);
         gtk_box_pack_start(add_box, add_try, 1, 1, 0);
@@ -414,7 +419,7 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
         gtk_box_pack_start(root, add_box, 0, 0, 0);
         gtk_box_pack_start(
             root,
-            crate::ui_util::hint_label("Saved to ~/.config/tabit/ai_clis.json  ·  Runs: cd <path> && (cli <try1> || cli <try2> || … || cli)"),
+            crate::ui_util::hint_label(&trf("Saved to ~/.config/tabit/ai_clis.json  ·  Runs: cd <path> && (cli <try1> || cli <try2> || … || cli)")),
             0,
             0,
             0,
@@ -456,7 +461,7 @@ pub fn run_manage_ai_clis(parent: *mut c_void, combo: Option<*mut c_void>) {
         if resp == GTK_RESPONSE_OK {
             let ordered = rows_to_entries(&all_rows(store), &entries);
             if let Err(e) = save_ai_clis_to(&crate::ai_launch::ai_clis_file(), &ordered) {
-                show_message(dlg, GTK_MESSAGE_WARNING, "The list was not saved", Some(&e.to_string()));
+                show_message(dlg, GTK_MESSAGE_WARNING, tr("The list was not saved"), Some(&e.to_string()));
             }
             if let Some(cb) = combo {
                 let cur = combo_text(cb);
@@ -677,7 +682,7 @@ pub fn run_new_ai_dialog(
     let flag = |k: &str, d: bool| settings.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
     let last = load_ai_last(&ai_last_file());
     let entries = load_ai_clis();
-    let dlg = new_dialog(parent, "New AI tab", &[("Cancel", GTK_RESPONSE_CANCEL), ("Open", GTK_RESPONSE_OK)]);
+    let dlg = new_dialog(parent, tr("New AI tab"), &[(tr("Cancel"), GTK_RESPONSE_CANCEL), (tr("Open"), GTK_RESPONSE_OK)]);
     let grid = unsafe { gtk_grid_new() };
     unsafe {
         gtk_grid_set_row_spacing(grid, 6);
@@ -686,7 +691,7 @@ pub fn run_new_ai_dialog(
     }
     let cli = unsafe { gtk_combo_box_text_new_with_entry() };
     fill_cli_combo(cli, &entries, last.get("cli").and_then(|v| v.as_str()).unwrap_or(""));
-    let manage = unsafe { gtk_button_new_with_label(cstr("Edit list…").as_ptr()) };
+    let manage = unsafe { gtk_button_new_with_label(cstr(tr("Edit list…")).as_ptr()) };
     connect_void(manage, "clicked", move || run_manage_ai_clis(dlg, Some(cli)));
     let cli_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     unsafe {
@@ -699,7 +704,7 @@ pub fn run_new_ai_dialog(
     let accounts: Vec<(String, String)> = crate::session::ai_accounts_root("claude").map(|r| crate::session::ai_accounts_in(&r, "claude")).unwrap_or_default();
     let acct = unsafe { gtk_combo_box_text_new() };
     unsafe {
-        gtk_combo_box_text_append(acct, cstr("").as_ptr(), cstr("Default").as_ptr());
+        gtk_combo_box_text_append(acct, cstr("").as_ptr(), cstr(tr("Default")).as_ptr());
         for (n, _) in &accounts {
             gtk_combo_box_text_append(acct, cstr(n).as_ptr(), cstr(n).as_ptr());
         }
@@ -707,9 +712,9 @@ pub fn run_new_ai_dialog(
         if gtk_combo_box_set_active_id(acct, cstr(want).as_ptr()) == 0 {
             gtk_combo_box_set_active_id(acct, cstr("").as_ptr());
         }
-        gtk_widget_set_tooltip_text(acct, cstr("The Claude account this tab logs in with. Add one in Settings > AI.").as_ptr());
+        gtk_widget_set_tooltip_text(acct, cstr(tr("The Claude account this tab logs in with. Add one in Settings > AI.")).as_ptr());
     }
-    let acct_lbl = label("Account");
+    let acct_lbl = label(tr("Account"));
 
     let path_default = default_folder(
         flag("shell_inherit_cwd", false),
@@ -718,9 +723,9 @@ pub fn run_new_ai_dialog(
     );
     let path = unsafe { gtk_entry_new() };
     unsafe { gtk_entry_set_text(path, cstr(&path_default).as_ptr()) };
-    let browse = unsafe { gtk_button_new_with_label(cstr("Browse…").as_ptr()) };
+    let browse = unsafe { gtk_button_new_with_label(cstr(tr("Browse…")).as_ptr()) };
     connect_void(browse, "clicked", move || {
-        let ch = new_file_chooser(dlg, "Working directory", GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Select");
+        let ch = new_file_chooser(dlg, tr("Working directory"), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, tr("Select"));
         let cur = text_of(path);
         if Path::new(&cur).is_dir() {
             unsafe { gtk_file_chooser_set_current_folder(ch, cstr(&cur).as_ptr()) };
@@ -739,34 +744,34 @@ pub fn run_new_ai_dialog(
         gtk_box_pack_start(path_box, browse, 0, 0, 0);
     }
 
-    let resume_chk = unsafe { gtk_check_button_new_with_label(cstr("Resume session").as_ptr()) };
+    let resume_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Resume session")).as_ptr()) };
     unsafe {
         gtk_widget_set_tooltip_text(
             resume_chk,
-            cstr("Unticked: start a new session.\nTicked: continue one: the Session ID below, or else the newest session in this folder that no AI tab holds.").as_ptr(),
+            cstr(&trf("Unticked: start a new session.\nTicked: continue one: the Session ID below, or else the newest session in this folder that no AI tab holds.")).as_ptr(),
         )
     };
-    let later_chk = unsafe { gtk_check_button_new_with_label(cstr("Resume when tabit reopens").as_ptr()) };
+    let later_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Resume when tabit reopens")).as_ptr()) };
     unsafe {
         gtk_toggle_button_set_active(later_chk, i32::from(!flag("ai_fresh_on_restore", false)));
         gtk_widget_set_tooltip_text(
             later_chk,
-            cstr("Ticked: after tabit restarts, this tab continues its session.\nClaude resumes this tab's own session: the new one, or the one it resumed.\nUnticked: it starts a new one each time.\nIn tmux, a still-running agent is always reattached; this only matters once the tmux session is gone (reboot, killed).").as_ptr(),
+            cstr(&trf("Ticked: after tabit restarts, this tab continues its session.\nClaude resumes this tab's own session: the new one, or the one it resumed.\nUnticked: it starts a new one each time.\nIn tmux, a still-running agent is always reattached; this only matters once the tmux session is gone (reboot, killed).")).as_ptr(),
         );
     }
     let sid = unsafe { gtk_entry_new() };
     unsafe {
-        gtk_entry_set_placeholder_text(sid, cstr("Session ID (optional)").as_ptr());
+        gtk_entry_set_placeholder_text(sid, cstr(tr("Session ID (optional)")).as_ptr());
         gtk_widget_set_tooltip_text(
             sid,
-            cstr("Resume one specific session instead of the most recent one.\nWith an id, only that session: if this folder has no such session, the tab says so instead of opening another one.").as_ptr(),
+            cstr(&trf("Resume one specific session instead of the most recent one.\nWith an id, only that session: if this folder has no such session, the tab says so instead of opening another one.")).as_ptr(),
         );
     }
     // Python: a menu button with a down arrow that drops a popover list
     let pick = unsafe { crate::ui_util::ffi::gtk_button_new() };
     unsafe {
         crate::ui_util::ffi::gtk_button_set_image(pick, gtk_image_new_from_icon_name(cstr("pan-down-symbolic").as_ptr(), 4));
-        gtk_widget_set_tooltip_text(pick, cstr("Sessions of this folder that no AI tab holds").as_ptr());
+        gtk_widget_set_tooltip_text(pick, cstr(tr("Sessions of this folder that no AI tab holds")).as_ptr());
     }
     let sid_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     unsafe {
@@ -774,7 +779,7 @@ pub fn run_new_ai_dialog(
         gtk_box_pack_start(sid_box, sid, 1, 1, 0);
         gtk_box_pack_start(sid_box, pick, 0, 0, 0);
     }
-    let sid_lbl = label("Session ID");
+    let sid_lbl = label(tr("Session ID"));
     // true while a check runs off the GTK thread: a close would destroy
     // the dialog under that wait
     let busy = Rc::new(std::cell::Cell::new(false));
@@ -817,18 +822,18 @@ pub fn run_new_ai_dialog(
     unsafe {
         gtk_label_set_line_wrap(hint, 1);
     }
-    let tmux_chk = unsafe { gtk_check_button_new_with_label(cstr("Run inside tmux session (survives tabit restart)").as_ptr()) };
+    let tmux_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Run inside tmux session (survives tabit restart)")).as_ptr()) };
     unsafe {
         gtk_toggle_button_set_active(tmux_chk, i32::from(flag("ai_use_tmux", true)));
         gtk_widget_set_tooltip_text(
             tmux_chk,
-            cstr("The agent keeps running when tabit closes; reopening the tab reattaches instead of starting over.\nDefault comes from Settings → +AI run in tmux; uncheck here for this session only.").as_ptr(),
+            cstr(&trf("The agent keeps running when tabit closes; reopening the tab reattaches instead of starting over.\nDefault comes from Settings → +AI run in tmux; uncheck here for this session only.")).as_ptr(),
         );
     }
-    let bypass_chk = unsafe { gtk_check_button_new_with_label(cstr("Claude: bypass permissions (--dangerously-skip-permissions)").as_ptr()) };
+    let bypass_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Claude: bypass permissions (--dangerously-skip-permissions)")).as_ptr()) };
     unsafe {
         gtk_toggle_button_set_active(bypass_chk, i32::from(flag("ai_claude_bypass", false)));
-        gtk_widget_set_tooltip_text(bypass_chk, cstr("Launch claude with --dangerously-skip-permissions so the tab starts in bypass (not auto). Uncheck here for this session.").as_ptr());
+        gtk_widget_set_tooltip_text(bypass_chk, cstr(tr("Launch claude with --dangerously-skip-permissions so the tab starts in bypass (not auto). Uncheck here for this session.")).as_ptr());
     }
     for w in [acct_lbl, acct, sid_lbl, sid_box, pick, bypass_chk] {
         unsafe { gtk_widget_set_no_show_all(w, 1) };
@@ -906,7 +911,7 @@ pub fn run_new_ai_dialog(
         Rc::new(move || {
             tabit_vte::gtk::container_clear(live_box);
             let rows = crate::ai_sessions::tmux_ai_sessions();
-            let head = label(if rows.is_empty() { "No AI sessions running in tmux" } else { "Running AI sessions (tmux):" });
+            let head = label(if rows.is_empty() { tr("No AI sessions running in tmux") } else { tr("Running AI sessions (tmux):") });
             add_class(head, "session-sub");
             unsafe { gtk_box_pack_start(live_box, head, 0, 0, 0) };
             for (name, cli_name, spath, attached) in rows {
@@ -924,9 +929,9 @@ pub fn run_new_ai_dialog(
                 if let Some(tag) = crate::tmux_ui::open_tag_label(crate::serial::held_by(&held, &name), attached) {
                     unsafe { gtk_box_pack_start(r, tag, 0, 0, 0) };
                 }
-                let att = unsafe { gtk_button_new_with_label(cstr("Attach").as_ptr()) };
+                let att = unsafe { gtk_button_new_with_label(cstr(tr("Attach")).as_ptr()) };
                 unsafe {
-                    gtk_widget_set_tooltip_text(att, cstr("Open this running agent in a new tab").as_ptr());
+                    gtk_widget_set_tooltip_text(att, cstr(tr("Open this running agent in a new tab")).as_ptr());
                     gtk_widget_set_can_focus(att, 0);
                 }
                 {
@@ -937,11 +942,11 @@ pub fn run_new_ai_dialog(
                     });
                 }
                 let copy = crate::ui_util::copy_name_button(&name);
-                let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", "Kill this session (the agent stops)");
+                let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", tr("Kill this session (the agent stops)"));
                 {
                     let (n, rl) = (name.clone(), Rc::clone(&refresh_live));
                     connect_void(kill, "clicked", move || {
-                        if crate::ui_util::confirm(dlg, "Kill AI session", &format!("Kill AI session “{n}”?\nIts running programs will be terminated."), "Kill") {
+                        if crate::ui_util::confirm(dlg, tr("Kill AI session"), &format!("Kill AI session “{n}”?\nIts running programs will be terminated."), tr("Kill")) {
                             crate::session::tmux_kill_session(&n);
                             let f = rl.borrow().clone();
                             if let Some(f) = f {
@@ -969,7 +974,7 @@ pub fn run_new_ai_dialog(
         at(cli_box, 1, 0, 1);
         at(acct_lbl, 0, 1, 1);
         at(acct, 1, 1, 1);
-        at(label("Path"), 0, 2, 1);
+        at(label(tr("Path")), 0, 2, 1);
         at(path_box, 1, 2, 1);
         at(resume_chk, 1, 3, 1);
         at(sid_lbl, 0, 4, 1);
@@ -1056,12 +1061,12 @@ pub fn run_new_ai_dialog(
             }
             if let Some(d) = open {
                 let s = |k: &str| d.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "?".into());
-                let text = format!(
+                let text = trf(format!(
                     "This session is already open\n\nClaude runs it in {} (process {}). Two Claudes writing one session fork its history, and a later resume can land on the older part. Close the other one first.",
                     s("cwd"),
                     s("pid")
-                );
-                if !confirm(dlg, "Session already open", &text, "Open anyway") {
+                ));
+                if !confirm(dlg, tr("Session already open"), &text, tr("Open anyway")) {
                     continue; // the +AI dialog stays open
                 }
             }
@@ -1182,7 +1187,7 @@ fn show_session_picker(pick: *mut c_void, sid: *mut c_void, found: &[FreeSession
     let ids: Rc<RefCell<HashMap<usize, String>>> = Rc::new(RefCell::new(HashMap::new()));
     if found.is_empty() {
         let row = unsafe { gtk_list_box_row_new() };
-        let l = unsafe { gtk_label_new(cstr("No other sessions in this folder").as_ptr()) };
+        let l = unsafe { gtk_label_new(cstr(tr("No other sessions in this folder")).as_ptr()) };
         crate::ui_util::set_margin(l, 10);
         unsafe {
             gtk_list_box_row_set_selectable(row, 0);
@@ -1195,7 +1200,7 @@ fn show_session_picker(pick: *mut c_void, sid: *mut c_void, found: &[FreeSession
         let vb = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 2) };
         crate::ui_util::set_margin(vb, 6);
         let t = label("");
-        let sub = label(&format!("{} · {}", ago(s.mtime), &s.id[..8]));
+        let sub = label(&format!("{} · {}", trf(ago(s.mtime)), &s.id[..8]));
         add_class(sub, "dim-label");
         unsafe {
             let esc = glib_markup_escape(&s.title);
@@ -1205,7 +1210,7 @@ fn show_session_picker(pick: *mut c_void, sid: *mut c_void, found: &[FreeSession
             gtk_box_pack_start(vb, sub, 0, 0, 0);
         }
         if let Some(q) = &s.last_prompt {
-            let q: String = format!("You: {}", q.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(165).collect();
+            let q: String = trf("You: \0").replace('\0', &q.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(165).collect();
             let ql = label(&q);
             unsafe {
                 gtk_label_set_ellipsize(ql, 3);
@@ -1286,10 +1291,10 @@ pub fn swatch_grid(current: Option<&str>, used: &HashSet<String>, names: &Map<St
         unsafe { gtk_widget_set_can_focus(btn, 0) };
         add_class(btn, "color-swatch");
         let tip = match c {
-            None => "None (Ungrouped)".to_string(),
+            None => tr("None (Ungrouped)").to_string(),
             Some(c) => {
                 let n = crate::theme::group_label(c, Some(&Value::Object(names.clone())));
-                if used.contains(c) { format!("{n} (In use)") } else { n }
+                if used.contains(c) { trf(format!("{n} (In use)")) } else { n }
             }
         };
         unsafe { gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr()) };
@@ -1352,7 +1357,7 @@ pub fn swatch_grid(current: Option<&str>, used: &HashSet<String>, names: &Map<St
         add(if i < half { row1 } else { row2 }, *c, 22);
     }
     let rgb: Vec<&str> = crate::theme::all_group_colors().iter().map(|(c, _)| c.as_str()).filter(|c| c.starts_with("rgb")).collect();
-    let exp = unsafe { gtk_expander_new(cstr(&format!("More colors ({})", rgb.len())).as_ptr()) };
+    let exp = unsafe { gtk_expander_new(cstr(&trf(format!("More colors ({})", rgb.len()))).as_ptr()) };
     let rgb_box = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     unsafe {
         gtk_expander_set_expanded(exp, i32::from(current.is_some_and(|c| c.starts_with("rgb"))));
@@ -1396,7 +1401,7 @@ pub fn show_rename_popover(
     crate::ui_util::set_margin(vbox, 8);
     let hbox = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let entry = unsafe { gtk_entry_new() };
-    let ok = unsafe { gtk_button_new_with_label(cstr("OK").as_ptr()) };
+    let ok = unsafe { gtk_button_new_with_label(cstr(tr("OK")).as_ptr()) };
     add_class(ok, "suggested-action");
     unsafe {
         gtk_entry_set_text(entry, cstr(initial).as_ptr());
@@ -1406,18 +1411,18 @@ pub fn show_rename_popover(
         gtk_box_pack_start(vbox, hbox, 1, 1, 0);
     }
     let ai_w = ai.map(|a| {
-        let resume_chk = unsafe { gtk_check_button_new_with_label(cstr("Resume when tabit reopens").as_ptr()) };
-        let tmux_chk = unsafe { gtk_check_button_new_with_label(cstr("Run inside tmux session").as_ptr()) };
+        let resume_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Resume when tabit reopens")).as_ptr()) };
+        let tmux_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("Run inside tmux session")).as_ptr()) };
         unsafe {
             gtk_toggle_button_set_active(resume_chk, i32::from(a.has_resume));
             gtk_widget_set_tooltip_text(
                 resume_chk,
-                cstr("Ticked: after tabit restarts, this tab continues its session. Unticked: it starts a new one.\nIn tmux, a still-running agent is always reattached.").as_ptr(),
+                cstr(&trf("Ticked: after tabit restarts, this tab continues its session. Unticked: it starts a new one.\nIn tmux, a still-running agent is always reattached.")).as_ptr(),
             );
             gtk_toggle_button_set_active(tmux_chk, i32::from(a.in_tmux));
             gtk_widget_set_tooltip_text(
                 tmux_chk,
-                cstr("Takes effect the next time this tab starts — the process running now stays where it is.\nUnticking leaves an existing tmux session running; close it from + tmux.").as_ptr(),
+                cstr(&trf("Takes effect the next time this tab starts — the process running now stays where it is.\nUnticking leaves an existing tmux session running; close it from + tmux.")).as_ptr(),
             );
             gtk_box_pack_start(vbox, resume_chk, 0, 0, 0);
             gtk_box_pack_start(vbox, tmux_chk, 0, 0, 0);
@@ -1425,16 +1430,16 @@ pub fn show_rename_popover(
         let acct = (!a.accounts.is_empty()).then(|| {
             let cb = unsafe { gtk_combo_box_text_new() };
             unsafe {
-                gtk_combo_box_text_append(cb, cstr("").as_ptr(), cstr("Account: Default").as_ptr());
+                gtk_combo_box_text_append(cb, cstr("").as_ptr(), cstr(&trf(format!("Account: {}", tr("Default")))).as_ptr());
                 for (n, _) in &a.accounts {
-                    gtk_combo_box_text_append(cb, cstr(n).as_ptr(), cstr(&format!("Account: {n}")).as_ptr());
+                    gtk_combo_box_text_append(cb, cstr(n).as_ptr(), cstr(&trf(format!("Account: {n}"))).as_ptr());
                 }
                 gtk_combo_box_set_active_id(cb, cstr(&a.cur_account).as_ptr());
                 let prog = &a.prog;
                 let who = format!("{}{}", prog.get(..1).unwrap_or("").to_uppercase(), prog.get(1..).unwrap_or(""));
                 gtk_widget_set_tooltip_text(
                     cb,
-                    cstr(&format!("Another account goes on with this conversation in this tab, now: {prog} restarts and resumes the same session.\nNot while {who} is working or asking something.")).as_ptr(),
+                    cstr(&trf(format!("Another account goes on with this conversation in this tab, now: {prog} restarts and resumes the same session.\nNot while {who} is working or asking something."))).as_ptr(),
                 );
                 gtk_box_pack_start(vbox, cb, 0, 0, 0);
             }

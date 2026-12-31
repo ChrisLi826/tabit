@@ -180,14 +180,15 @@ pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(Stri
         // the setup waits for the user: say for what, with the page
         text = format!("Remote: {what}");
     }
+    let text = trf(text);
     let host = url.rsplit("//").next().unwrap_or("").split('.').next().unwrap_or("");
     let mut markup = format!("<span foreground=\"{color}\">\u{25cf}</span> {}", markup_escape(&text));
     if !host.is_empty() && state == "online" {
         markup.push_str(&format!(" \u{b7} {}", markup_escape(host)));
     }
-    let mut tip = detail.to_string();
+    let mut tip = trf(detail);
     if let Some((_, page)) = pending {
-        markup.push_str(&format!(" \u{b7} <a href=\"{}\">open</a>", markup_escape(page)));
+        markup.push_str(&format!(" \u{b7} <a href=\"{}\">{}</a>", markup_escape(page), tr("open")));
         tip.push('\n');
         tip.push_str(page);
     }
@@ -635,6 +636,14 @@ impl TabitApp {
             }
             false
         });
+    }
+
+    /// The sidebar's line about Remote, in the language picked just now.
+    pub(crate) fn remote_say_again(&self) {
+        let (state, detail) = (*lock(&self.remote.shown), lock(&self.remote.detail).clone());
+        if !state.is_empty() {
+            self.remote_show(state, &detail);
+        }
     }
 
     pub(crate) fn remote_show(&self, state: &'static str, detail: &str) {

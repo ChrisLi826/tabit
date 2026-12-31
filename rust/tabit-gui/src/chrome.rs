@@ -5,11 +5,13 @@
 use crate::app::TabitApp;
 use crate::groups_ui::{move_group, new_group_color, reorder, used_colors};
 use crate::session::{save_commands, QuickCmd, SavedTab};
+use crate::ui_util::in_lang;
 use libc::c_void;
 use serde_json::Map;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::{connect_void, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, g_object_ref, g_object_unref, gtk_box_new,
@@ -42,7 +44,7 @@ pub struct ChromeState {
     /// The layout now shown: "" (as built: left), left, right.
     pub layout: &'static str,
     /// Sidebar "+" buttons: (action, text, label widget), for the key letter.
-    pub accel_labels: Vec<(String, String, usize)>,
+    pub accel_labels: Vec<(String, &'static str, usize)>,
     /// The Rust-only Chat… button, shown while the web server runs.
     pub chat_btn: usize,
     /// Knowledge…, shown while the notes can be opened.
@@ -323,7 +325,7 @@ pub fn run_prompt_new_command(app: &Rc<RefCell<TabitApp>>) {
     let Ok(win) = app.try_borrow().map(|b| b.win) else {
         return;
     };
-    let Some(cmd) = crate::ui_util::prompt_placeholder(win, "New command tab", "e.g. ssh root@192.168.1.1", "Run") else {
+    let Some(cmd) = crate::ui_util::prompt_placeholder(win, tr("New command tab"), tr("e.g. ssh root@192.168.1.1"), tr("Run")) else {
         return;
     };
     if let Some(saved) = command_tab(&cmd) {
@@ -387,7 +389,7 @@ const KEY_HINT: &str = "Set key: click it, then press the keys. Backspace takes 
 /// The line under the quick commands: what to do, dim, or what is wrong with
 /// the keys just pressed, in plain sight.
 fn say_key_hint(hint: *mut c_void, wrong: Option<&str>) {
-    unsafe { gtk_label_set_text(hint, cstr(wrong.unwrap_or(KEY_HINT)).as_ptr()) };
+    unsafe { gtk_label_set_text(hint, cstr(wrong.unwrap_or(tr(KEY_HINT))).as_ptr()) };
     match wrong {
         Some(_) => tabit_vte::gtk::remove_class(hint, "session-sub"),
         None => add_class(hint, "session-sub"),
@@ -402,11 +404,11 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
     };
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("Quick commands").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("Quick commands")).as_ptr());
         gtk_window_set_transient_for(dlg, win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-        gtk_dialog_add_button(dlg, cstr("Close").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Close")).as_ptr(), GTK_RESPONSE_CANCEL);
     }
     // Python: a box with margin 12 and spacing 8: the list, a line, the add row
     let area = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
@@ -415,10 +417,10 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
     let list = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     let add_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let entry = unsafe { gtk_entry_new() };
-    let enter_chk = unsafe { gtk_check_button_new_with_label(cstr("send Enter").as_ptr()) };
-    let add_btn = unsafe { gtk_button_new_with_label(cstr("Add").as_ptr()) };
+    let enter_chk = unsafe { gtk_check_button_new_with_label(cstr(tr("send Enter")).as_ptr()) };
+    let add_btn = unsafe { gtk_button_new_with_label(cstr(tr("Add")).as_ptr()) };
     unsafe {
-        gtk_entry_set_placeholder_text(entry, cstr("command").as_ptr());
+        gtk_entry_set_placeholder_text(entry, cstr(tr("command")).as_ptr());
         crate::ui_util::ffi::gtk_entry_set_width_chars(entry, 20);
         gtk_toggle_button_set_active(enter_chk, 1);
         gtk_box_pack_start(add_row, entry, 1, 1, 0);
@@ -428,7 +430,7 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
         gtk_box_pack_start(area, crate::ui_util::ffi::gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), 0, 0, 0);
         gtk_box_pack_start(area, add_row, 0, 0, 0);
     }
-    let hint = crate::ui_util::hint_label(KEY_HINT);
+    let hint = crate::ui_util::hint_label(tr(KEY_HINT));
     unsafe {
         crate::ui_util::ffi::gtk_label_set_line_wrap(hint, 1);
         crate::ui_util::ffi::gtk_label_set_max_width_chars(hint, 60);
@@ -447,7 +449,7 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
         container_clear(list);
         let cmds = app_r.try_borrow().map(|b| b.commands.clone()).unwrap_or_default();
         if cmds.is_empty() {
-            let l = crate::ui_util::hint_label("No quick commands yet.");
+            let l = crate::ui_util::hint_label(tr("No quick commands yet."));
             unsafe { gtk_box_pack_start(list, l, 0, 0, 0) };
         }
         for (i, c) in cmds.iter().enumerate() {
@@ -455,22 +457,22 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
             let nl = unsafe { gtk_label_new(cstr(&c.cmd).as_ptr()) };
             // Python shows a dim "↵ Enter" tag and a trash button; here the
             // tag is a flat button (click switches it) and a flat pencil edits
-            let tag = unsafe { gtk_button_new_with_label(cstr(if c.enter { "\u{21b5} Enter" } else { "no Enter" }).as_ptr()) };
-            let key_text = if c.key.is_empty() { "Set key".to_string() } else { crate::shortcuts::accel_text(&c.key) };
+            let tag = unsafe { gtk_button_new_with_label(cstr(if c.enter { "\u{21b5} Enter" } else { tr("no Enter") }).as_ptr()) };
+            let key_text = if c.key.is_empty() { tr("Set key").to_string() } else { crate::shortcuts::accel_text(&c.key) };
             let key = unsafe { gtk_button_new_with_label(cstr(&key_text).as_ptr()) };
-            let ed = crate::ui_util::flat_icon_button("document-edit-symbolic", "Edit");
-            let del = crate::ui_util::flat_icon_button("user-trash-symbolic", "Delete");
+            let ed = crate::ui_util::flat_icon_button("document-edit-symbolic", tr("Edit"));
+            let del = crate::ui_util::flat_icon_button("user-trash-symbolic", tr("Delete"));
             unsafe {
                 gtk_label_set_xalign(nl, 0.0);
                 gtk_label_set_ellipsize(nl, 3); // end
                 crate::ui_util::ffi::gtk_button_set_relief(tag, crate::ui_util::ffi::GTK_RELIEF_NONE);
                 gtk_widget_set_can_focus(tag, 0);
                 add_class(tag, "session-sub");
-                gtk_widget_set_tooltip_text(tag, cstr("Click to switch").as_ptr());
+                gtk_widget_set_tooltip_text(tag, cstr(tr("Click to switch")).as_ptr());
                 crate::ui_util::ffi::gtk_button_set_relief(key, crate::ui_util::ffi::GTK_RELIEF_NONE);
                 gtk_widget_set_can_focus(key, 0);
                 add_class(key, "session-sub");
-                gtk_widget_set_tooltip_text(key, cstr("Shortcut: click, then press the keys").as_ptr());
+                gtk_widget_set_tooltip_text(key, cstr(tr("Shortcut: click, then press the keys")).as_ptr());
                 gtk_box_pack_start(r, nl, 1, 1, 0);
                 for b in [key, tag, ed, del] {
                     gtk_box_pack_start(r, b, 0, 0, 0);
@@ -489,7 +491,7 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
                     if let Some((_, b, said)) = before {
                         tabit_vte::gtk::gtk_button_set_label(b, cstr(&said).as_ptr());
                     }
-                    tabit_vte::gtk::gtk_button_set_label(key, c"Press the keys\u{2026}".as_ptr());
+                    tabit_vte::gtk::gtk_button_set_label(key, cstr(tr("Press the keys\u{2026}")).as_ptr());
                 }
                 say_key_hint(hint, None);
             });
@@ -500,7 +502,7 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
             });
             let (a2, w2, old) = (Rc::clone(&app_r), weak.clone(), c.cmd.clone());
             connect_void(ed, "clicked", move || {
-                if let Some(new) = crate::ui_util::prompt_text(dlg, "Edit quick command", "", &old, "Save") {
+                if let Some(new) = crate::ui_util::prompt_text(dlg, tr("Edit quick command"), "", &old, tr("Save")) {
                     apply_cmd_edit(&a2, CmdEdit::Change(i, new));
                     again(&w2);
                 }
@@ -523,7 +525,7 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
         let (kv, state) = tabit_vte::gtk::event_key(ev);
         match pick(kv, state) {
             Pick::Wait => {}
-            Pick::Bare => say_key_hint(hint, Some("That key is for typing. Hold Ctrl or Alt with it, or take an F key.")),
+            Pick::Bare => say_key_hint(hint, Some(tr("That key is for typing. Hold Ctrl or Alt with it, or take an F key."))),
             Pick::Cancel => rf_k(),
             Pick::Off | Pick::Default => {
                 apply_cmd_edit(&app_k, CmdEdit::Key(i, String::new()));
@@ -532,10 +534,10 @@ pub fn run_edit_commands(app: &Rc<RefCell<TabitApp>>) {
             Pick::Key(name) => {
                 let held = match (parse_accel(&name), app_k.try_borrow()) {
                     (Some(a), Ok(m)) => key_holder(&m.keys, &m.commands, i, a),
-                    _ => Some("something else".into()),
+                    _ => Some(tr("something else").into()),
                 };
                 if let Some(who) = held {
-                    say_key_hint(hint, Some(&format!("{} is taken by {who}. Press other keys, or Esc.", accel_text(&name))));
+                    say_key_hint(hint, Some(&trf(format!("{} is taken by {who}. Press other keys, or Esc.", accel_text(&name)))));
                 } else {
                     apply_cmd_edit(&app_k, CmdEdit::Key(i, name));
                     rf_k();
@@ -1346,7 +1348,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
         ffi::gtk_grid_set_column_spacing(grid, 4);
     }
     type Act = fn(&Rc<RefCell<TabitApp>>);
-    let mut items: Vec<(&str, &str, Act, &str)> = vec![
+    let mut items: Vec<(&'static str, &str, Act, &str)> = vec![
         ("+ Serial", "network-wired-symbolic", crate::serial::run_prompt_new_serial, "new_serial"),
         ("+ Terminal", "utilities-terminal-symbolic", TabitApp::run_prompt_new_shell, "new_shell"),
         ("+ AI", "tabit-ai", TabitApp::run_prompt_new_ai, "new_ai"),
@@ -1364,7 +1366,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
         let btn = unsafe { ffi::gtk_button_new() };
         let bx = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
         let key = app.try_borrow().map(|m| bare_key_label(&m, action)).unwrap_or_default();
-        let lbl = unsafe { gtk_label_new(cstr(&mnemonic_label(text, &key)).as_ptr()) };
+        let lbl = unsafe { gtk_label_new(cstr(&mnemonic_label(tr(text), &key)).as_ptr()) };
         unsafe {
             gtk_label_set_xalign(lbl, 0.0);
             gtk_box_pack_start(bx, session_icon(icon), 0, 0, 0);
@@ -1374,7 +1376,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
             ffi::gtk_widget_set_focus_on_click(btn, 0);
             ffi::gtk_grid_attach(grid, btn, (i % 2) as libc::c_int, (i / 2) as libc::c_int, 1, 1);
         }
-        accel.push((action.to_string(), text.to_string(), lbl as usize));
+        accel.push((action.to_string(), text, lbl as usize));
         let a = Rc::clone(app);
         connect_void(btn, "clicked", move || act(&a));
     }
@@ -1385,7 +1387,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
 
     let system = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     unsafe { ffi::gtk_widget_set_margin_top(system, 6) };
-    let sys_items: [(&str, &str, Act); 4] = [
+    let sys_items: [(&'static str, &str, Act); 4] = [
         ("Settings…", "preferences-system-symbolic", TabitApp::settings_clicked),
         ("Shortcuts…", "input-keyboard-symbolic", shortcuts_clicked),
         ("Chat…", "user-available-symbolic", TabitApp::chat_clicked),
@@ -1394,7 +1396,8 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
     // Rust only: Chat… gets a row of its own, so it never widens the list
     let chat_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
     for (text, icon, act) in sys_items {
-        let btn = unsafe { gtk_button_new_with_label(cstr(text).as_ptr()) };
+        let btn = unsafe { gtk_button_new_with_label(cstr("").as_ptr()) };
+        in_lang(btn, move || unsafe { tabit_vte::gtk::gtk_button_set_label(btn, cstr(tr(text)).as_ptr()) });
         unsafe {
             ffi::gtk_button_set_image(btn, tabit_vte::gtk::gtk_image_new_from_icon_name(cstr(icon).as_ptr(), ffi::GTK_ICON_SIZE_MENU));
             ffi::gtk_button_set_always_show_image(btn, 1);
@@ -1406,7 +1409,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
             // Rust only: shown while tabit's web server runs (see
             // `sync_chat_button`), so the default look is Python's
             unsafe {
-                gtk_widget_set_tooltip_text(btn, cstr("Open Tabit Chat in the browser").as_ptr());
+                in_lang(btn, move || gtk_widget_set_tooltip_text(btn, cstr(tr("Open Tabit Chat in the browser")).as_ptr()));
                 tabit_vte::gtk::gtk_widget_set_no_show_all(btn, 1);
             }
             if let Ok(mut m) = app.try_borrow_mut() {
@@ -1415,7 +1418,7 @@ pub fn build_adder(app: &Rc<RefCell<TabitApp>>) -> (*mut c_void, *mut c_void) {
         }
         if text == "Knowledge…" {
             unsafe {
-                gtk_widget_set_tooltip_text(btn, cstr("Your notes, in the browser: links, search, map").as_ptr());
+                in_lang(btn, move || gtk_widget_set_tooltip_text(btn, cstr(tr("Your notes, in the browser: links, search, map")).as_ptr()));
                 tabit_vte::gtk::gtk_widget_set_no_show_all(btn, 1);
             }
             if let Ok(mut m) = app.try_borrow_mut() {
@@ -1483,11 +1486,11 @@ impl TabitApp {
         for (action, text, lbl) in &self.chrome.accel_labels {
             let key = bare_key_label(self, action);
             unsafe {
-                gtk_label_set_text(*lbl as *mut c_void, cstr(&mnemonic_label(text, &key)).as_ptr());
+                gtk_label_set_text(*lbl as *mut c_void, cstr(&mnemonic_label(tr(text), &key)).as_ptr());
                 // the letter alone does not say which keys go with it
                 let btn = tabit_vte::gtk::gtk_widget_get_parent(tabit_vte::gtk::gtk_widget_get_parent(*lbl as *mut c_void));
                 let full = accel_label(self, action, true);
-                let tip = if full.is_empty() { "No shortcut (Shortcuts\u{2026} sets one)".to_string() } else { full };
+                let tip = if full.is_empty() { tr("No shortcut (Shortcuts\u{2026} sets one)").to_string() } else { full };
                 gtk_widget_set_tooltip_text(btn, cstr(&tip).as_ptr());
             }
         }
@@ -1600,11 +1603,11 @@ pub fn find_status_text(text: &str, current: usize, total: usize) -> String {
     if text.is_empty() {
         String::new()
     } else if total == 0 {
-        "No matches".into()
+        tr("No matches").into()
     } else if current > 0 {
         format!("{current}/{total}")
     } else {
-        format!("{total} matches")
+        trf(format!("{total} matches"))
     }
 }
 
@@ -1620,21 +1623,15 @@ pub fn build_find_bar() -> (*mut c_void, *mut c_void, FindBar) {
             f(bar, 4);
         }
         let entry = ffi::gtk_search_entry_new();
-        gtk_entry_set_placeholder_text(entry, cstr("Search terminal...").as_ptr());
+        in_lang(entry, move || gtk_entry_set_placeholder_text(entry, cstr(tr("Search terminal...")).as_ptr()));
         ffi::gtk_entry_set_width_chars(entry, 30);
-        let icon_btn = |name: &std::ffi::CStr, tip: &str| {
-            let b = ffi::gtk_button_new_from_icon_name(name.as_ptr(), ffi::GTK_ICON_SIZE_BUTTON);
-            gtk_widget_set_tooltip_text(b, cstr(tip).as_ptr());
-            b
-        };
-        let prev = icon_btn(c"go-up-symbolic", "Previous occurrence");
-        let next = icon_btn(c"go-down-symbolic", "Next occurrence");
-        let case = gtk_check_button_new_with_label(cstr("Match Case").as_ptr());
-        let word = gtk_check_button_new_with_label(cstr("Whole Word").as_ptr());
-        let hl = gtk_check_button_new_with_label(cstr("Highlight").as_ptr());
+        let icon_btn = |name: &std::ffi::CStr| ffi::gtk_button_new_from_icon_name(name.as_ptr(), ffi::GTK_ICON_SIZE_BUTTON);
+        let (prev, next) = (icon_btn(c"go-up-symbolic"), icon_btn(c"go-down-symbolic"));
+        let chk = || gtk_check_button_new_with_label(cstr("").as_ptr());
+        let (case, word, hl) = (chk(), chk(), chk());
         gtk_toggle_button_set_active(hl, 1);
-        gtk_widget_set_tooltip_text(hl, cstr("Highlight all matches").as_ptr());
-        let close = icon_btn(c"window-close-symbolic", "Close search");
+        let close = icon_btn(c"window-close-symbolic");
+        in_lang(bar, move || find_bar_says([prev, next, case, word, hl, close]));
         ffi::gtk_button_set_relief(close, ffi::GTK_RELIEF_NONE);
         let status = gtk_label_new(cstr("").as_ptr());
         add_class(status, "session-sub");
@@ -1669,6 +1666,20 @@ pub fn build_find_bar() -> (*mut c_void, *mut c_void, FindBar) {
         let fb = FindBar { case: case as usize, word: word as usize, highlight: hl as usize, status: status as usize, idx: 0 };
         (bar, entry, fb)
     }
+}
+
+/// The texts of a find bar: its buttons up, down, Match Case, Whole Word,
+/// Highlight and close.
+pub fn find_bar_says([prev, next, case, word, hl, close]: [*mut c_void; 6]) {
+    let tip = |b, s: &'static str| unsafe { gtk_widget_set_tooltip_text(b, cstr(tr(s)).as_ptr()) };
+    let text = |b, s: &'static str| unsafe { tabit_vte::gtk::gtk_button_set_label(b, cstr(tr(s)).as_ptr()) };
+    tip(prev, "Previous occurrence");
+    tip(next, "Next occurrence");
+    text(case, "Match Case");
+    text(word, "Whole Word");
+    text(hl, "Highlight");
+    tip(hl, "Highlight all matches");
+    tip(close, "Close search");
 }
 
 /// Show the find bar over the terminal and put the cursor in it (Python
@@ -1930,9 +1941,9 @@ mod cwd_tests {
 pub fn add_cmd_bar_find(app: &TabitApp) {
     let acc = accel_label(app, "term_find", true);
     let (label, tip) = if acc.is_empty() {
-        ("Find".to_string(), "Search the terminal".to_string())
+        (tr("Find").to_string(), tr("Search the terminal").to_string())
     } else {
-        (format!("Find  ({acc})"), format!("Search the terminal — {acc}"))
+        (format!("{}  ({acc})", tr("Find")), format!("{} — {acc}", tr("Search the terminal")))
     };
     let b = unsafe { gtk_button_new_with_label(cstr(&label).as_ptr()) };
     unsafe {
@@ -2053,10 +2064,10 @@ pub fn action_accel_label(action: &str) -> String {
 /// the unsaved mark on the name and the window title.
 pub fn dress_note_row(id: &str, np: &crate::note::NotePane, row: *mut c_void, title: *mut c_void, sub: *mut c_void, saved: &SavedTab) {
     let path = saved.note_path().unwrap_or_default();
-    let tip = if path.is_empty() { "untitled note".to_string() } else { path };
+    let tip = if path.is_empty() { tr("untitled note").to_string() } else { path };
     unsafe { gtk_widget_set_tooltip_text(row, cstr(&tip).as_ptr()) };
     if let Some(why) = np.unloaded {
-        set_row_sub(sub, &format!("{why} · {}", saved.sub));
+        set_row_sub(sub, &format!("{} · {}", tr(why), saved.sub));
     }
     let id = id.to_string();
     let buffer = np.buffer;

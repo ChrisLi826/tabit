@@ -741,6 +741,30 @@ pub fn drag_dest_set_uri_list(widget: *mut c_void) {
     unsafe { gtk_drag_dest_set(widget, GTK_DEST_DEFAULT_ALL, &entry, 1, GDK_ACTION_COPY) };
 }
 
+thread_local! {
+    static WORDS: std::cell::Cell<(&'static str, Option<&'static str>)> = const { std::cell::Cell::new(("Cancel", None)) };
+}
+
+/// The words on the buttons that the dialogs here have. No `ok`: GTK's own.
+pub fn set_words(cancel: &'static str, ok: Option<&'static str>) {
+    WORDS.set((cancel, ok));
+}
+
+/// Put that word on the OK button GTK gave `dlg`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // a live GtkDialog
+pub fn say_ok(dlg: *mut c_void) {
+    extern "C" {
+        fn gtk_dialog_get_widget_for_response(dlg: *mut c_void, response: c_int) -> *mut c_void;
+    }
+    let Some(ok) = WORDS.get().1 else { return };
+    unsafe {
+        let b = gtk_dialog_get_widget_for_response(dlg, GTK_RESPONSE_OK);
+        if !b.is_null() {
+            gtk_button_set_label(b, cstr(ok).as_ptr());
+        }
+    }
+}
+
 /// A message dialog that does not block: it shows, and closes itself on any
 /// response. No nested main loop, so it is safe to open while app state is
 /// borrowed (Python `_note_msg`).
@@ -757,6 +781,7 @@ pub fn show_message(parent: *mut c_void, kind: c_int, text: &str, secondary: Opt
             let s2 = cstr(sec);
             gtk_message_dialog_format_secondary_text(dlg, fmt.as_ptr(), s2.as_ptr());
         }
+        say_ok(dlg);
         crate::events::connect_int(dlg, "response", move |_r| {
             gtk_widget_destroy(dlg);
         });
@@ -819,7 +844,7 @@ pub fn open_uri_in_browser(uri: &str) -> bool {
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // NULL or a live GtkWindow
 pub fn new_file_chooser(parent: *mut c_void, title: &str, action: c_int, accept: &str) -> *mut c_void {
     let t = cstr(title);
-    let cancel = cstr("Cancel");
+    let cancel = cstr(WORDS.get().0);
     let ok = cstr(accept);
     unsafe {
         gtk_file_chooser_dialog_new(

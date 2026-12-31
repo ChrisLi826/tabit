@@ -4,6 +4,8 @@
 
 use libc::{c_char, c_void};
 use std::ffi::CStr;
+use tabit_core::lang::tr;
+use tabit_vte::gtk::cstr;
 
 type Id = *mut c_void;
 
@@ -48,7 +50,8 @@ unsafe fn app() -> Id {
     send(objc_getClass(c"NSApplication".as_ptr()), c"sharedApplication")
 }
 
-/// Call it in the first thread, after GTK has started.
+/// Call it in the first thread, after GTK has started, and once more when
+/// another language was picked.
 pub fn menu_bar() {
     unsafe {
         let bar = new(c"NSMenu");
@@ -61,15 +64,15 @@ pub fn menu_bar() {
             menu
         };
         let own = add(c"tabit");
-        line(own, c"Hide tabit", c"hide:", c"h");
-        line(own, c"Hide Others", c"hideOtherApplications:", c"");
-        line(own, c"Show All", c"unhideAllApplications:", c"");
+        line(own, &cstr(tr("Hide tabit")), c"hide:", c"h");
+        line(own, &cstr(tr("Hide Others")), c"hideOtherApplications:", c"");
+        line(own, &cstr(tr("Show All")), c"unhideAllApplications:", c"");
         send1(own, c"addItem:", send(objc_getClass(c"NSMenuItem".as_ptr()), c"separatorItem"));
         // closing the window asks about unsaved notes, then ends tabit
-        line(own, c"Quit tabit", c"performClose:", c"q");
-        let window = add(c"Window");
-        line(window, c"Minimize", c"performMiniaturize:", c"m");
-        line(window, c"Zoom", c"performZoom:", c"");
+        line(own, &cstr(tr("Quit tabit")), c"performClose:", c"q");
+        let window = add(&cstr(tr("Window")));
+        line(window, &cstr(tr("Minimize")), c"performMiniaturize:", c"m");
+        line(window, &cstr(tr("Zoom")), c"performZoom:", c"");
         send1(app(), c"setMainMenu:", bar);
         send1(app(), c"setWindowsMenu:", window);
     }

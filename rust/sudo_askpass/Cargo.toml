@@ -6,5 +6,6 @@ license.workspace = true
 description = "Native GTK3 SUDO_ASKPASS password dialog for tabit"
 
 [dependencies]
+tabit-core = { path = "../tabit-core" }
 libc.workspace = true
 serde_json.workspace = true
