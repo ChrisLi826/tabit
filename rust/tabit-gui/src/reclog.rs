@@ -364,7 +364,9 @@ fn tmux(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The shown pane of a session as tmux has it.
+/// The shown pane of a session as tmux has it. Asked with `list-panes`: of a
+/// session that is not there, `display-message` with `#{session_created}` ends
+/// the whole server of tmux 3.2a, and with it every program in it.
 struct Pane {
     id: String,
     cols: usize,
@@ -376,9 +378,10 @@ struct Pane {
 }
 
 fn tmux_pane(session: &str) -> Result<Pane, String> {
-    let facts = tmux(&["display-message", "-p", "-t", &tmux_exact(session), "#{pane_id} #{pane_width} #{alternate_on} #{pane_pipe} #{session_created}"])?;
-    let f: Vec<&str> = facts.split_whitespace().collect();
-    let [id, cols, other, piped, made] = f[..] else { return Err(format!("tmux says: {facts}")) };
+    let all = tmux(&["list-panes", "-t", &tmux_exact(session), "-F", "#{pane_active} #{pane_id} #{pane_width} #{alternate_on} #{pane_pipe} #{session_created}"])?;
+    let facts = all.lines().find(|l| l.starts_with("1 ")).unwrap_or_default();
+    let f: Vec<&str> = facts.split_whitespace().skip(1).collect();
+    let [id, cols, other, piped, made] = f[..] else { return Err(format!("tmux says: {all}")) };
     Ok(Pane { id: id.into(), cols: cols.parse().unwrap_or(80), other_screen: other == "1", piped: piped == "1", made: made.parse().unwrap_or(0) })
 }
 
@@ -1318,6 +1321,13 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let sess = format!("reclog{}", std::process::id());
         assert!(tmux_pane(&sess).is_err());
+        // a session that is gone, asked of a server that runs: it goes on running
+        let other = format!("{sess}x");
+        tmux(&["new-session", "-d", "-s", &other, "sleep 60"]).unwrap();
+        for _ in 0..3 {
+            assert!(tmux_pane(&sess).is_err());
+            tmux(&["has-session", "-t", &tmux_exact(&other)]).unwrap();
+        }
         let say = d.join("say");
         let sh = format!("echo before; printf 'open '; while [ ! -e '{0}' ]; do sleep 0.05; done; cat '{0}'; sleep 60", say.display());
         tmux(&["new-session", "-d", "-x", "70", "-y", "20", "-s", &sess, &sh]).unwrap();
@@ -1349,6 +1359,7 @@ mod tests {
         }
         wait_for("the pipes to go", || !d.join("p.fifo").exists());
         tmux(&["kill-session", "-t", &tmux_exact(&sess)]).unwrap();
+        tmux(&["kill-session", "-t", &tmux_exact(&other)]).unwrap();
         fs::remove_dir_all(&d).unwrap();
     }
 }
