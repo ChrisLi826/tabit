@@ -88,8 +88,9 @@ fn read_http_response<R: Read>(stream: &mut R) -> HttpResp {
 fn unix_req(sock: &Path, raw: &[u8]) -> HttpResp {
     let mut s = UnixStream::connect(sock).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    s.write_all(raw).unwrap();
-    s.flush().unwrap();
+    // a body that is too big is answered before all of it was read: on a Mac
+    // the rest of the writing then fails, and the answer is there to read
+    let _ = s.write_all(raw).and_then(|()| s.flush());
     read_http_response(&mut s)
 }
 
