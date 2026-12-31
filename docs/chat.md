@@ -498,7 +498,9 @@ right and the list of chats stays on the left. The address is `#p`.
   time, priority and description, pick the AI tabs it is assigned to, put
   it on hold, read and write comments (Enter sends, Shift+Enter makes a new
   line; the pencil and the bin on a comment change or delete it, and tell no
-  AI), or delete it with all its lines. The
+  AI), or delete it with all its lines. A file that the description names
+  stands under it as a link, and one in a comment is a link too: a tap opens
+  it over the page. The
   round ＋ left of 💬 opens a box like the chat's (it turns into ✕ to
   close it; so does Esc), with the card's fields, for a new one: what, date, time,
   priority (Medium first), the AI tabs it is assigned to and a

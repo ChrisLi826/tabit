@@ -176,7 +176,9 @@
   .pl-notes:has(textarea) .pl-nb { visibility: hidden; }       /* one at a time */
   .pl-edit .pl-note textarea { width: 100%; max-height: 24vh; resize: none; } .pl-edit .pl-note .acts { margin: 6px 0 4px; }
   @media (pointer: coarse) { .pl-edit .pl-note .pl-nb { width: 44px; height: 40px; margin: -7px -6px -5px 0; } }
-  .pl-note a.path code { color: var(--cyan); }    /* a file in a comment opens over the page */
+  :is(.pl-note, .pl-files) a.path code { color: var(--cyan); }    /* a file in a comment, or that a description names, opens over the page */
+  .pl-files { margin-top: 2px; } .pl-files:empty { display: none; }
+  .pl-files a { display: block; padding: 6px 2px; overflow-wrap: anywhere; }
   .pl-edit textarea#pe-desc { min-height: 5.5em; resize: vertical; }
   /* sub-items: a checklist in an open card; the card shows done/total */
   .pl-edit .pl-subs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
@@ -4528,6 +4530,8 @@ function planNotes(notes, open = -1) {
       `<div class="acts"><button type="button" data-do="shut">Cancel</button><button type="button" class="primary" data-do="noteedit">Save</button></div>`
       : inline(n.text)) + `</div>`).join("") || '<div class="hint">None yet.</div>') + "</div></div>";
 }
+// the files a description names, to tap: in its own box they are only text
+const planFiles = (desc) => [...new Set(inline(desc || "").match(/<a class="path"[^>]*>.*?<\/a>/g) || [])].join("");
 let planEditing = null, planStale = false;
 let planShown = [];                      // the items the list shows: taps name these, even when a newer file waits
 function planEditClose() {
@@ -4557,7 +4561,7 @@ function planEdit(it) {
     ${it.done ? "" : `<label class="check"><input id="pe-hold" type="checkbox"${it.state === "paused" ? " checked" : ""}> On hold (waiting, not late)</label>`}
     <label>Assigned</label><div class="pl-tabs" id="pe-who">${[...it.assigned, ...[...(planAt?.keys() || [])].filter((n) => !it.assigned.includes(n)).sort()]
       .map((n) => `<button type="button" data-who="${esc(n)}"${it.assigned.includes(n) ? ' class="on"' : ""}>@${esc(n)}</button>`).join("") || '<div class="hint">No AI tabs.</div>'}</div>
-    <label>Description</label><textarea id="pe-desc" rows="4">${esc(it.desc)}</textarea>
+    <label>Description</label><textarea id="pe-desc" rows="4">${esc(it.desc)}</textarea><div class="pl-files">${planFiles(it.desc)}</div>
     <label>Sub-items <span id="pe-subn"></span></label><div class="pl-subs" id="pe-subs"></div>
     <div class="pl-row"><input id="pe-subnew" maxlength="500" placeholder="Add a sub-item" autocomplete="off"><button type="button" id="pe-subadd">Add</button></div>
     <div class="hint" id="pe-submsg"></div>
@@ -4575,7 +4579,10 @@ function planEdit(it) {
   };
   // Shift+Enter makes a new line in a comment: its box grows with it
   const fit = (t) => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + t.offsetHeight - t.clientHeight, innerHeight * .4) + "px"; };
-  box.oninput = (e) => { if (e.target.matches(".pl-say")) fit(e.target); };
+  box.oninput = (e) => {
+    if (e.target.matches(".pl-say")) fit(e.target);
+    if (e.target.matches("#pe-desc, #ps-desc")) e.target.nextElementSibling.innerHTML = planFiles(e.target.value);
+  };
   if (row.getBoundingClientRect().top < 0 || row.getBoundingClientRect().top > innerHeight * .6) row.scrollIntoView({ block: "start", behavior: "smooth" });
   const ref = { i: it.i, block: it.block };
   const say = (t, bad) => { $("pe-msg").textContent = t || ""; $("pe-msg").style.color = bad ? "var(--red)" : ""; };
@@ -4609,7 +4616,7 @@ function planEdit(it) {
     if (plan.error) say(`Saved, but not every chat was told: ${plan.error}`, true);
     else if (plan.told?.length) say(`Told ${plan.told.join(", ")}.`);
     if (keep.text !== it.text || keep.date !== it.date || keep.time !== hhmm(it.time) || keep.desc !== it.desc) {
-      $("pe-text").value = keep.text; $("pe-date").value = keep.date; $("pe-time").value = keep.time; $("pe-desc").value = keep.desc;
+      $("pe-text").value = keep.text; $("pe-date").value = keep.date; $("pe-time").value = keep.time; $("pe-desc").value = keep.desc; $("pe-desc").dispatchEvent(new Event("input", { bubbles: true }));
     }
     document.querySelectorAll("#pe-who button").forEach((b) => b.classList.toggle("on", picked.includes(b.dataset.who)));
     if ($("pe-hold")) $("pe-hold").checked = !!hold;
@@ -4633,7 +4640,7 @@ function planEdit(it) {
         `<div class="pl-subbody"><div class="pl-subt">${esc(s.text)}</div>${open ? "" : `<div class="pl-meta">${meta}</div>`}` +
         (open ? `<div class="pl-subedit"><input id="ps-text" maxlength="500" value="${esc(s.text)}">
           ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> On hold</label>`}
-          <label>Description</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea>
+          <label>Description</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea><div class="pl-files">${planFiles(s.desc)}</div>
           ${planNotes(s.notes)}
           <div class="pl-row" style="margin-top:8px"><textarea id="ps-note" class="pl-say" rows="1" maxlength="2000" placeholder="Comment on this sub-item" enterkeyhint="send"></textarea><button type="button" id="ps-send">Send</button></div>
           <div class="acts"><button type="button" class="danger" id="ps-del">Delete</button><button type="button" id="ps-cancel">Cancel</button><button type="button" class="primary" id="ps-save">Save</button></div></div>` : "") +

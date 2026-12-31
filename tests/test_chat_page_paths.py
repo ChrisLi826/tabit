@@ -55,5 +55,26 @@ console.log("ok");
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
 
+    def test_the_files_a_planner_description_names(self):
+        src = _page()
+        esc = re.search(r"^const esc = .*$", src, re.M).group(0)
+        code = re.search(r"^const pathLink = .*?\n\}\n", src, re.M | re.S).group(0)
+        files = re.search(r"^const planFiles = .*$", src, re.M).group(0)
+        script = esc + "\nconst herePc = () => '';\n" + code + files + r"""
+const n = (s) => (planFiles(s).match(/<a /g) || []).length, no = (w) => { console.error(w); process.exit(1); };
+const pic = "/home/me/.local/share/tabit/planner-files/2026-12-18/IMG_1.jpeg";
+if (!planFiles("why\n截圖：" + pic + "\n更多").includes("path=" + encodeURIComponent(pic))) no("no link");
+if (n("a " + pic + "\nb " + pic) !== 1) no("a file named twice is one link");
+if (n(pic + "\n`/tmp/a.log`") !== 2) no("two files");
+if (planFiles("") !== "" || planFiles(undefined) !== "" || planFiles("no file, <b>bold</b> and/or") !== "") no("nothing to tap: nothing is shown");
+if (planFiles("<img src=x onerror=alert(1)> /tmp/x").includes("<img")) no("text of a card is only text");
+"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
+        # under both descriptions, and drawn again while one is typed
+        self.assertEqual(len(re.findall(r'<div class="pl-files">\$\{planFiles\(', src)), 2)
+        self.assertIn('e.target.matches("#pe-desc, #ps-desc")', src)
+
+
 if __name__ == "__main__":
     unittest.main()
