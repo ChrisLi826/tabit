@@ -71,9 +71,10 @@
   #tabs button { flex: 1; border: 0; background: none; color: var(--dim); border-radius: 10px; font-weight: 600; }
   #tabs button.on { background: #2a2f47; color: var(--fg); box-shadow: 0 1px 4px #0006; }
   #cards { flex: 1; overflow-y: auto; padding: 10px 14px calc(20px + env(safe-area-inset-bottom)); }
-  /* a phone: the owl and Chats/Groups scroll with the list, getting smaller
-     and fainter until they are gone (--fold, 0 to 1, set while scrolling) */
-  #scroller { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+  /* the usage, the Planner's line and Chats/Groups scroll with the list. On a
+     phone they get smaller and fainter until they are gone (--fold, 0 to 1,
+     set while scrolling) */
+  #scroller { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; }
   #scroller #cards { flex: none; overflow: visible; }
   #top { display: flex; flex-direction: column; flex: none; transform-origin: 50% 100%;
          opacity: calc(1 - var(--fold, 0)); transform: scale(calc(1 - .45 * var(--fold, 0))); }
@@ -660,7 +661,7 @@
   #usage .u { cursor: pointer; border-radius: 6px; }
   #usage .u-pc { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; color: var(--dim); font-weight: 600; cursor: pointer; }
   #usage .u-pc span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #usage * + .u-pc { border-top: 1px solid var(--line); }
+  #usage .u-grp + .u-grp { border-top: 1px solid var(--line); }
   #usage .who .n { color: var(--dim); font-weight: 400; }
   #usage.only .u:not(.on) { opacity: .45; }
   /* the state as a speech bubble on the picture's top right; none when idle.
@@ -707,8 +708,7 @@
     #sbhead h1 { flex: 1; margin: 0; font-size: calc(22px * var(--fs, 1)); font-weight: 700; letter-spacing: -.01em; }
     #sbhead a { text-decoration: none; }
     #cards { padding: 8px 10px 20px; }
-    #scroller, #top { display: contents; }
-    #scroller #cards { flex: 1; overflow-y: auto; }
+    #top { opacity: 1; transform: none; }          /* it scrolls away with the chats, as it is */
     .card { border: 0; background: none; border-radius: 14px; padding: 10px 12px; margin-bottom: 2px; }
     .card:hover { background: #ffffff0a; } .card.sel { background: #262b45; }
     .card .sub.path { display: none; }
@@ -825,7 +825,17 @@
     border-bottom: 0;
   }
   body.metro #usage .u + .u { border-top: 3px solid var(--ac, #00aba9); }
-  body.metro #usage .u-pc { grid-column: 1 / -1; padding: 0; border-top: 0; }
+  /* several computers: side by side as long as there is room, each as wide as its logins */
+  body.metro #usage:has(.u-grp) { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+  body.metro #usage .u-grp {
+    flex: var(--n) 1 calc(var(--n) * 114px - 6px);
+    min-width: 0;
+    max-width: calc(var(--n) * 220px);
+    border-top: 0;
+  }
+  body.metro #usage .u-grp.shut { flex: 0 1 auto; }
+  body.metro #usage .u-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 6px; }
+  body.metro #usage .u-pc { padding: 0 0 4px; }
   body.metro #usage .u.hot { border-top-color: var(--ac, #00aba9); }
   body.metro #usage .u.on { outline: 2px solid #ffffff; outline-offset: -2px; }
   .u-swatch { display: none; }
@@ -1966,8 +1976,15 @@
     border: 2px solid #ffffff;
     box-shadow: inset 0 0 0 2px #000000;
   }
+  /* a narrow list: smaller words, so that the two buttons beside them are not cut off */
+  @container list (max-width: 359px) {
+    body.metro #tabs { gap: clamp(4px, 100cqw - 296px, 18px); }
+    body.metro #tabs button:not(#deskbtn) { font-size: calc(clamp(15px, 100cqw / 14, 24px) * var(--fs, 1)); }
+    body.metro #tabs #deskbtn:not([hidden]) + #kbbtn { margin-left: 4px; }
+  }
   @container list (max-width: 339px) {
-    body.metro #usage { grid-template-columns: minmax(0, 1fr); }
+    body.metro :is(#usage, #usage .u-row) { grid-template-columns: minmax(0, 1fr); }
+    body.metro #usage .u-grp { flex: 1 0 100%; max-width: none; }
     body.metro #cards:not(.many), body.metro .pcsec { display: flex; flex-direction: column; }
     body.metro .card.mtile { flex: none; min-height: 92px; height: auto; gap: 6px; }
     body.metro .card.mtile .t-body { flex: 1 0 auto; min-height: auto; overflow: visible; }
@@ -3401,9 +3418,8 @@ function usageParts(data) {
 function usagePartsHtml(parts) {
   const named = parts.some((x) => x.pc);
   return parts.map((x) => {
-    const shut = named && useFold.has(x.id);
-    return (named ? `<div class="u-pc" data-usepc="${esc(x.id)}" role="button" tabindex="0" aria-expanded="${!shut}" title="${shut ? "tap to show its usage" : "tap to fold its usage"}"><span>${esc(x.name)}</span><span aria-hidden="true">${shut ? "▸" : "▾"}</span></div>` : "") +
-      (shut ? "" : usageHtml(x.data.usage, useCount(x.data.chats), x.pc));
+    const shut = named && useFold.has(x.id), rows = shut ? "" : usageHtml(x.data.usage, useCount(x.data.chats), x.pc);
+    return !named ? rows : `<div class="u-grp${shut ? " shut" : ""}" style="--n:${x.data.usage.length}"><div class="u-pc" data-usepc="${esc(x.id)}" role="button" tabindex="0" aria-expanded="${!shut}" title="${esc(x.name)}: ${shut ? "tap to show its usage" : "tap to fold its usage"}"><span>${esc(x.name)}</span><span aria-hidden="true">${shut ? "▸" : "▾"}</span></div>${shut ? "" : `<div class="u-row">${rows}</div>`}</div>`;
   }).join("");
 }
 let lastCardsKey = "", lastPcsHtml = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
@@ -3540,8 +3556,8 @@ async function loadList() {
   nearbyWatch(data.nearby);          // another page may have turned receiving on
   renderList(data, keep);
 }
-// what scrolls the list: the cards alone on a wide screen, all of it on a phone
-const listScroll = () => (getComputedStyle($("scroller")).display === "contents" ? $("cards") : $("scroller"));
+// what scrolls the list, with all that stands above the chats
+const listScroll = () => $("scroller");
 $("scroller").addEventListener("scroll", () => {
   const top = $("top"), h = top.offsetHeight || 1;
   top.style.setProperty("--fold", Math.min(1, $("scroller").scrollTop / h).toFixed(3));
