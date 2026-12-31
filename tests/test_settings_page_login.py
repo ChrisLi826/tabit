@@ -14,7 +14,7 @@ class TestAccountRow(unittest.TestCase):
         with open(PAGE, encoding="utf-8") as f:
             src = f.read()
         fn = re.search(r"  const acctRow = .*?</div>`;\n", src, re.S).group(0)
-        script = "const esc = (s) => String(s ?? ''), BIN = '<svg/>';\n" + fn + r"""
+        script = "const esc = (s) => String(s ?? ''), T = (s) => s, BIN = '<svg/>';\n" + fn + r"""
 const not = (row, p) => { if (row.includes(p)) { console.error(p, "is in", row); process.exit(1); } };
 const want = (row, ...parts) => {
   for (const p of parts) if (!row.includes(p)) { console.error(p, "is not in", row); process.exit(1); }
@@ -41,6 +41,7 @@ not(claude("ok"), "sdel");
         show = re.search(r"let refused = null;\n.*?\n}\n", src, re.S).group(0)
         run = re.search(r"  const run = async .*?\n  };\n", src, re.S).group(0)
         script = r"""
+const T = (s) => s;
 let end = "", under = [], scrolls = 0, draws = 0;
 const settingsMsg = (t) => { end = t; };
 const row = { after: (m) => under.push(m.textContent) };

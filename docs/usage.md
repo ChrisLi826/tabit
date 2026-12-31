@@ -64,6 +64,15 @@ Serial tool defaults to `screen` — a bundled `screen.sh` wrapper
 (multi-attach + logfile), written to `~/.config/tabit/screen.sh`. `picocom` quit is
 `Ctrl-A Ctrl-X`. Closing the last tab quits tabit.
 
+### Settings in Chinese (tabit 3)
+
+**Settings… → Appearance → Language** shows Settings in English or Traditional
+Chinese (繁體中文); at first it follows the computer. Save opens the window again in the
+new language. It also holds for the windows that Settings opens: accounts, updates,
+Connect a phone, the notes' setup. In Tabit Chat and the terminal view, each browser has
+its own choice in its Settings, under the text size; a chat's, a group's and the
+Planner's settings follow it. Menus, terminals and the AIs stay as they are.
+
 ### Record a tab's output (tabit 3)
 
 Right-click a terminal or its tab → **Record Log…**. A small dialog asks for the file

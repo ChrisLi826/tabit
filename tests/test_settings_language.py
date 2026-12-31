@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""The settings in Traditional Chinese: the web page follows the same rules as
+the program (rust/tabit-core/src/lang.rs, the same cases), every text that is
+asked for has its translation, and every translation has its text."""
+import json
+import os
+import re
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUI = "rust/tabit-gui/src/"
+WINDOWS = [GUI + f + ".rs" for f in ("accounts", "app", "kb_setup", "phone_setup", "remote_panel", "remote_setup",
+                                     "settings_dialog", "settings_extra", "ui_util", "update_dialog")]
+SERVER = [GUI + "bridge_impl.rs"] + ["rust/tabit-server/src/" + f + ".rs" for f in ("chat_service", "kb_curator", "kb_git", "kb_github", "kb_tidy", "routes", "tailscale")]
+
+# not in the code as they are: put together there from parts
+MADE = {"Update to {version}?", "Scan the code to get the app. Then log in there with the same account as here.",
+        "Scan the code to get the app. Then log in there with the same account: {name}.",
+        "{n} note · {place}", "{n} notes · {place}", "It holds {n} files already. Everything in it goes there, not only the notes.",
+        "It holds {n} file already. Everything in it goes there, not only the notes."}
+
+CHINA = """默認 缺省 設置 信息 軟件 硬件 程序 登錄 登陸 註銷 賬號 賬戶 用戶 視頻 音頻 屏幕 鼠標 光標 窗口 彈窗 菜單 文檔 文件夾 剪切
+粘貼 網絡 互聯網 聯網 在線 離線 服務器 服務端 客戶端 端口 接口 界面 內存 硬盤 磁盤 U盤 閃存 存儲 緩存 數據 字節 字符 源代碼 源碼 注釋
+變量 函數 線程 進程 列表 鏈接 主頁 主屏 二維碼 掃碼 短信 激活 禁用 卸載 加載 重載 刷新 運行 運維 調試 日誌 報錯 崩潰 卡頓 死機 重啟
+質量 優化 智能 兼容 自定義 高級 全局 批量 搜索 保存 發送 反饋 打印 攝像頭 圖標 滾動 單擊 雙擊 拖拽 後台 前台 當前 渠道 群聊 小程序
+局域網 帶寬 寬帶 倉庫 鏡像 補丁 固件 芯片 分辨率 項目 模塊 組件 插件 創建 新建 添加 校驗 密鑰 秘鑰 令牌 代碼 緊湊 點擊 輸入框 電腦端 手機端 您""".split()
+
+
+def read(p):
+    with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+        return f.read()
+
+
+def shape(s):
+    """A text with its places emptied: `{n}`, `{}`, `${x}` are all the same."""
+    s = re.sub(r"</?(big|b|a|span|i)\b[^>]*>", "", s)
+    return re.sub(r"\$?\{[^{}]*\}", "{}", s)
+
+
+def rust_texts(src):
+    """Every string of a Rust file, as the program has it."""
+    for raw in re.findall(r'"((?:[^"\\]|\\.)*)"', re.sub(r"(?m)^\s*//.*$", "", src), re.S):
+        s = re.sub(r"\\\n\s*", "", raw)
+        s = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), s)
+        yield s.replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+
+
+class TestSettingsLanguage(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.table = json.loads(read("i18n/zh-Hant.json"))
+        self.fixed = {k for k in self.table if "{" not in k}
+        self.shapes = {shape(k) for k in self.table if "{" in k}
+
+    def page(self, script, langs, choice=""):
+        """Run settings.js as a browser with these languages would, then `script`."""
+        head = f"""
+const kept = new Map({json.dumps([["tabit-lang", choice]] if choice else [])});
+globalThis.localStorage = {{ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) }};
+globalThis.window = globalThis;
+globalThis.document = {{ getElementById: () => null, documentElement: {{ style: {{ setProperty() {{}} }} }} }};
+Object.defineProperty(globalThis, "navigator", {{ value: {{ languages: {json.dumps(langs)} }}, configurable: true }});
+let asked = 0;
+globalThis.fetch = async () => {{ asked++; return {{ ok: true, json: async () => JSON.parse(require("fs").readFileSync("i18n/zh-Hant.json", "utf-8")) }}; }};
+"""
+        out = subprocess.run(["node", "-e", head + read("settings.js") + "\n(async () => { await tabitLang.load(); const T = tabitLang.T;\n" + script + "\n})();"],
+                             capture_output=True, text=True, check=False, cwd=ROOT)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:] or out.stdout)
+        return out.stdout
+
+    def test_the_page_follows_the_same_rules_as_the_program(self):
+        got = json.loads(self.page("""
+const cases = JSON.parse(require("fs").readFileSync("tests/lang_cases.json", "utf-8"));
+console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en"]))
+        self.assertEqual(got, json.loads(read("tests/lang_cases.json")))
+
+    def test_the_language_is_picked(self):
+        for langs, choice, chinese in [(["zh-TW", "en"], "", True), (["zh-Hant-TW"], "", True), (["ja", "zh-TW", "en"], "", True),
+                                       (["en-US", "zh-TW"], "", False), (["fr"], "", False), ([], "", False),
+                                       (["zh-TW"], "en", False), (["en-US"], "zh-Hant", True)]:
+            says = self.page('console.log(tabitLang.chinese(), asked, T("Save"));', langs, choice)
+            self.assertEqual(says.split(), ["true", "1", "儲存"] if chinese else ["false", "0", "Save"], (langs, choice))
+
+    def test_a_tabit_without_the_table_shows_english(self):
+        says = self.page('console.log(tabitLang.chinese(), T("Save"));', ["en"])
+        self.assertEqual(says.split(), ["false", "Save"])
+        src = read("settings.js")
+        self.assertIn("if (res.ok) langZh =", src)
+
+    def test_every_text_that_is_asked_for_is_in_the_table(self):
+        missing = []
+        for p in ("settings.js", "chat.html"):
+            for q, s in re.findall(r'\bT\((["`])((?:(?!\1)[^\\\n]|\\.)*)\1\)', read(p)):
+                s = s.replace("\\n", "\n").replace('\\"', '"')
+                parts = [x for x in s.split("\n") if x]
+                # a verb in a place, and a path that is a place in the table
+                known = self.shapes | {"{} to {}?", "{} in {} files · ~/.local/share/tabit/uploads"}
+                if not all(x in self.fixed or shape(x) in known for x in ([s] if s in self.fixed else parts)):
+                    missing.append((p, s))
+        for p in WINDOWS:
+            src = read(p)
+            for raw in re.findall(r'\btr\(\s*("(?:[^"\\]|\\.)*")', src, re.S):
+                s = next(rust_texts(raw))
+                if s not in self.fixed:
+                    missing.append((p, s))
+        self.assertEqual(missing, [])
+
+    def test_every_translation_has_its_text(self):
+        # a text that was changed in the code would silently show in English
+        src = "\n".join(read(p) for p in WINDOWS + SERVER + ["settings.js", "chat.html"])
+        src = re.sub(r"\\\n\s*", "", src).replace("\\n", "\n").replace('\\"', '"')
+        src = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), src)
+        lost = [k for k in self.table if k not in MADE and not all(bit.strip() in src for bit in re.split(r"\{\w+\}", k))]
+        self.assertEqual(lost, [])
+
+    def test_the_words_are_those_of_taiwan(self):
+        # the owner's rule: no word that only China uses
+        found = [(w, v) for v in self.table.values() for w in CHINA if w in v]
+        self.assertEqual(found, [])
+
+    def test_the_words_agree(self):
+        bad = [(k, v) for k, v in self.table.items()
+               if re.search(r"[\u4e00-\u9fff][A-Za-z0-9]|[A-Za-z0-9][\u4e00-\u9fff]", re.sub(r"\{\w+\}", "", v).replace("  ", " ")) and "{" not in v
+               or re.search(r"[\u4e00-\u9fff][,;?!()]", v) or re.search("您|默認|設置|信息|軟件|程序|登錄|賬", v)]
+        self.assertEqual(bad, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

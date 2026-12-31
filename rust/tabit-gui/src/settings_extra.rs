@@ -10,6 +10,7 @@ use std::path::Path;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{config_dir, load_settings, share_dir};
 use tabit_vte::events::{connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
@@ -111,10 +112,10 @@ pub fn uploads_usage(root: &Path) -> (u64, u64, u64) {
 
 fn uploads_text(root: &Path) -> String {
     let (b, f, d) = uploads_usage(root);
-    format!(
+    trf(format!(
         "Uploads from the pages and Nearby: {} in {f} files, {d} days (~/.local/share/tabit/uploads)",
         size_label(b)
-    )
+    ))
 }
 
 /// Put text on the clipboard.
@@ -329,10 +330,10 @@ pub fn local_link_row() -> Option<*mut c_void> {
     let l = crate::ui_util::label_left("");
     let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     unsafe {
-        crate::ui_util::ffi::gtk_label_set_markup(l, cstr(&format!("On this computer: <a href=\"{}\">{}</a>", esc(&url), esc(&shown))).as_ptr());
+        crate::ui_util::ffi::gtk_label_set_markup(l, cstr(&trf(format!("On this computer: <a href=\"{}\">{}</a>", esc(&url), esc(&shown)))).as_ptr());
         gtk_label_set_line_wrap(l, 1);
         crate::ui_util::ffi::gtk_label_set_max_width_chars(l, 52);
-        gtk_widget_set_tooltip_text(l, cstr("Works without Tailscale. The link carries a key; the browser keeps it after the first open.").as_ptr());
+        gtk_widget_set_tooltip_text(l, cstr(tr("Works without Tailscale. The link carries a key; the browser keeps it after the first open.")).as_ptr());
         gtk_box_pack_start(row, l, 0, 0, 0);
     }
     // the browser gets a key for one use: its command line is no secret
@@ -366,15 +367,15 @@ pub fn ok_to_clean(dlg: *mut c_void, saved: &Map<String, Value>, now: &Map<Strin
     }
     let (files, bytes) = crate::settings_dialog::uploads_old(&share_dir().join("uploads"), days);
     files == 0
-        || crate::ui_util::confirm(
+        || crate::ui_util::settings_confirm(
             dlg,
-            "Delete uploads",
-            &format!(
+            tr("Delete uploads"),
+            &trf(format!(
                 "Delete {files} files ({}) now?\nThey are older than {days} days. From then on tabit deletes such files every hour. \
                  Chats that show them can no longer open them.",
                 size_label(bytes)
-            ),
-            "Delete them",
+            )),
+            tr("Delete them"),
         )
 }
 
@@ -500,18 +501,18 @@ impl Uploads {
         }
         let up_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
         let up_auto = check(
-            "Every hour, delete files older than",
-            "Chats that show a deleted file can no longer open it. Applies after Save.",
+            tr("Every hour, delete files older than"),
+            tr("Chats that show a deleted file can no longer open it. Applies after Save."),
             cur.get("uploads_auto_clean").and_then(|v| v.as_bool()).unwrap_or(false),
         );
         let keep = keep_days(cur) as i64;
         let (up_spin, up_days) = custom_spin(keep, 1, 3650, 5, std::rc::Rc::new(|| {}));
-        let up_now = unsafe { gtk_button_new_with_label(cstr("Delete them now").as_ptr()) };
+        let up_now = unsafe { gtk_button_new_with_label(cstr(tr("Delete them now")).as_ptr()) };
         unsafe {
-            gtk_widget_set_tooltip_text(up_now, cstr("Delete the files older than these days now").as_ptr());
+            gtk_widget_set_tooltip_text(up_now, cstr(tr("Delete the files older than these days now")).as_ptr());
             gtk_box_pack_start(up_row, up_auto, 0, 0, 0);
             gtk_box_pack_start(up_row, up_spin, 0, 0, 0);
-            gtk_box_pack_start(up_row, gtk_label_new(cstr("days").as_ptr()), 0, 0, 0);
+            gtk_box_pack_start(up_row, gtk_label_new(cstr(tr("days")).as_ptr()), 0, 0, 0);
             gtk_box_pack_start(up_row, up_now, 0, 0, 12);
         }
         let (lbl_a, now_a) = (up_lbl as usize, up_now as usize);
@@ -519,11 +520,11 @@ impl Uploads {
         connect_void(up_now, "clicked", move || {
             let days = spin_value(up_days, keep, 1, 3650) as u64;
             unsafe { tabit_vte::gtk::gtk_entry_set_text(up_days, cstr(&days.to_string()).as_ptr()) };
-            if !crate::ui_util::confirm(
+            if !crate::ui_util::settings_confirm(
                 dlg,
-                "Delete uploads",
-                &format!("Delete uploads older than {days} days now?\nChats that show them can no longer open them."),
-                "OK",
+                tr("Delete uploads"),
+                &trf(format!("Delete uploads older than {days} days now?\nChats that show them can no longer open them.")),
+                tr("OK"),
             ) {
                 return;
             }
@@ -533,9 +534,9 @@ impl Uploads {
                 let (files, bytes, _) = crate::settings_dialog::uploads_clean(&root, days);
                 let text = uploads_text(&root)
                     + &if files > 0 {
-                        format!("\nDeleted {files} files ({}).", size_label(bytes))
+                        trf(format!("\nDeleted {files} files ({}).", size_label(bytes)))
                     } else {
-                        format!("\nNothing older than {days} days.")
+                        trf(format!("\nNothing older than {days} days."))
                     };
                 idle_add(move || {
                     // the dialog may be gone: only touch it while it lives
@@ -588,24 +589,24 @@ pub fn show_release_notes(parent: *mut c_void, title: &str, body: &str) {
     use crate::ui_util::ffi as uf;
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr(&format!("Release Notes \u{2014} {title}")).as_ptr());
+        gtk_window_set_title(dlg, cstr(&trf(format!("Release Notes \u{2014} {title}"))).as_ptr());
         gtk_window_set_transient_for(dlg, parent);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_default_size(dlg, 620, 440);
-        gtk_dialog_add_button(dlg, cstr("Close").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Close")).as_ptr(), GTK_RESPONSE_CANCEL);
         let area = gtk_dialog_get_content_area(dlg);
         uf::gtk_box_set_spacing(area, 10);
         crate::ui_util::set_margin(area, 14);
         let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let head = crate::ui_util::label_left("");
-        uf::gtk_label_set_markup(head, cstr(&format!("<big><b>Release Notes for {}</b></big>", esc(title))).as_ptr());
+        uf::gtk_label_set_markup(head, cstr(&format!("<big><b>{}</b></big>", trf(format!("Release Notes for {}", esc(title))))).as_ptr());
         gtk_box_pack_start(area, head, 0, 0, 0);
         let frame = tabit_vte::gtk::gtk_frame_new(std::ptr::null());
         let sc = gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut());
         gtk_scrolled_window_set_policy(sc, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         uf::gtk_scrolled_window_set_min_content_height(sc, 320);
         gtk_scrolled_window_set_min_content_width(sc, 580);
-        let text = if body.trim().is_empty() { "No release notes provided." } else { body };
+        let text = if body.trim().is_empty() { tr("No release notes provided.") } else { body };
         let lbl = crate::ui_util::label_left(text);
         gtk_label_set_yalign(lbl, 0.0);
         gtk_label_set_line_wrap(lbl, 1);

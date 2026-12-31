@@ -192,6 +192,11 @@ fn full_server_unix_tcp_csrf_files_uploads_chat_planner_sse_and_cli() {
     let deny = unix_req(&sock, b"GET /api/status HTTP/1.1\r\nHost: tabit\r\n\r\n");
     assert_eq!(deny.status, 403);
 
+    // the settings' texts in Chinese come from the program, not from a file
+    let zh = unix_req(&sock, format!("GET /zh-hant.json HTTP/1.1\r\nHost: tabit\r\nTailscale-User-Login: {owner}\r\n\r\n").as_bytes());
+    assert_eq!(zh.status, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&zh.body).unwrap()["Save"], "\u{5132}\u{5b58}");
+
     let ok = unix_req(
         &sock,
         format!(

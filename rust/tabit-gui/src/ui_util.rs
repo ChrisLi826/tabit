@@ -71,6 +71,15 @@ pub fn message(parent: *mut c_void, title: &str, text: &str) {
 /// `text` in bold, the rest under it; `ok` names the button that says
 /// yes. Cancel is the default, so a stray Enter does not destroy anything.
 pub fn confirm(parent: *mut c_void, title: &str, text: &str, ok: &str) -> bool {
+    confirm_or(parent, title, text, ok, "Cancel")
+}
+
+/// The same from Settings, whose texts may be in another language.
+pub fn settings_confirm(parent: *mut c_void, title: &str, text: &str, ok: &str) -> bool {
+    confirm_or(parent, title, &tabit_core::lang::trf(text), ok, tabit_core::lang::tr("Cancel"))
+}
+
+fn confirm_or(parent: *mut c_void, title: &str, text: &str, ok: &str, no: &str) -> bool {
     let (head, rest) = match text.split_once('\n') {
         Some((h, r)) => (h, r),
         None if text.is_empty() => (title, ""),
@@ -92,7 +101,7 @@ pub fn confirm(parent: *mut c_void, title: &str, text: &str, ok: &str) -> bool {
         if !rest.is_empty() {
             tabit_vte::gtk::gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), cstr(rest).as_ptr());
         }
-        gtk_dialog_add_button(d, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(d, cstr(no).as_ptr(), GTK_RESPONSE_CANCEL);
         gtk_dialog_add_button(d, cstr(ok).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(d, GTK_RESPONSE_CANCEL);
         let yes = gtk_dialog_run(d) == GTK_RESPONSE_OK;
