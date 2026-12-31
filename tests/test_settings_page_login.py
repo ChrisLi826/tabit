@@ -33,6 +33,40 @@ not(claude("ok"), "sdel");
         out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
+    def test_a_refusal_shows_under_its_account(self):
+        """The end of the sheet is out of sight from the accounts: a refused
+        removal looked as if nothing happened."""
+        with open(PAGE, encoding="utf-8") as f:
+            src = f.read()
+        show = re.search(r"let refused = null;\n.*?\n}\n", src, re.S).group(0)
+        run = re.search(r"  const run = async .*?\n  };\n", src, re.S).group(0)
+        script = r"""
+let end = "", under = [], scrolls = 0, draws = 0;
+const settingsMsg = (t) => { end = t; };
+const row = { after: (m) => under.push(m.textContent) };
+const button = { dataset: { c: "claude", n: "work" }, closest: () => row };
+const $ = () => ({ querySelectorAll: () => [button] });
+const document = { createElement: () => ({ style: {}, setAttribute() {}, scrollIntoView() { scrolls++; } }) };
+const drawSettings = () => { draws++; showRefused(); };
+""" + show + run + r"""
+const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) { console.error(a, "is not", b); process.exit(1); } };
+const no = async () => { throw new Error("in use by api"); };
+(async () => {
+  await run(no, () => acctLine("claude", "work"));
+  same([under, end, scrolls], [["in use by api"], "", 1]);
+  drawSettings();                                  // drawn again: still there, no jump
+  same([under.length, scrolls], [2, 1]);
+  under = [];
+  await run(async () => {}, () => acctLine("claude", "work"));
+  same([under, end], [[], ""]);                    // it worked: the words go
+  await run(no, () => acctLine("claude", "gone"));
+  same([under, end], [[], "in use by api"]);       // no such row: at the end, as before
+  same(draws, 4);
+})();
+"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

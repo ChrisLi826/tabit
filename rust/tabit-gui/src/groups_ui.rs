@@ -1645,12 +1645,27 @@ pub fn status_tip(st: &str) -> &'static str {
     }
 }
 
+/// The red dot of a tab that is recorded, where an AI tab has its status;
+/// `path` is the log. None takes it away.
+pub fn set_rec_dot(glyph: *mut c_void, path: Option<&str>) {
+    use tabit_vte::gtk::*;
+    set_agent_status(glyph, "");
+    let Some(path) = path else { return };
+    add_class(glyph, "rec");
+    unsafe {
+        gtk_label_set_text(glyph, cstr("\u{25cf}").as_ptr());
+        gtk_widget_set_tooltip_text(glyph, cstr(&format!("Recording to {path}")).as_ptr());
+        gtk_widget_set_no_show_all(glyph, 0);
+        gtk_widget_show(glyph);
+    }
+}
+
 /// Python `_set_agent_status`: play/pause as a themed image, the rest as
 /// a bold glyph; only one of the two shows. `""` clears both.
 pub fn set_agent_status(glyph: *mut c_void, st: &str) {
     use tabit_vte::gtk::*;
-    const CLASSES: [&str; 10] =
-        ["working", "blocked", "idle", "ready", "subagents", "done", "exited", "unknown", "asleep", "activity"];
+    const CLASSES: [&str; 11] =
+        ["working", "blocked", "idle", "ready", "subagents", "done", "exited", "unknown", "asleep", "activity", "rec"];
     let img = unsafe { ffi::g_object_get_data(glyph, STATUS_IMG_KEY.as_ptr()) };
     for w in [glyph, img] {
         for c in CLASSES {

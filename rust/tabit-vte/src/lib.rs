@@ -10,6 +10,7 @@ pub mod gtk;
 #[cfg(target_os = "macos")]
 mod mac_dialogs;
 pub mod optional;
+pub mod tap;
 
 use libc::{c_char, c_double, c_int, c_long, c_uint, c_void};
 use std::cell::Cell;
@@ -501,6 +502,20 @@ impl VteTerminal {
 
     pub fn set_size(&self, cols: c_long, rows: c_long) {
         unsafe { vte_terminal_set_size(self.ptr, cols.max(2), rows.max(1)) }
+        tap::pass_size(self);
+    }
+
+    /// The lines above the cursor's, as far back as they are kept, and the
+    /// part of the cursor's own line before it.
+    pub fn text_so_far(&self) -> (Vec<String>, String) {
+        let (col, row) = self.cursor_position();
+        // a row that is gone reads as an empty one
+        let first = (row - self.row_count() - PLAIN_SCROLLBACK_LINES).max(0);
+        let text = self.text_range(first, 0, row, col).unwrap_or_default();
+        let (above, own) = text.rsplit_once('\n').unwrap_or(("", &text));
+        let above = above.trim_start_matches('\n');
+        let lines = if above.trim().is_empty() { Vec::new() } else { above.lines().map(|l| l.trim_end().to_string()).collect() };
+        (lines, own.to_string())
     }
 
     pub fn column_count(&self) -> c_long {
@@ -1068,7 +1083,7 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
 
-    static GTK_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static GTK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn rwxp_pss_kb() -> i64 {
         let Ok(raw) = fs::read_to_string("/proc/self/smaps") else {

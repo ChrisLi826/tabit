@@ -404,6 +404,12 @@ const PY_CSS: &str = r#".sidebar {{ background-color: {sidebar_bg}; border-right
 .ai-peek .agent-status.blocked, .ai-peek .agent-status-glyph.blocked {{
     color: #f7768e;
 }}
+/* a tab that is recorded (reclog.rs) */
+.agent-status-glyph.rec,
+.sidebar row .agent-status-glyph.rec,
+.sidebar row:selected .agent-status-glyph.rec {{
+    color: #f7768e;
+}}
 .agent-status.idle, .agent-status-glyph.idle,
 .sidebar row .agent-status.idle, .sidebar row .agent-status-glyph.idle,
 .sidebar row:selected .agent-status.idle,

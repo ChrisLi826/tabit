@@ -64,6 +64,34 @@ Serial tool defaults to `screen` — a bundled `screen.sh` wrapper
 (multi-attach + logfile), written to `~/.config/tabit/screen.sh`. `picocom` quit is
 `Ctrl-A Ctrl-X`. Closing the last tab quits tabit.
 
+### Record a tab's output (tabit 3)
+
+Right-click a terminal or its tab → **Record Log…**. A small dialog asks for the file
+name, the folder, and whether each line gets its time; `Enter` begins. A red dot on
+the tab says it is being recorded; the same menu then has **Stop Recording**, **Open Log** and
+**Open Log Folder**. It works for shells, serial and Connect tabs, also in tmux.
+AI tabs are left out: they keep their conversation themselves.
+
+- The name that is offered is `<tab name>_<date>_<time>.log` in `~/tabit-logs`. The
+  folder and the tick are remembered for the next time. When the file is there
+  already, the new lines go at its end.
+- After 50 MB the recording goes on in `<name>_2.log`, and so on. Only you can read a
+  file that tabit makes. tabit never deletes one.
+- It starts with what the tab showed already, then has each line once it is
+  finished, with its time if you want: `[15:30:12.345] Link is up`.
+- The text is clean: no colours or escape codes, a long line is one line, and what
+  a full-screen program (`vi`, `top`) draws is left out.
+- After a restart of tabit the recording goes on in the same file. A tmux tab, and a
+  serial tab on `screen`, also get what came in between, without times. When
+  something may be missing, the file says so.
+- It stops by itself, and says so, after 40 full files in one day or when the disk
+  has less than 500 MB left.
+- Everything on the screen goes into the file, also a password or token that a
+  device prints.
+
+The `screen` serial tool also keeps its own raw log in `/tmp`, as before; a
+recording of such a tab is made from it.
+
 Tabs are remembered: the next start restores the same set of sessions
 as fresh processes (serial consoles reconnect, shells start clean —
 scrollback is not kept). Stored in `~/.config/tabit/sessions.json`.

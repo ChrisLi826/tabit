@@ -17,6 +17,7 @@ mod desk_mac;
 mod groups_ui;
 mod kb_setup;
 mod phone_setup;
+mod reclog;
 mod remote_panel;
 mod remote_setup;
 mod chrome;

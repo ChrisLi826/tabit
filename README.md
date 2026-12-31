@@ -86,6 +86,8 @@ Then every tab works the same way:
   them. Before it gets there, tabit puts the idle AI tab used longest ago to
   sleep; open it, or send it a message from Tabit Chat, and it goes on with
   the same conversation.
+- **Record Log**: keep what a serial, Connect or shell tab prints in a clean text
+  file of your choice, with the time of each line if you want.
 - **Quick commands**: the bar under a terminal keeps the commands you use
   often. One click runs one, or one press when you give it a shortcut.
 - **Two side by side** (tabit 2 only): pin any tab to a right pane.

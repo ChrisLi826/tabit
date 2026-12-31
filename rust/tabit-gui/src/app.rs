@@ -182,6 +182,8 @@ pub struct TabEntry {
     /// Opened (or a chat line came) while still on its way to sleep: it
     /// wakes once its program has ended (Python `_wake_on_exit`).
     pub wake_on_exit: bool,
+    /// Its output is being written to a file (reclog.rs).
+    pub rec: Option<crate::reclog::Recorder>,
 }
 
 impl TabEntry {
@@ -242,6 +244,13 @@ impl TabEntry {
         }
     }
 
+    pub(crate) fn terminal(&self) -> Option<Rc<tabit_vte::VteTerminal>> {
+        match &self.content {
+            Some(TabContent::Terminal(tp)) => Some(Rc::clone(&tp.term)),
+            _ => None,
+        }
+    }
+
     fn vte(&self) -> Option<&tabit_vte::VteTerminal> {
         match &self.content {
             Some(TabContent::Terminal(tp)) => Some(&tp.term),
@@ -279,6 +288,8 @@ pub struct TabitApp {
     pub filter_text: String,
     /// A tab selected by a right-click: shown, not woken (it is asleep).
     pub no_wake: Option<String>,
+    /// A restart failed: the terminals still show what their logs have.
+    pub log_kept: bool,
     pub pressure_guard: PressureGuard,
     pub server: Option<TabitServer>,
     pub mirror_poller: Option<MirrorPoller>,
@@ -435,6 +446,7 @@ impl TabitApp {
             sessions_unreadable: false,
             filter_text: String::new(),
             no_wake: None,
+            log_kept: false,
             pressure_guard: PressureGuard::new(),
             server: None,
             mirror_poller: None,
@@ -899,6 +911,7 @@ impl TabitApp {
                 }
             }
         }
+        self.log_resume_all();
         // Python writes this on every start, so the one-time move runs once
         if !self.settings.get("ai_resume_per_tab").and_then(|v| v.as_bool()).unwrap_or(false) {
             let mut p = Map::new();
@@ -1027,6 +1040,7 @@ impl TabitApp {
             child_alive: spawn_now,
             respawn: None,
             wake_on_exit: false,
+            rec: None,
         });
         id
     }
@@ -1432,9 +1446,16 @@ impl TabitApp {
             crate::chrome::set_row_sub(t.sub_lbl, "exited");
             set_status_glyph(t.status_lbl, if t.saved.is_ai() { "exited" } else { "" });
         }
+        self.log_stop(id, "the program ended");
+    }
+
+    /// The tab whose terminal this is.
+    pub(crate) fn tab_of_terminal(&self, term: &tabit_vte::VteTerminal) -> Option<String> {
+        self.tabs.iter().find(|t| t.vte().is_some_and(|v| v.as_ptr() == term.as_ptr())).map(|t| t.id.clone())
     }
 
     pub fn close_tab(&mut self, id: &str, kill_tmux: bool) {
+        self.log_stop(id, "the tab was closed");
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
@@ -2041,6 +2062,7 @@ impl TabitApp {
         if let Some(i) = idx {
             let used = crate::groups_ui::used_colors(&self.tabs.iter().map(|t| (t.id.clone(), t.saved.color.clone())).collect::<Vec<_>>());
             crate::groups_ui::append_group_color_menu(menu, id, self.tabs[i].saved.color.as_deref(), &used, &self.group_names);
+            crate::reclog::append_menu(self, menu, id);
         }
         // Free the menu once it closes. "deactivate" comes before the chosen
         // item's "activate", so destroy it from idle, after that handler.
@@ -3073,6 +3095,7 @@ impl TabitApp {
     }
 
     pub fn save_state_soon(&mut self) {
+        self.log_paths_now();
         if !self.sessions_unreadable {
             let live = self.live_saved_tabs();
             let tabs = tabs_to_save(live.iter().map(|(s, exited)| (s, *exited)));
@@ -3123,6 +3146,7 @@ impl TabitApp {
     }
 
     pub fn on_quit(&mut self) {
+        self.log_quit();
         self.save_state_soon();
         crate::chrome::save_sidebar_width(self);
         if let Some(mut mp) = self.mirror_poller.take() {
@@ -4474,6 +4498,11 @@ impl TabitApp {
                     }
                     self.save_state_soon();
                     timeout_add(300, || {
+                        if let Some(Ok(mut app)) = crate::chrome::app_rc().as_ref().map(|rc| rc.try_borrow_mut()) {
+                            // the logs being recorded end at a known place
+                            app.log_quit();
+                            app.save_state_soon();
+                        }
                         restart_failed(restart_self());
                         false
                     });
@@ -5423,6 +5452,8 @@ fn restart_failed(err: std::io::Error) {
             if !app.no_remote && app.server.is_none() {
                 app.sync_server();
             }
+            app.log_kept = true;
+            app.log_resume_all();
         }
     }
     tabit_vte::gtk::show_message(

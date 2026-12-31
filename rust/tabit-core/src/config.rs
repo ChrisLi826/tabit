@@ -24,6 +24,9 @@ pub fn default_settings() -> Map<String, Value> {
         "theme": "tokyo-night",
         "note_wrap": true,
         "shell_inherit_cwd": false,
+        // Record Log, as it was chosen last (Rust only): the time at the start
+        // of each line; "log_dir" is its folder, ~/tabit-logs when not there
+        "log_times": true,
         "ai_notify": true,
         "ai_sleep_on_pressure": true,
         "ai_notify_urgency": "critical",

@@ -637,7 +637,7 @@ pub fn parse_screen_ls(out: &str) -> Vec<(String, bool)> {
     found
 }
 
-fn screen_sessions() -> Vec<(String, bool)> {
+pub(crate) fn screen_sessions() -> Vec<(String, bool)> {
     match Command::new("screen").arg("-ls").output() {
         Ok(o) => parse_screen_ls(&String::from_utf8_lossy(&o.stdout)),
         Err(_) => Vec::new(),
