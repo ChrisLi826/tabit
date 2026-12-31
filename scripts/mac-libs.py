@@ -181,6 +181,11 @@ def fill(app):
     for k, theme in (("hicolor-icon-theme", "hicolor"), ("adwaita-icon-theme", "Adwaita")):
         shutil.copytree(f"{kegs[k]}/share/icons/{theme}", f"{share}/icons/{theme}", symlinks=True)
 
+    # GTK's own windows (open a file, pick a folder) in Chinese: it looks here in an app
+    words = "share/locale/zh_TW/LC_MESSAGES"
+    os.makedirs(f"{res}/{words}", exist_ok=True)
+    shutil.copy(f"{kegs['gtk+3']}/{words}/gtk30.mo", f"{res}/{words}/gtk30.mo")
+
     # what each part allows, and where its source is
     words = f"{res}/licenses"
     shutil.rmtree(words, ignore_errors=True)

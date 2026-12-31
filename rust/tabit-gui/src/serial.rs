@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::connect_void;
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, gtk_bin_get_child, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_label,
@@ -227,7 +228,7 @@ pub fn serial_spec(tool: &str, target: &str, rate: &str, screen_sh: &Path, kermr
 
 /// Python `_agent_notify_title`: the group first, as the sidebar reads.
 pub fn tab_title(group: &str, title: &str) -> String {
-    let title = if title.is_empty() { "AI session" } else { title };
+    let title = if title.is_empty() { tr("AI session") } else { title };
     if group.is_empty() {
         title.to_string()
     } else {
@@ -654,7 +655,7 @@ pub fn tab_facts(app: &TabitApp) -> Vec<TabFacts<'_>> {
                 .saved
                 .color
                 .as_deref()
-                .map(|c| crate::theme::group_label(c, Some(&names)))
+                .map(|c| crate::theme::group_shown(c, Some(&names)))
                 .unwrap_or_default();
             TabFacts { argv: &t.saved.argv, exited: t.exited, title: tab_title(&group, &t.saved.label) }
         })
@@ -684,7 +685,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
     };
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("New serial session").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("New serial session")).as_ptr());
         gtk_window_set_transient_for(dlg, win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
@@ -697,7 +698,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         uf::gtk_grid_set_column_spacing(grid, 6);
     }
     crate::ui_util::set_margin(grid, 12);
-    let target_lbl = crate::ui_util::label_left("Device");
+    let target_lbl = crate::ui_util::label_left(tr("Device"));
     let combo = unsafe { gtk_combo_box_text_new_with_entry() };
     for d in detect_serial_ports() {
         unsafe { gtk_combo_box_text_append(combo, cstr(&d).as_ptr(), cstr(&d).as_ptr()) };
@@ -706,7 +707,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
     let host = unsafe { gtk_entry_new() };
     let dev_note = unsafe { gtk_label_new(cstr("").as_ptr()) };
     add_class(dev_note, "session-sub");
-    let rate_lbl = crate::ui_util::label_left("Baud");
+    let rate_lbl = crate::ui_util::label_left(tr("Baud"));
     let baud = unsafe { gtk_entry_new() };
     let port = unsafe { gtk_entry_new() };
     let tool = unsafe { gtk_combo_box_text_new() };
@@ -719,7 +720,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
     unsafe {
         gtk_entry_set_placeholder_text(host, cstr("user@host").as_ptr());
         gtk_entry_set_text(baud, cstr(DEFAULT_BAUD).as_ptr());
-        gtk_entry_set_placeholder_text(port, cstr("port (optional)").as_ptr());
+        gtk_entry_set_placeholder_text(port, cstr(tr("port (optional)")).as_ptr());
         gtk_label_set_xalign(dev_note, 0.0);
         gtk_label_set_ellipsize(dev_note, 3);
         for e in [host, baud, port] {
@@ -747,11 +748,11 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         uf::gtk_grid_attach(grid, target_col, 1, 0, 1, 1);
         uf::gtk_grid_attach(grid, rate_lbl, 0, 1, 1, 1);
         uf::gtk_grid_attach(grid, field2_box, 1, 1, 1, 1);
-        uf::gtk_grid_attach(grid, crate::ui_util::label_left("Tool"), 0, 2, 1, 1);
+        uf::gtk_grid_attach(grid, crate::ui_util::label_left(tr("Tool")), 0, 2, 1, 1);
         uf::gtk_grid_attach(grid, tool, 1, 2, 1, 1);
         if !missing.is_empty() {
             // the command can be marked and copied
-            let l = crate::ui_util::label_left(&missing);
+            let l = crate::ui_util::label_left(&trf(&missing));
             uf::gtk_label_set_line_wrap(l, 1);
             uf::gtk_label_set_max_width_chars(l, 44);
             uf::gtk_label_set_selectable(l, 1);
@@ -765,8 +766,8 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         let btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         gtk_widget_set_halign(btns, 2); // GTK_ALIGN_END
         uf::gtk_widget_set_margin_top(btns, 6);
-        let cancel_b = gtk_button_new_with_label(cstr("Cancel").as_ptr());
-        let open_b = gtk_button_new_with_label(cstr("Open").as_ptr());
+        let cancel_b = gtk_button_new_with_label(cstr(tr("Cancel")).as_ptr());
+        let open_b = gtk_button_new_with_label(cstr(tr("Open")).as_ptr());
         gtk_box_pack_start(btns, cancel_b, 0, 0, 0);
         gtk_box_pack_start(btns, open_b, 0, 0, 0);
         uf::gtk_grid_attach(grid, btns, 0, 5, 2, 1);
@@ -791,7 +792,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
         };
         match where_ {
             Some(w) => {
-                gtk_label_set_text(dev_note, cstr(&format!("\u{25cf} {w} already has this device")).as_ptr());
+                gtk_label_set_text(dev_note, cstr(&trf(format!("\u{25cf} {w} already has this device"))).as_ptr());
                 gtk_widget_set_visible(dev_note, 1);
             }
             None => gtk_widget_set_visible(dev_note, 0),
@@ -810,7 +811,7 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
             .try_borrow()
             .map(|b| screen_holders(&tab_facts(&b)))
             .unwrap_or_default();
-        let hdr = if sess.is_empty() { "No running screen sessions" } else { "Running screens (kill to reopen fresh):" };
+        let hdr = if sess.is_empty() { tr("No running screen sessions") } else { tr("Running screens (kill to reopen fresh):") };
         unsafe {
             let h = gtk_label_new(cstr(hdr).as_ptr());
             gtk_label_set_xalign(h, 0.0);
@@ -830,12 +831,12 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
                 add_class(t, "session-sub");
                 unsafe { gtk_box_pack_start(row, t, 0, 0, 0) };
             }
-            let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", "Kill this screen session");
+            let kill = crate::ui_util::flat_icon_button("user-trash-symbolic", tr("Kill this screen session"));
             unsafe { gtk_box_pack_start(row, kill, 0, 0, 0) };
             let w = rs_weak.clone();
             let rn2 = Rc::clone(&rn);
             connect_void(kill, "clicked", move || {
-                if !crate::ui_util::confirm(dlg, "Kill screen session", &format!("Kill screen session \u{201c}{name}\u{201d}?\nIts running programs will be terminated."), "Kill") {
+                if !crate::ui_util::confirm(dlg, tr("Kill screen session"), &format!("Kill screen session \u{201c}{name}\u{201d}?\nIts running programs will be terminated."), tr("Kill")) {
                     return;
                 }
                 let _ = Command::new("screen").args(["-S", &name, "-X", "quit"]).output();
@@ -857,8 +858,8 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
             rn();
             let t = ptr_to_string(active_id(tool));
             let net = SERIAL_NET_BACKENDS.contains(&t.as_str());
-            gtk_label_set_text(target_lbl, cstr(if net { "Host" } else { "Device" }).as_ptr());
-            gtk_label_set_text(rate_lbl, cstr(if net { "Port" } else { "Baud" }).as_ptr());
+            gtk_label_set_text(target_lbl, cstr(if net { tr("Host") } else { tr("Device") }).as_ptr());
+            gtk_label_set_text(rate_lbl, cstr(if net { tr("Port") } else { tr("Baud") }).as_ptr());
             gtk_widget_set_visible(combo, i32::from(!net));
             gtk_widget_set_visible(host, i32::from(net));
             gtk_widget_set_visible(baud, i32::from(!net));
@@ -893,18 +894,18 @@ pub fn run_prompt_new_serial(app: &Rc<RefCell<TabitApp>>) {
             }
         };
         if target.trim().is_empty() {
-            let none_found = format!("No {} found. Plug in a device or type a device path.", crate::session::SERIAL_NAMES);
+            let none_found = trf(format!("No {} found. Plug in a device or type a device path.", crate::session::SERIAL_NAMES));
             let (title, text) = if net {
-                ("Please enter a host", "Host is required for ssh/telnet serial sessions.")
+                (tr("Please enter a host"), tr("Host is required for ssh/telnet serial sessions."))
             } else {
-                ("No serial device selected", none_found.as_str())
+                (tr("No serial device selected"), none_found.as_str())
             };
             crate::ui_util::message(dlg, title, text);
             continue;
         }
         match serial_spec(&t, &target, &rate, &screen_sh, &kermrc()) {
             Ok(spec) => break Some(spec),
-            Err(why) => crate::ui_util::message(dlg, "Cannot open serial", &why),
+            Err(why) => crate::ui_util::message(dlg, tr("Cannot open serial"), &trf(&why)),
         }
     };
     *refresh_screens.borrow_mut() = None;
@@ -970,7 +971,7 @@ pub fn open_tag(where_: Option<String>, attached: bool) -> Option<String> {
     if where_.is_none() && !attached {
         return None;
     }
-    Some(format!("\u{25cf} {}", where_.unwrap_or_else(|| "open".into())))
+    Some(where_.map_or_else(|| tr("\u{25cf} open").to_string(), |w| format!("\u{25cf} {w}")))
 }
 
 #[cfg(test)]

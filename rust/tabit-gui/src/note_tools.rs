@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use tabit_core::lang::tr;
 
 /// A file past this many bytes freezes GtkSourceView on open.
 pub const NOTE_MAX_OPEN_SIZE: usize = 5_000_000;
@@ -714,6 +715,17 @@ fn md_page(body: &str) -> String {
 /// placeholders for the data and the key -> line map.
 const YAML_BROWSER_HTML: &str = include_str!("yaml_browser.html");
 
+/// That page in the language that was picked.
+fn yaml_page() -> String {
+    if !tabit_core::lang::is_chinese() {
+        return YAML_BROWSER_HTML.into();
+    }
+    let page = ["🔍 Filter key or value...", "Expand All", "Collapse All", "Copied Path!"].iter().fold(YAML_BROWSER_HTML.to_string(), |p, s| p.replace(s, tr(s)));
+    // a Chinese colon has its own space
+    let page = ["JSON Parse Error:", "Click to copy path:", "Copied:"].iter().fold(page, |p, s| p.replace(&format!("{s} "), tr(s)));
+    ["items", "keys"].iter().fold(page, |p, s| p.replace(&format!("}} {s}<"), &format!("}} {}<", tr(s))))
+}
+
 /// First line of each top-level-looking `key:` (Python's line map).
 pub fn yaml_line_map(text: &str) -> J {
     let mut items: Vec<(String, J)> = Vec::new();
@@ -740,7 +752,7 @@ pub fn yaml_browser_doc(text: &str) -> String {
             v.write(&mut data, None, 0, true);
             let mut lines = String::new();
             yaml_line_map(text).write(&mut lines, None, 0, true);
-            themed(YAML_BROWSER_HTML)
+            themed(&yaml_page())
                 .replacen("@@YAML_DATA@@", &data, 1)
                 .replacen("@@YAML_LINES@@", &lines, 1)
         }
@@ -750,8 +762,9 @@ pub fn yaml_browser_doc(text: &str) -> String {
   body {{ background-color: #1a1b26; color: #a9b1d6; font-family: monospace; padding: 16px; }}
   .err-box {{ background: rgba(247, 118, 142, 0.15); border-left: 4px solid #f7768e; color: #f7768e; padding: 12px; border-radius: 4px; white-space: pre-wrap; }}
 </style></head><body>
-<div class="err-box"><b>YAML Syntax Error:</b><br><br>@@ERR@@</div>
-</body></html>"#
+<div class="err-box"><b>{}</b><br><br>@@ERR@@</div>
+</body></html>"#,
+            tr("YAML Syntax Error:")
         ))
         .replacen("@@ERR@@", &html_escape(&e), 1),
     }

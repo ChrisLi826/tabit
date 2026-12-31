@@ -17,6 +17,7 @@ use serde_json::Map;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::{connect_int, timeout_add};
 use tabit_vte::gtk::{
     cstr, file_chooser_filename, filename_to_uri, gtk_box_pack_start, gtk_dialog_add_button,
@@ -204,24 +205,24 @@ pub(crate) fn show_big_file_dialog(path: String) {
 
 fn show_big_file_dialog_ui(path: String, size_mb: f64, editor: String, decoded: Option<Vec<u8>>) {
     let fmt = cstr("%s");
-    let text = cstr(&format!(
+    let text = cstr(&trf(format!(
         "\u{201c}{}\u{201d} is large ({size_mb:.1} MB) or has very long lines.",
         base_name(&path)
-    ));
-    let secondary = cstr(&format!(
+    )));
+    let secondary = cstr(&trf(format!(
         "The note editor would freeze on it. Open it in {editor} (terminal){}",
         if decoded.is_some() { ", or decode it?" } else { " instead?" }
-    ));
+    )));
     let dlg = unsafe {
         gtk_message_dialog_new(win(), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, fmt.as_ptr(), text.as_ptr())
     };
     if dlg.is_null() {
         return;
     }
-    let b_cancel = cstr("Cancel");
-    let b_anyway = cstr("Open in editor anyway");
-    let b_dec = cstr("Base64 decode");
-    let b_ed = cstr(&format!("Open in {editor}"));
+    let b_cancel = cstr(tr("Cancel"));
+    let b_anyway = cstr(tr("Open in editor anyway"));
+    let b_dec = cstr(tr("Base64 decode"));
+    let b_ed = cstr(&trf(format!("Open in {editor}")));
     unsafe {
         gtk_message_dialog_format_secondary_text(dlg, fmt.as_ptr(), secondary.as_ptr());
         gtk_dialog_add_button(dlg, b_cancel.as_ptr(), GTK_RESPONSE_CANCEL);
@@ -257,8 +258,8 @@ fn open_decoded(data: Vec<u8>, name: String) {
         show_message(
             win(),
             GTK_MESSAGE_WARNING,
-            "Decoded content is binary",
-            Some("It is not UTF-8 text, so it can't open as a note."),
+            tr("Decoded content is binary"),
+            Some(tr("It is not UTF-8 text, so it can't open as a note.")),
         );
         return;
     };
@@ -284,9 +285,9 @@ pub(crate) fn result_to_editor(text: String, file_path: Option<PathBuf>) {
     let editor = editor_cmd();
     let ch = new_file_chooser(
         win(),
-        "Result is too large for the note editor \u{2014} save to a file",
+        tr("Result is too large for the note editor \u{2014} save to a file"),
         GTK_FILE_CHOOSER_ACTION_SAVE,
-        &format!("Save & open in {editor}"),
+        &trf(format!("Save & open in {editor}")),
     );
     if ch.is_null() {
         return;
@@ -314,7 +315,7 @@ pub(crate) fn result_to_editor(text: String, file_path: Option<PathBuf>) {
         };
         match std::fs::write(&path, text.as_bytes()) {
             Ok(()) => open_editor_tab(&path),
-            Err(e) => show_message(win(), GTK_MESSAGE_ERROR, "Could not save", Some(&e.to_string())),
+            Err(e) => show_message(win(), GTK_MESSAGE_ERROR, tr("Could not save"), Some(&e.to_string())),
         }
     });
     unsafe { gtk_widget_show_all(ch) };
@@ -377,9 +378,9 @@ pub(crate) fn run_open_note_dialog() {
     if dlg.is_null() {
         return;
     }
-    let title = cstr("Open");
-    let lab = cstr("Blank buffer to type in, or open a file to read.");
-    let (b_cancel, b_blank, b_open) = (cstr("Cancel"), cstr("Blank note"), cstr("Open file\u{2026}"));
+    let title = cstr(tr("Open"));
+    let lab = cstr(tr("Blank buffer to type in, or open a file to read."));
+    let (b_cancel, b_blank, b_open) = (cstr(tr("Cancel")), cstr(tr("Blank note")), cstr(tr("Open file\u{2026}")));
     unsafe {
         gtk_window_set_title(dlg, title.as_ptr());
         gtk_window_set_transient_for(dlg, win());
@@ -405,7 +406,7 @@ pub(crate) fn run_open_note_dialog() {
 }
 
 fn choose_note_file() {
-    let ch = new_file_chooser(win(), "Open note", GTK_FILE_CHOOSER_ACTION_OPEN, "Open");
+    let ch = new_file_chooser(win(), tr("Open note"), GTK_FILE_CHOOSER_ACTION_OPEN, tr("Open"));
     if ch.is_null() {
         return;
     }

@@ -254,9 +254,16 @@ pub struct StreamWriter {
     /// same answer again is a 204 with no body, so a poll that finds nothing
     /// new costs a few bytes and no parsing.
     have: Option<String>,
+    /// `Accept-Language`, for a page that tabit writes whole.
+    langs: String,
 }
 
 impl StreamWriter {
+    /// A text for the eye, in the browser's language.
+    pub fn say(&self, s: &str) -> String {
+        tabit_core::lang::for_reader(&self.langs, s)
+    }
+
     pub fn send_bytes(&mut self, status: u16, ctype: &str, body: &[u8]) {
         self.send_with_meta(ResponseMeta {
             status,
@@ -590,6 +597,7 @@ fn send_shut(writer: &mut StreamWriter, req: &HttpRequest, ready: bool) {
         ("tabit is not ready for the phone yet", "On the computer, open tabit's Settings > Remote and press Connect a phone.")
     };
     if req.header("Accept").is_some_and(|a| a.contains("text/html")) {
+        let (head, text) = (writer.say(head), writer.say(text));
         let page = format!(
             "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>tabit</title>\
              <body style=\"font:17px/1.5 system-ui;margin:15vh auto;max-width:26em;padding:0 1.2em;color-scheme:light dark\"><h1 style=\"font-size:1.25em\">{head}</h1><p>{}</p>",
@@ -625,7 +633,7 @@ fn handle_connection(
     // gzip when the client takes it: whole for a reply, flushed chunk by
     // chunk for a stream (`start_sse`)
     let have = req.header("X-Have").filter(|_| req.method == "GET").map(str::to_string);
-    let mut writer = StreamWriter { stream: stream_out, gzip, have };
+    let mut writer = StreamWriter { stream: stream_out, gzip, have, langs: req.header("Accept-Language").unwrap_or_default().to_string() };
 
     let local_port = match (owner, auth) {
         (Some(owner), _) | (None, AuthMode::Unix { owner }) => {
@@ -976,7 +984,7 @@ mod limit_tests {
         let mut held = Vec::new();
         for len in (54_000..=62_000).step_by(100) {
             let seen = Seen::default();
-            let mut w = StreamWriter { stream: Box::new(seen.clone()), gzip: true, have: None };
+            let mut w = StreamWriter { stream: Box::new(seen.clone()), gzip: true, have: None, langs: String::new() };
             assert!(w.start_sse() && w.write_sse_chunk(&text[..len]));
             let out = seen.0.lock().unwrap().clone();
             let body = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4 + 10; // the gzip head

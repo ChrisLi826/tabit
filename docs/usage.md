@@ -64,6 +64,20 @@ Serial tool defaults to `screen` — a bundled `screen.sh` wrapper
 (multi-attach + logfile), written to `~/.config/tabit/screen.sh`. `picocom` quit is
 `Ctrl-A Ctrl-X`. Closing the last tab quits tabit.
 
+### tabit in Chinese (tabit 3)
+
+**Settings… → Appearance → Language** shows tabit in English or Traditional Chinese
+(繁體中文); at first it follows the computer. Save changes the whole window at once:
+buttons, menus, messages and tooltips. On the web pages (Tabit Chat, the Planner, the
+terminal view, the notes) each browser has its own choice in its Settings, under the text
+size; at first it follows the device. What runs in the terminals and what the AIs say
+stays as it is, and so do names such as Claude, tmux and Magic Words, and log files.
+
+For developers: the English text stays in the code and is the key in
+`i18n/zh-Hant.json`. A text for the eye goes through `tr()`/`trf()` in Rust and `T()` in
+a page; `tests/test_window_language.py` and `tests/test_page_language.py` fail for one
+that does not.
+
 ### Record a tab's output (tabit 3)
 
 Right-click a terminal or its tab → **Record Log…**. A small dialog asks for the file

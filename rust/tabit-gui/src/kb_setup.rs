@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::accounts::AccountDirs;
 use crate::remote_setup::markup_escape as esc;
 use crate::session::expand_tilde;
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{config_dir, load_settings, save_settings, share_dir};
 use tabit_server::kb_curator::Writer;
 use tabit_server::kb_tidy::Who;
@@ -129,13 +130,13 @@ pub fn describe(dir: &Path) -> String {
     let n = kb::files(dir).len();
     let from = kb_git::origin(&SystemRunner, dir);
     let place = if from.is_empty() {
-        "this computer only".to_string()
+        tr("this computer only").to_string()
     } else {
         let name = from.trim_end_matches(".git").rsplit(['/', ':']).take(2).collect::<Vec<_>>();
         let hub = if from.contains("github.com") { "GitHub" } else { "git" };
         format!("{hub}: {}", name.into_iter().rev().collect::<Vec<_>>().join("/"))
     };
-    format!("{n} note{} \u{b7} {place}", if n == 1 { "" } else { "s" })
+    trf(format!("{n} note{} \u{b7} {place}", if n == 1 { "" } else { "s" }))
 }
 
 /// The question before notes go to a place that others can read.
@@ -147,15 +148,15 @@ fn public_question(url: &str, ok: u8) -> Option<Out> {
     Some(match kb_git::is_public(&SystemRunner, url) {
         Some(false) => return None,
         Some(true) => Out::Ask(
-            "That repository is public",
-            format!("Everybody on the internet can read {name}.\nNotes about your work belong in a private one."),
-            "Use it anyway",
+            tr("That repository is public"),
+            trf(format!("Everybody on the internet can read {name}.\nNotes about your work belong in a private one.")),
+            tr("Use it anyway"),
             PUBLIC_OK,
         ),
         None => Out::Ask(
-            "Is that repository private?",
-            format!("tabit could not find out who can read {name}: the server did not answer.\nNotes about your work belong in a private one."),
-            "Use it",
+            tr("Is that repository private?"),
+            trf(format!("tabit could not find out who can read {name}: the server did not answer.\nNotes about your work belong in a private one.")),
+            tr("Use it"),
             PUBLIC_OK,
         ),
     })
@@ -166,9 +167,9 @@ fn all_files_question(dir: &Path, ok: u8) -> Result<Option<Out>, String> {
     let n = kb_git::can_take(&SystemRunner, dir)?;
     Ok((n > 0 && ok & ALL_FILES_OK == 0).then(|| {
         Out::Ask(
-            "Send the whole folder?",
-            format!("Send all of {} to GitHub?\nIt holds {n} file{} already. Everything in it goes there, not only the notes.", short(dir), if n == 1 { "" } else { "s" }),
-            "Send all of it",
+            tr("Send the whole folder?"),
+            trf(format!("Send all of {} to GitHub?\nIt holds {n} file{} already. Everything in it goes there, not only the notes.", short(dir), if n == 1 { "" } else { "s" })),
+            tr("Send all of it"),
             ALL_FILES_OK,
         )
     }))
@@ -180,27 +181,27 @@ fn work(plan: &Plan, gh: Option<&str>, ok: u8) -> Out {
     let done = match plan {
         Plan::Have(dir) => match public_question(&kb_git::origin(&r, dir), ok) {
             Some(q) => Ok(q),
-            None => Ok(Out::Done("Your notes are ready.".into())),
+            None => Ok(Out::Done(tr("Your notes are ready.").into())),
         },
         Plan::Local(dir) => kb_git::set_up(&r, dir, "", None).map(Out::Done),
         Plan::New { dir, name, owner } => (|| {
-            let gh = gh.ok_or("Log in to GitHub first.")?;
+            let gh = gh.ok_or(tr("Log in to GitHub first."))?;
             if let Some(q) = all_files_question(dir, ok)? {
                 return Ok(q);
             }
             let repo = kb_github::create(&r, gh, owner, name)?;
             kb_git::set_up(&r, dir, &repo, helper.as_deref())
-                .map_err(|e| format!("{repo} is made on GitHub, but the folder is not ready: {e} Pick it under \u{201c}Use one I have\u{201d} to go on."))?;
+                .map_err(|e| trf(format!("{repo} is made on GitHub, but the folder is not ready: {e} Pick it under \u{201c}Use one I have\u{201d} to go on.")))?;
             Ok(Out::Done(match kb_git::sync(&r, dir, "Start the notes", None, false) {
-                Ok(_) => format!("Your notes are ready, here and in {repo} (private)."),
-                Err(e @ kb_git::Stop::Held(_)) => format!("Your notes are ready here. Not sent to GitHub yet: {e} Look at it, then press Sync on the notes page."),
-                Err(e) => format!("Your notes are ready here. Sending them to GitHub did not work yet: {e}"),
+                Ok(_) => trf(format!("Your notes are ready, here and in {repo} (private).")),
+                Err(e @ kb_git::Stop::Held(_)) => trf(format!("Your notes are ready here. Not sent to GitHub yet: {e} Look at it, then press Sync on the notes page.")),
+                Err(e) => trf(format!("Your notes are ready here. Sending them to GitHub did not work yet: {e}")),
             }))
         })(),
         Plan::Pick { dir, repo } => (|| {
             let url = kb_git::address(repo)?;
             if url.is_empty() {
-                return Err("Pick a repository, or type its address.".into());
+                return Err(tr("Pick a repository, or type its address.").into());
             }
             if let Some(q) = public_question(&url, ok) {
                 return Ok(q);
@@ -278,7 +279,7 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
     use crate::ui_util::{ffi as uf, label_left, set_margin};
     unsafe {
         let win = gtk_window_new(0);
-        gtk_window_set_title(win, cstr("Your knowledge base").as_ptr());
+        gtk_window_set_title(win, cstr(tr("Your knowledge base")).as_ptr());
         gtk_window_set_transient_for(win, parent);
         let group = gtk_window_group_new(); // usable over a modal Settings, as the phone window
         gtk_window_group_add_window(group, win);
@@ -296,28 +297,28 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
             uf::gtk_widget_set_margin_start(l, 26);
             l
         };
-        let head = label_left("Where do your notes live?");
+        let head = label_left(tr("Where do your notes live?"));
         add_class(head, "section");
         pack(all, head);
 
-        let have = radio(std::ptr::null_mut(), "Use the notes I have");
+        let have = radio(std::ptr::null_mut(), tr("Use the notes I have"));
         let have_sub = under(&found.map(|d| format!("{} \u{b7} {}", short(d), describe(d))).unwrap_or_default());
         pack(all, have);
         pack(all, have_sub);
 
-        let hub = radio(have, "On this computer and on GitHub");
+        let hub = radio(have, tr("On this computer and on GitHub"));
         pack(all, hub);
-        pack(all, under("In a private repository of yours. The Sync button sends your notes there: safe if this disk dies, and on your other computers too."));
+        pack(all, under(tr("In a private repository of yours. The Sync button sends your notes there: safe if this disk dies, and on your other computers too.")));
         let hub_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
         uf::gtk_widget_set_margin_start(hub_box, 26);
         let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         let who = label_left("");
         uf::gtk_label_set_line_wrap(who, 1);
         uf::gtk_label_set_max_width_chars(who, 48);
-        let login = gtk_button_new_with_label(cstr("Log in to GitHub").as_ptr());
+        let login = gtk_button_new_with_label(cstr(tr("Log in to GitHub")).as_ptr());
         gtk_widget_set_tooltip_text(
             login,
-            cstr("Opens GitHub's own page in the browser; tabit never sees your password. If this computer has no GitHub tool (gh), tabit fetches it first, about 13 MB.").as_ptr(),
+            cstr(tr("Opens GitHub's own page in the browser; tabit never sees your password. If this computer has no GitHub tool (gh), tabit fetches it first, about 13 MB.")).as_ptr(),
         );
         gtk_box_pack_start(row, who, 1, 1, 0);
         gtk_box_pack_end(row, login, 0, 0, 0);
@@ -325,32 +326,32 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
         let code_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         let code = gtk_label_new(cstr("").as_ptr());
         gtk_label_set_selectable(code, 1);
-        let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", "Copy the code");
-        let page = gtk_button_new_with_label(cstr("Open the page").as_ptr());
-        pack(code_row, label_left("Type this code there:"));
+        let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", tr("Copy the code"));
+        let page = gtk_button_new_with_label(cstr(tr("Open the page")).as_ptr());
+        pack(code_row, label_left(tr("Type this code there:")));
         pack(code_row, code);
         pack(code_row, copy);
         gtk_box_pack_end(code_row, page, 0, 0, 0);
         pack(hub_box, code_row);
         let new_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let new = radio(std::ptr::null_mut(), "Make a new private one:");
+        let new = radio(std::ptr::null_mut(), tr("Make a new private one:"));
         let name = gtk_entry_new();
         gtk_entry_set_text(name, cstr("knowledge-base").as_ptr());
         pack(new_row, new);
         gtk_box_pack_start(new_row, name, 1, 1, 0);
         pack(hub_box, new_row);
         let pick_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let pick = radio(new, "Use one I have:");
+        let pick = radio(new, tr("Use one I have:"));
         let combo = gtk_combo_box_text_new_with_entry();
-        gtk_entry_set_placeholder_text(gtk_bin_get_child(combo), cstr("you/notes, or git@\u{2026}").as_ptr());
+        gtk_entry_set_placeholder_text(gtk_bin_get_child(combo), cstr(tr("you/notes, or git@\u{2026}")).as_ptr());
         pack(pick_row, pick);
         gtk_box_pack_start(pick_row, combo, 1, 1, 0);
         pack(hub_box, pick_row);
         pack(all, hub_box);
 
-        let local = radio(have, "On this computer only");
+        let local = radio(have, tr("On this computer only"));
         pack(all, local);
-        pack(all, under("Nothing leaves this computer. GitHub can be added later."));
+        pack(all, under(tr("Nothing leaves this computer. GitHub can be added later.")));
 
         let dir_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         uf::gtk_widget_set_margin_top(dir_row, 8);
@@ -358,14 +359,14 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
         // notes that are on this computer only can go to GitHub from where they are
         let alone = found.filter(|d| kb_git::origin(&SystemRunner, d).is_empty()).map(Path::to_path_buf);
         gtk_entry_set_text(dir, cstr(&short(&alone.unwrap_or_else(fresh_dir))).as_ptr());
-        let browse = gtk_button_new_with_label(cstr("Choose\u{2026}").as_ptr());
-        pack(dir_row, label_left("Folder:"));
+        let browse = gtk_button_new_with_label(cstr(tr("Choose\u{2026}")).as_ptr());
+        pack(dir_row, label_left(tr("Folder:")));
         gtk_box_pack_start(dir_row, dir, 1, 1, 0);
         pack(dir_row, browse);
         pack(all, dir_row);
 
-        let ai = gtk_check_button_new_with_label(cstr(AI_LABEL).as_ptr());
-        gtk_widget_set_tooltip_text(ai, cstr(AI_TIP).as_ptr());
+        let ai = gtk_check_button_new_with_label(cstr(tr(AI_LABEL)).as_ptr());
+        gtk_widget_set_tooltip_text(ai, cstr(tr(AI_TIP)).as_ptr());
         let ai_on = settings.get("kb_ai").and_then(|v| v.as_bool()).unwrap_or(false);
         gtk_toggle_button_set_active(ai, c_int::from(ai_on));
         uf::gtk_widget_set_margin_top(ai, 8);
@@ -384,9 +385,9 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
         uf::gtk_widget_set_margin_top(status, 6);
         pack(all, status);
         let foot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let go = gtk_button_new_with_label(cstr("Set up").as_ptr());
+        let go = gtk_button_new_with_label(cstr(tr("Set up")).as_ptr());
         add_class(go, "suggested-action");
-        let close = gtk_button_new_with_label(cstr("Close").as_ptr());
+        let close = gtk_button_new_with_label(cstr(tr("Close")).as_ptr());
         gtk_box_pack_end(foot, go, 0, 0, 0);
         gtk_box_pack_end(foot, close, 0, 0, 0);
         pack(all, foot);
@@ -431,7 +432,7 @@ fn build(parent: *mut c_void, found: Option<&Path>, settings: &serde_json::Map<S
             let _ = std::process::Command::new(crate::ui_util::OPEN).arg(kb_github::DEVICE_URL).spawn();
         });
         connect_void(browse, "clicked", move || {
-            let ch = new_file_chooser(ui.win, "Folder for the notes", SELECT_FOLDER, "Use this folder");
+            let ch = new_file_chooser(ui.win, tr("Folder for the notes"), SELECT_FOLDER, tr("Use this folder"));
             if ch.is_null() {
                 return;
             }
@@ -496,10 +497,10 @@ fn draw() {
             live(w, free);
         }
         let who = match (&s.login, s.news.is_empty()) {
-            (Some(n), _) => format!("Logged in as {n}."),
-            (None, false) => s.news.clone(),
-            (None, true) if !s.asked => "Looking for your GitHub login\u{2026}".into(),
-            (None, true) => "Not logged in to GitHub yet.".into(),
+            (Some(n), _) => trf(format!("Logged in as {n}.")),
+            (None, false) => trf(&s.news),
+            (None, true) if !s.asked => tr("Looking for your GitHub login\u{2026}").into(),
+            (None, true) => tr("Not logged in to GitHub yet.").into(),
         };
         unsafe { gtk_label_set_text(u.who, cstr(&who).as_ptr()) };
         show(u.login, s.asked && s.login.is_none());
@@ -508,10 +509,11 @@ fn draw() {
         let big = format!("<span size=\"x-large\" weight=\"bold\" font_family=\"monospace\">{}</span>", s.code);
         unsafe { crate::ui_util::ffi::gtk_label_set_markup(u.code, cstr(&big).as_ptr()) };
         let color = crate::theme::ink(if s.bad { "#f7768e" } else { "#9ece6a" });
-        let text = if s.busy { esc(&s.status) } else { format!("<span foreground=\"{color}\">{}</span>", esc(&s.status)) };
+        let said = esc(&trf(&s.status)); // it may come from git or GitHub
+        let text = if s.busy { said } else { format!("<span foreground=\"{color}\">{said}</span>") };
         unsafe { crate::ui_util::ffi::gtk_label_set_markup(u.status, cstr(&text).as_ptr()) };
         show(u.status, !s.status.is_empty());
-        unsafe { crate::ui_util::ffi::gtk_button_set_label(u.go, cstr(if s.done { "Open my notes" } else { "Set up" }).as_ptr()) };
+        unsafe { crate::ui_util::ffi::gtk_button_set_label(u.go, cstr(if s.done { tr("Open my notes") } else { tr("Set up") }).as_ptr()) };
         live(u.go, !s.busy);
     });
 }
@@ -535,7 +537,7 @@ fn ask_github() {
                 unsafe {
                     gtk_combo_box_text_remove_all(u.combo);
                     for x in &list {
-                        let t = format!("{}{}", x.name, if x.private { "" } else { PUBLIC });
+                        let t = format!("{}{}", x.name, if x.private { "" } else { tr(PUBLIC) });
                         gtk_combo_box_text_append(u.combo, std::ptr::null(), cstr(&t).as_ptr());
                     }
                 }
@@ -561,7 +563,7 @@ fn log_in() {
         s.logging_in = true;
         s.status.clear(); // "log in first"
         s.code.clear();
-        s.news = "Asking GitHub for a code\u{2026}".into();
+        s.news = tr("Asking GitHub for a code\u{2026}").into();
     });
     let stop = STOP.with(|s| Arc::clone(&s.borrow()));
     std::thread::spawn(move || {
@@ -577,7 +579,7 @@ fn log_in() {
         let gh = match kb_github::tool(&r, &share) {
             Some(g) => g,
             None => {
-                later(|s| s.news = "Getting GitHub's own tool (13 MB)\u{2026}".into());
+                later(|s| s.news = tr("Getting GitHub's own tool (13 MB)\u{2026}").into());
                 match kb_github::get_tool(&r, &share) {
                     Ok(g) => g,
                     Err(e) => return failed(e),
@@ -588,7 +590,7 @@ fn log_in() {
             let c = c.to_string();
             later(move |s| {
                 s.code = c;
-                s.news = "GitHub's page opens in the browser. Log in there and type the code.".into();
+                s.news = tr("GitHub's page opens in the browser. Log in there and type the code.").into();
             });
             if open {
                 let _ = std::process::Command::new(crate::ui_util::OPEN).arg(kb_github::DEVICE_URL).spawn();
@@ -620,10 +622,10 @@ fn plan() -> Result<Plan, String> {
     }
     if on(u.pick) {
         let repo = entry(unsafe { gtk_bin_get_child(u.combo) });
-        let repo = repo.strip_suffix(PUBLIC).unwrap_or(&repo).to_string();
-        return if repo.is_empty() { Err("Pick a repository, or type its address.".into()) } else { Ok(Plan::Pick { dir, repo }) };
+        let repo = repo.strip_suffix(tr(PUBLIC)).unwrap_or(&repo).to_string();
+        return if repo.is_empty() { Err(tr("Pick a repository, or type its address.").into()) } else { Ok(Plan::Pick { dir, repo }) };
     }
-    let owner = login.ok_or("Log in to GitHub first, or pick \u{201c}On this computer only\u{201d}.")?;
+    let owner = login.ok_or(tr("Log in to GitHub first, or pick \u{201c}On this computer only\u{201d}."))?;
     Ok(Plan::New { dir, name: kb_github::repo_name(&entry(u.name))?, owner })
 }
 
@@ -646,7 +648,7 @@ fn go_clicked(ok: u8) {
     set(|s| {
         s.busy = true;
         s.bad = false;
-        s.status = "Working on it\u{2026}".into();
+        s.status = tr("Working on it\u{2026}").into();
     });
     std::thread::spawn(move || {
         let out = work(&plan, gh.as_deref().filter(|_| login), ok);
@@ -749,13 +751,13 @@ impl WriterRow {
             let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
             crate::ui_util::ffi::gtk_widget_set_margin_start(row, 26);
             let (who, model) = (gtk_combo_box_text_new(), gtk_combo_box_text_new());
-            gtk_widget_set_tooltip_text(who, cstr(if tidy { TIDY_WHO_TIP } else { WHO_TIP }).as_ptr());
-            for w in [crate::ui_util::label_left(if tidy { "Tidied by:" } else { "Written by:" }), who, model] {
+            gtk_widget_set_tooltip_text(who, cstr(tr(if tidy { TIDY_WHO_TIP } else { WHO_TIP })).as_ptr());
+            for w in [crate::ui_util::label_left(if tidy { tr("Tidied by:") } else { tr("Written by:") }), who, model] {
                 gtk_box_pack_start(row, w, 0, 0, 0);
             }
             let big = if tidy { gtk_combo_box_text_new() } else { std::ptr::null_mut() };
             if tidy {
-                gtk_box_pack_start(row, crate::ui_util::label_left("on Sunday:"), 0, 0, 0);
+                gtk_box_pack_start(row, crate::ui_util::label_left(tr("on Sunday:")), 0, 0, 0);
                 gtk_box_pack_start(row, big, 0, 0, 0);
             }
             let me = Self { row, who, model, big };
@@ -785,7 +787,7 @@ impl WriterRow {
         let mut all: Vec<(String, String)> = writers().iter().map(|w| (w.id(), w.label())).collect();
         if !all.iter().any(|(id, _)| *id == now.id()) {
             // removed since: said, not changed behind the user's back
-            all.push((now.id(), format!("{}: not there any more", now.label())));
+            all.push((now.id(), trf(format!("{}: not there any more", now.label()))));
         }
         unsafe {
             gtk_combo_box_text_remove_all(self.who);
@@ -825,7 +827,7 @@ impl WriterRow {
         unsafe {
             gtk_combo_box_text_remove_all(combo);
             for (id, text) in &list {
-                gtk_combo_box_text_append(combo, cstr(id).as_ptr(), cstr(text).as_ptr());
+                gtk_combo_box_text_append(combo, cstr(id).as_ptr(), cstr(&trf(text)).as_ptr());
             }
             gtk_combo_box_set_active_id(combo, cstr(now).as_ptr());
         }
@@ -881,13 +883,13 @@ fn models_of(w: &Writer, tidy: bool) -> Vec<(String, String)> {
                 }
             });
         }
-        let own = ("auto".to_string(), "Antigravity's own choice".to_string());
+        let own = ("auto".to_string(), tr("Antigravity's own choice").to_string());
         return std::iter::once(own).chain(kept.clone().unwrap_or_default()).collect();
     }
     let d = AccountDirs::real();
     let home = if w.account.is_empty() { d.codex_default_dir.clone() } else { d.codex_accounts.join(&w.account).join("home") };
     let rows = tabit_server::usage::codex_models_in(&home);
-    std::iter::once(("auto".to_string(), "Codex's own choice".to_string())).chain(names(rows)).collect()
+    std::iter::once(("auto".to_string(), tr("Codex's own choice").to_string())).chain(names(rows)).collect()
 }
 
 /// The notes' switches for the settings sheet in Chat: what is set, and what
@@ -923,7 +925,7 @@ fn hook_note() -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let cmds = v.get("hooks")?.get("SessionEnd")?.to_string().to_lowercase();
     ["kb_", "knowledge"].iter().any(|w| cmds.contains(w)).then(|| {
-        "Your Claude has a hook of your own that writes notes when a session ends (SessionEnd in ~/.claude/settings.json). Use one of the two, or notes come twice.".to_string()
+        tr("Your Claude has a hook of your own that writes notes when a session ends (SessionEnd in ~/.claude/settings.json). Use one of the two, or notes come twice.").to_string()
     })
 }
 
@@ -947,16 +949,16 @@ pub fn panel(settings: &serde_json::Map<String, serde_json::Value>) -> (Vec<*mut
     let flag = |k: &str| settings.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     unsafe {
         let intro = hint(
-            "A folder of small notes that you and your AI tabs keep: causes found, decisions, how things are set up. tabit shows it like a \
-             small wiki of your own, with links, search and a map. The notes are plain Markdown files; Obsidian opens them too.",
+            tr("A folder of small notes that you and your AI tabs keep: causes found, decisions, how things are set up. tabit shows it like a \
+             small wiki of your own, with links, search and a map. The notes are plain Markdown files; Obsidian opens them too."),
             64,
         );
         let state = label_left("");
         uf::gtk_label_set_line_wrap(state, 1);
         uf::gtk_label_set_max_width_chars(state, 60);
         let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let setup = gtk_button_new_with_label(cstr("Set up\u{2026}").as_ptr());
-        let open_b = gtk_button_new_with_label(cstr("Open my notes").as_ptr());
+        let setup = gtk_button_new_with_label(cstr(tr("Set up\u{2026}")).as_ptr());
+        let open_b = gtk_button_new_with_label(cstr(tr("Open my notes")).as_ptr());
         gtk_box_pack_start(row, setup, 0, 0, 0);
         gtk_box_pack_start(row, open_b, 0, 0, 0);
         connect_void(setup, "clicked", open);
@@ -968,16 +970,16 @@ pub fn panel(settings: &serde_json::Map<String, serde_json::Value>) -> (Vec<*mut
             c
         };
         let show = tick(
-            "Show my notes in tabit",
-            "A Knowledge\u{2026} button under the tab list opens them in the browser on this computer. On the phone they show too, when Remote is on and \
-             \u{201c}Allow opening files\u{201d} is ticked there.",
+            tr("Show my notes in tabit"),
+            tr("A Knowledge\u{2026} button under the tab list opens them in the browser on this computer. On the phone they show too, when Remote is on and \
+             \u{201c}Allow opening files\u{201d} is ticked there."),
             flag("kb_on"),
         );
-        let ai = tick(AI_LABEL, AI_TIP, flag("kb_ai"));
+        let ai = tick(tr(AI_LABEL), tr(AI_TIP), flag("kb_ai"));
         // the note keeper works for notes that are shown
         connect_void(show, "toggled", move || gtk_widget_set_sensitive(ai, gtk_toggle_button_get_active(show)));
         let writer = WriterRow::new(settings, false);
-        let tidy = tick(TIDY_LABEL, TIDY_TIP, flag("kb_tidy"));
+        let tidy = tick(tr(TIDY_LABEL), tr(TIDY_TIP), flag("kb_tidy"));
         let tidier = WriterRow::new(settings, true);
         let mut list = vec![intro, state, row, show, ai, writer.row, tidy, tidier.row];
         if let Some(h) = hook_note() {
@@ -1004,15 +1006,15 @@ fn refresh_panel() {
     let dir = kb::folder(&s);
     let flag = |k: &str| c_int::from(s.get(k).and_then(|v| v.as_bool()).unwrap_or(false));
     let text = if !ready {
-        "Not set up yet.".to_string()
+        tr("Not set up yet.").to_string()
     } else if !dir.is_dir() {
-        format!("The folder {} is not there any more.", short(&dir))
+        trf(format!("The folder {} is not there any more.", short(&dir)))
     } else {
         format!("{} \u{b7} {}", short(&dir), describe(&dir))
     };
     unsafe {
         gtk_label_set_text(p.state, cstr(&text).as_ptr());
-        crate::ui_util::ffi::gtk_button_set_label(p.setup, cstr(if ready { "Change\u{2026}" } else { "Set up\u{2026}" }).as_ptr());
+        crate::ui_util::ffi::gtk_button_set_label(p.setup, cstr(if ready { tr("Change\u{2026}") } else { tr("Set up\u{2026}") }).as_ptr());
         gtk_widget_set_visible(p.open, 1);
         gtk_widget_set_sensitive(p.open, c_int::from(flag("kb_on") != 0 && dir.is_dir()));
         for w in [p.show, p.writer.row] {

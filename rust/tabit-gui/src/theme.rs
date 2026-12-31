@@ -283,6 +283,13 @@ pub fn group_label(color: &str, custom_names: Option<&Value>) -> String {
     }
 }
 
+/// The same for the eye: a colour without a name of its own says which one it
+/// is in the language that was picked. Not for what the pages and the AIs get.
+pub fn group_shown(color: &str, custom_names: Option<&Value>) -> String {
+    let (name, plain) = (group_label(color, custom_names), group_label(color, None));
+    if name == plain { tabit_core::lang::trf(plain) } else { name }
+}
+
 fn parse_rgb_hex(hx: &str) -> (u8, u8, u8) {
     if hx.len() == 7 && hx.starts_with('#') {
         let r = u8::from_str_radix(&hx[1..3], 16).unwrap_or(180);

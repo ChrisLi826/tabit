@@ -34,7 +34,7 @@ if (a !== -0 && a !== 0) { console.error("a", a); process.exit(1); }
 if (b !== -(5000 % 1600)) { console.error("b", b); process.exit(1); }
 console.log("ok");
 """
-        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        out = subprocess.run(["node", "-e", "const T = (s) => s;\n" + script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
 

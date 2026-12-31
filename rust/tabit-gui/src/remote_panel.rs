@@ -16,6 +16,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{config_dir, save_settings};
 use tabit_server::tailscale::{self, Panel, SystemRunner};
 use tabit_vte::events::{connect_void, idle_add};
@@ -60,7 +61,7 @@ pub struct StatusView {
 
 pub fn status_view(panel: &Panel, note: &str) -> StatusView {
     let st = &panel.state;
-    let mut lines = vec![format!("Tailscale: {}", st.text)];
+    let mut lines = vec![trf(format!("Tailscale: {}", st.text))];
     lines.extend(st.notes.iter().cloned());
     if let Some(e) = panel.error.as_ref().filter(|e| **e != st.text) {
         lines.push(e.clone());
@@ -70,7 +71,7 @@ pub fn status_view(panel: &Panel, note: &str) -> StatusView {
     }
     StatusView {
         text: lines.join("\n"),
-        onoff_label: if st.state == "off" { "Turn on" } else { "Turn off" },
+        onoff_label: if st.state == "off" { tr("Turn on") } else { tr("Turn off") },
         onoff_visible: matches!(st.state.as_str(), "ok" | "offline" | "starting" | "off"),
         restart_visible: st.state != "missing",
     }
@@ -79,8 +80,8 @@ pub fn status_view(panel: &Panel, note: &str) -> StatusView {
 /// The account line (Python `ts_show`).
 pub fn account_text(current: Option<&str>, note: &str) -> String {
     let head = match current {
-        Some(c) => format!("Tailscale account: {c}"),
-        None => "Tailscale: not logged in here".to_string(),
+        Some(c) => trf(format!("Tailscale account: {c}")),
+        None => tr("Tailscale: not logged in here").to_string(),
     };
     if note.is_empty() {
         head
@@ -218,7 +219,7 @@ impl Shared {
         if self.alive.load(Ordering::Acquire) {
             let w = self.w;
             unsafe {
-                gtk_label_set_text(p(w.status), cstr(&format!("Tailscale: {doing}")).as_ptr());
+                gtk_label_set_text(p(w.status), cstr(&trf(format!("Tailscale: {doing}"))).as_ptr());
                 for b in [w.onoff, w.restart, w.again] {
                     gtk_widget_set_sensitive(p(b), 0);
                 }
@@ -235,7 +236,7 @@ impl Shared {
                 act()
             };
             let ok = res.is_ok();
-            let note = res.err().map(|e| format!("failed: {e}")).unwrap_or_default();
+            let note = res.err().map(|e| trf(format!("failed: {e}"))).unwrap_or_default();
             me.busy.store(false, Ordering::Release);
             idle_add(move || after(ok));
             me.check(&[0, 3, 6], note);
@@ -272,7 +273,7 @@ fn show_switch_menu(sh: &Shared, others: &[String]) {
         connect_void(mi, "activate", move || {
             let a2 = a.clone();
             // Remote lets in the new account once it starts again
-            s.run(&format!("switching to {a}\u{2026}"), true, move || account_cmd(&["tailscale", "switch", &a2]), |_| {
+            s.run(&trf(format!("switching to {a}\u{2026}")), true, move || account_cmd(&["tailscale", "switch", &a2]), |_| {
                 crate::remote_setup::restart_remote()
             });
         });
@@ -280,7 +281,7 @@ fn show_switch_menu(sh: &Shared, others: &[String]) {
     if !others.is_empty() {
         unsafe { gtk_menu_shell_append(menu, gtk_separator_menu_item_new()) };
     }
-    let more = unsafe { gtk_menu_item_new_with_label(cstr("Log in with another account\u{2026}").as_ptr()) };
+    let more = unsafe { gtk_menu_item_new_with_label(cstr(tr("Log in with another account\u{2026}")).as_ptr()) };
     unsafe { gtk_menu_shell_append(menu, more) };
     let s = sh.clone();
     connect_void(more, "activate", move || {
@@ -288,12 +289,12 @@ fn show_switch_menu(sh: &Shared, others: &[String]) {
             unsafe {
                 gtk_label_set_text(
                     p(s.w.acct),
-                    cstr("Tailscale: log in with the other account in the browser page that opens\u{2026}").as_ptr(),
+                    cstr(tr("Tailscale: log in with the other account in the browser page that opens\u{2026}")).as_ptr(),
                 );
             }
         }
         s.run(
-            "logging in\u{2026}",
+            tr("logging in\u{2026}"),
             false,
             move || {
                 let askpass = tailscale::askpass_path();
@@ -338,18 +339,18 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
     let col = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 8) };
     let row1 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let status = unsafe { gtk_label_new(cstr("Tailscale: \u{2026}").as_ptr()) };
-    let onoff = unsafe { gtk_button_new_with_label(cstr("Turn off").as_ptr()) };
-    let restart = unsafe { gtk_button_new_with_label(cstr("Restart").as_ptr()) };
+    let onoff = unsafe { gtk_button_new_with_label(cstr(tr("Turn off")).as_ptr()) };
+    let restart = unsafe { gtk_button_new_with_label(cstr(tr("Restart")).as_ptr()) };
     let again = unsafe { gtk_button_new_with_label(cstr("\u{21bb}").as_ptr()) };
     let row0 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-    let phone = unsafe { gtk_button_new_with_label(cstr("Connect a phone\u{2026}").as_ptr()) };
+    let phone = unsafe { gtk_button_new_with_label(cstr(tr("Connect a phone\u{2026}")).as_ptr()) };
     let row2 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-    let acct = unsafe { gtk_label_new(cstr("Tailscale account: \u{2026}").as_ptr()) };
-    let switch = unsafe { gtk_button_new_with_label(cstr("Switch account").as_ptr()) };
-    let logout = unsafe { gtk_button_new_with_label(cstr("Log out").as_ptr()) };
+    let acct = unsafe { gtk_label_new(cstr(tr("Tailscale account: \u{2026}")).as_ptr()) };
+    let switch = unsafe { gtk_button_new_with_label(cstr(tr("Switch account")).as_ptr()) };
+    let logout = unsafe { gtk_button_new_with_label(cstr(tr("Log out")).as_ptr()) };
     let row3 = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let link = unsafe { gtk_label_new(cstr("").as_ptr()) };
-    let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", "Copy the link");
+    let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", tr("Copy the link"));
     unsafe {
         use crate::ui_util::ffi as uf;
         for l in [status, acct, link] {
@@ -368,13 +369,13 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
         tabit_vte::gtk::add_class(phone, "suggested-action");
         gtk_widget_set_tooltip_text(
             phone,
-            cstr("Every step from here to tabit on your phone, with a code to scan: Tailscale here, the login, the app on the phone. Works at once, without Save.").as_ptr(),
+            cstr(tr("Every step from here to tabit on your phone, with a code to scan: Tailscale here, the login, the app on the phone. Works at once, without Save.")).as_ptr(),
         );
         gtk_box_pack_start(row0, phone, 0, 0, 0);
-        gtk_widget_set_tooltip_text(restart, cstr("Restart the Tailscale service on this computer. Asks for your password.").as_ptr());
-        gtk_widget_set_tooltip_text(again, cstr("Check again").as_ptr());
-        gtk_widget_set_tooltip_text(switch, cstr("Use another Tailscale account on this computer. Remote then lets in that one.").as_ptr());
-        gtk_widget_set_tooltip_text(logout, cstr("Log this computer out of Tailscale.").as_ptr());
+        gtk_widget_set_tooltip_text(restart, cstr(tr("Restart the Tailscale service on this computer. Asks for your password.")).as_ptr());
+        gtk_widget_set_tooltip_text(again, cstr(tr("Check again")).as_ptr());
+        gtk_widget_set_tooltip_text(switch, cstr(tr("Use another Tailscale account on this computer. Remote then lets in that one.")).as_ptr());
+        gtk_widget_set_tooltip_text(logout, cstr(tr("Log this computer out of Tailscale.")).as_ptr());
         gtk_box_pack_start(row1, status, 1, 1, 0);
         for b in [onoff, restart, again] {
             gtk_box_pack_start(row1, b, 0, 0, 0);
@@ -423,7 +424,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
     let s2 = sh.clone();
     connect_void(restart, "clicked", move || {
         s2.run(
-            "restarting\u{2026} (it may ask for your password)",
+            tr("restarting\u{2026} (it may ask for your password)"),
             true,
             || tailscale::restart(&SystemRunner, tailscale::askpass_path().as_deref()),
             |ok| {
@@ -438,7 +439,7 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
         let state = s3.now.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
         if state == "off" {
             s3.run(
-                "turning on\u{2026}",
+                tr("turning on\u{2026}"),
                 true,
                 || tailscale::up(&SystemRunner, tailscale::askpass_path().as_deref()),
                 |ok| {
@@ -452,15 +453,15 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
         }
         if !crate::ui_util::confirm(
             p(s3.w.dlg),
-            "Turn Tailscale off",
+            tr("Turn Tailscale off"),
             "Turn Tailscale off on this computer?\nRemote stops working, and so does anything that reaches this computer \
              through Tailscale (an exit node too), until you turn it on here again.",
-            "Turn off",
+            tr("Turn off"),
         ) {
             return;
         }
         s3.run(
-            "turning off\u{2026}",
+            tr("turning off\u{2026}"),
             true,
             || account_cmd(&["tailscale", "down"]),
             |ok| {
@@ -476,11 +477,11 @@ pub fn build(page: *mut c_void, dlg: *mut c_void, rem_check: *mut c_void, send_c
     connect_void(logout, "clicked", move || {
         if crate::ui_util::confirm(
             p(s4.w.dlg),
-            "Log out",
+            tr("Log out"),
             "Log this computer out of Tailscale?\nRemote stops working until it logs in again. With Remote on, tabit then asks to log in, with any account.",
-            "Log out",
+            tr("Log out"),
         ) {
-            s4.run("logging out\u{2026}", true, || account_cmd(&["tailscale", "logout"]), |_| crate::remote_setup::restart_remote());
+            s4.run(tr("logging out\u{2026}"), true, || account_cmd(&["tailscale", "logout"]), |_| crate::remote_setup::restart_remote());
         }
     });
     connect_void(switch, "clicked", move || {
@@ -524,9 +525,9 @@ pub fn after_setup(declined: bool, why: &str) {
         tick_remote(false);
     }
     let note = if declined {
-        "Setup declined: Remote is off. Connect a phone\u{2026} asks again.".to_string()
+        tr("Setup declined: Remote is off. Connect a phone\u{2026} asks again.").to_string()
     } else if !why.is_empty() {
-        format!("Setup stopped: {why}")
+        trf(format!("Setup stopped: {why}"))
     } else {
         String::new()
     };
@@ -566,10 +567,10 @@ pub fn refresh_note() {
         let v = app.phone_view();
         let online = v.state == "online";
         let detail = match &v.pending {
-            Some((what, _)) if !online => format!("Setup waits for you: {what} (Connect a phone\u{2026} has the page)"),
+            Some((what, _)) if !online => trf(format!("Setup waits for you: {what} (Connect a phone\u{2026} has the page)")),
             _ => v.detail,
         };
-        let text = crate::remote_setup::settings_note(&detail, tailscale::installed(&SystemRunner), online);
+        let text = trf(crate::remote_setup::settings_note(&detail, tailscale::installed(&SystemRunner), online));
         if let Some(s) = open_rows() {
             unsafe { gtk_label_set_text(p(s.w.note), cstr(&text).as_ptr()) };
         }
@@ -588,9 +589,9 @@ pub fn close(alive: &Arc<AtomicBool>) {
 fn link_markup(url: &str, needs_login: bool) -> String {
     use crate::remote_setup::markup_escape as esc;
     if !url.is_empty() {
-        format!("Open it at <a href=\"{}\">{}</a>", esc(url), esc(url))
+        trf(format!("Open it at <a href=\"{}\">{}</a>", esc(url), esc(url)))
     } else if needs_login {
-        esc("Not logged in: use Switch account \u{2192} Log in with another account\u{2026}")
+        esc(tr("Not logged in: use Switch account \u{2192} Log in with another account\u{2026}"))
     } else {
         String::new()
     }

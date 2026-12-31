@@ -460,7 +460,7 @@
   #atlist .ctag { flex: none; font-size: calc(11px * var(--fs, 1)); padding: 1px 7px; border-radius: 99px; background: #ffffff14; color: var(--dim); }
   #atlist .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #row { display: flex; gap: 6px; align-items: flex-end; position: relative; }
-  #row.drop::after { content: "Drop to attach"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  #row.drop::after { content: var(--t-drop, "Drop to attach"); position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     border: 2px dashed var(--blue); border-radius: 22px; background: var(--bg); color: var(--blue); font-size: calc(15px * var(--fs, 1)); pointer-events: none; }
   #ghost { position: absolute; display: flex; align-items: baseline; gap: 8px; color: var(--dim); font-size: calc(16px * var(--fs, 1)); cursor: pointer; }
   #ghost[hidden] { display: none; }
@@ -541,7 +541,7 @@
   #sheet .sgrp > .dim { display: flex; align-items: center; font-size: calc(13px * var(--fs, 1)); }
   #sheet .sgrp > :empty { display: none; }
   #sheet .sgrp #supinfo > * { margin: 4px 0; }
-  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; }
+  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; text-wrap: balance; }
   #sheet .sgrp .pathline label.check { flex: none; }
   #sheet .sgrp #supchan { flex: 0 1 72%; min-width: 0; }
   #sheet .sgrp .acct i { display: block; font-style: normal; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
@@ -2599,6 +2599,11 @@ if (!/^#[cgdp]/.test(location.hash) || innerWidth >= 900) window.firstList = fet
 
 <script src="settings.js"></script>
 <script>
+const T = tabitLang.T;                       // each text goes through it where it is shown
+tabitLang.page();
+document.documentElement.style.setProperty("--t-drop", JSON.stringify(T("Drop to attach")));      // the style sheet shows it
+const { groupName } = tabitLang;
+const LOC = tabitLang.chinese() ? "zh-TW" : undefined;      // how a date is written
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2643,8 +2648,8 @@ function picker(host, r) {
     const roll = (list) => { pick.emoji = any(list); };
     let useLogo = !!wp8LogoKey(pick.emoji);
     host.innerHTML = `<div class="pk"><div id="pk-prev" class="m-pk-prev"></div>
-      <div class="pk-mode"><button type="button" data-mode="text">No logo</button><button type="button" data-mode="logo">Flat logo</button></div>
-      <div class="pk-tabs">${WP8_LOGO_CATS.map(([name]) => `<button type="button" data-c="${name}">${name}</button>`).join("")}</div>
+      <div class="pk-mode"><button type="button" data-mode="text">${T("No logo")}</button><button type="button" data-mode="logo">${T("Flat logo")}</button></div>
+      <div class="pk-tabs">${WP8_LOGO_CATS.map(([name]) => `<button type="button" data-c="${name}">${T(name)}</button>`).join("")}</div>
       <div class="pk-animals"></div>
       <div class="pk-hues"></div></div>`;
     let cat = (WP8_LOGO_CATS.find(([, list]) => list.includes(wp8LogoKey(pick.emoji))) || WP8_LOGO_CATS[0])[0];
@@ -2659,14 +2664,14 @@ function picker(host, r) {
       host.querySelectorAll("[data-c]").forEach((b) => b.classList.toggle("on", b.dataset.c === cat));
       host.querySelector(".pk-animals").innerHTML = useLogo
         ? WP8_LOGO_CATS.find(([name]) => name === cat)[1]
-          .map((e) => `<button type="button" data-e="${e}" title="${esc(WP8_LOGO_NAMES[e] || "Icon")}">${WP8_LOGOS[e]}</button>`).join("")
+          .map((e) => `<button type="button" data-e="${e}" title="${esc(T(WP8_LOGO_NAMES[e] || "Icon"))}">${WP8_LOGOS[e]}</button>`).join("")
         : "";
       const prev = host.querySelector("#pk-prev");
       const prevSvg = useLogo ? wp8LogoSvg(pick.emoji) : "";
       prev.innerHTML = prevSvg || esc(tileBadgeText(r.title || "CH"));
       host.querySelector(".pk-hues").innerHTML =
-        (useLogo ? `<button type="button" data-roll title="Pick a random icon">${WP8_SHUFFLE_SVG}</button>` : "") +
-        WP8_PICK_COLORS.map((c) => `<button type="button" data-h="${c.hue}" style="background:${c.hex}" title="${c.name} (tap again for auto)"></button>`).join("");
+        (useLogo ? `<button type="button" data-roll title="${T("Pick a random icon")}">${WP8_SHUFFLE_SVG}</button>` : "") +
+        WP8_PICK_COLORS.map((c) => `<button type="button" data-h="${c.hue}" style="background:${c.hex}" title="${T(`${c.name} (tap again for auto)`)}"></button>`).join("");
       host.querySelectorAll("[data-e]").forEach((b) => b.classList.toggle("on", b.dataset.e === curKey));
       host.querySelectorAll("[data-h]").forEach((b) => b.classList.toggle("on", +b.dataset.h === pick.hue));
     };
@@ -2697,7 +2702,7 @@ function picker(host, r) {
   };
   if (r.roll) roll(PICK.flatMap(([, list]) => list));
   host.innerHTML = `<div class="pk"><div class="av big" id="pk-prev"></div>
-    <div class="pk-tabs">${PICK.map(([name]) => `<button type="button" data-c="${name}">${name}</button>`).join("")}</div>
+    <div class="pk-tabs">${PICK.map(([name]) => `<button type="button" data-c="${name}">${T(name)}</button>`).join("")}</div>
     <div class="pk-animals"></div>
     <div class="pk-hues"></div></div>`;
   let cat = (PICK.find(([, list]) => list.includes(untone(pick.emoji))) || PICK[0])[0];      // the shelf of the picture it has now
@@ -2709,8 +2714,8 @@ function picker(host, r) {
     const f = face(Object.assign({}, r, pick));
     const prev = host.querySelector("#pk-prev"); prev.innerHTML = emo(f);
     const person = PEOPLE.includes(untone(f.e));
-    host.querySelector(".pk-hues").innerHTML = `<button type="button" data-roll title="roll a new one">🎲</button>` + (person
-      ? (canTone(f.e) ? TONES.map((t) => `<button type="button" data-t="${t}" title="skin tone">${toned(f.e, t)}</button>`).join("") : "")
+    host.querySelector(".pk-hues").innerHTML = `<button type="button" data-roll title="${T("roll a new one")}">🎲</button>` + (person
+      ? (canTone(f.e) ? TONES.map((t) => `<button type="button" data-t="${t}" title="${T("skin tone")}">${toned(f.e, t)}</button>`).join("") : "")
       : HUES.map((h) => `<button type="button" data-h="${h}">${emo({ e: f.e, f: `hue-rotate(${h}deg)` })}</button>`).join(""));
     host.querySelectorAll("[data-e]").forEach((b) => b.classList.toggle("on", b.dataset.e === untone(pick.emoji)));
     host.querySelectorAll("[data-t]").forEach((b) => b.classList.toggle("on", b.dataset.t === toneOf(pick.emoji)));
@@ -2752,11 +2757,11 @@ function groupColorHex(c) {
 const modelShort = (id) => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id || ""); return m ? `${m[1]} ${m[2]}${m[3] ? "." + m[3] : ""}` : (id || ""); };
 // the login and the model a chat uses, as one small badge
 const usingBadge = (r) => {
-  const model = (r.tab ? modelShort(r.tab.model) : (r.model || "default")) + ((r.tab ? r.tab.effort : r.effort) ? " " + (r.tab ? r.tab.effort : r.effort) : "");
-  const who = r.tab && AI_NAMES[r.tab.cli] ? [AI_NAMES[r.tab.cli], r.account].filter(Boolean).join(" · ") : r.account || "Default";
+  const model = (r.tab ? modelShort(r.tab.model) : (r.model || T("default"))) + ((r.tab ? r.tab.effort : r.effort) ? " " + (r.tab ? r.tab.effort : r.effort) : "");
+  const who = r.tab && AI_NAMES[r.tab.cli] ? [AI_NAMES[r.tab.cli], r.account].filter(Boolean).join(" · ") : r.account || T("Default");
   return `<span class="badge">${esc([who, model].filter(Boolean).join(" · "))}</span>`;
 };
-const groupBadge = (tab) => tab && tab.group ? `<span class="badge"><i class="gdot" style="background:${groupColorHex(tab.color) || "var(--dim)"}"></i>${esc(tab.group)}</span>` : "";
+const groupBadge = (tab) => tab && tab.group ? `<span class="badge"><i class="gdot" style="background:${groupColorHex(tab.color) || "var(--dim)"}"></i>${esc(groupName(tab.group))}</span>` : "";
 const base = (k) => (k === "groups" ? "api/chat-groups" : "api/chats");
 // the user's other computers with a tabit (api/computers). A chat there has the
 // computer's name in front of its id ("macbook-air~3f2a"), and so has its tab:
@@ -2849,7 +2854,7 @@ function md(text) {
     if (i % 4 === 1 || i % 4 === 2) return;
     if (i % 4 === 3) {
       const pad = parts[i - 2], body = part.replace(/\n$/, "").split("\n").map((l) => l.startsWith(pad) ? l.slice(pad.length) : l.trimStart()).join("\n");
-      out.push(`<div class="code"><pre><code>${hl(body, parts[i - 1])}</code></pre><button type="button" class="cp" title="copy the block" aria-label="copy the block">${METRO_ICONS.copy}</button></div>`); return;
+      out.push(`<div class="code"><pre><code>${hl(body, parts[i - 1])}</code></pre><button type="button" class="cp" title="${T("copy the block")}" aria-label="${T("copy the block")}">${METRO_ICONS.copy}</button></div>`); return;
     }
     let list = null, para = [];
     const endPara = () => { if (para.length) out.push(`<p>${para.join("<br>")}</p>`); para = []; };
@@ -2909,11 +2914,11 @@ let cfg = null;                 // {accounts, modes, models}
 let kind = "chats";             // list tab
 let cur = null;                 // {kind: "chats"|"groups", id, es, lastSeq, pending:Set, tools:Map, members, first}
 let listTimer = null;
-const timeAgo = (t) => { const s = Date.now() / 1000 - t; return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d"; };
+const timeAgo = (t) => { const s = Date.now() / 1000 - t; return s < 60 ? T("now") : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d"; };
 const wide = matchMedia("(min-width: 900px)");
 const tilde = (p) => p.replace(/^\/(home|Users)\/[^/]+/, "~");
 const MODE_NAME = { ask: "Ask each time", edits: "Accept edits", plan: "Plan first", bypass: "Bypass (no questions)" };
-const status = (msg, bad) => { const s = $("status"); s.textContent = msg || ""; s.className = bad ? "err" : ""; };
+const status = (msg, bad) => { const s = $("status"); s.textContent = T(msg || ""); s.className = bad ? "err" : ""; };
 
 // --- the list ---------------------------------------------------------------
 // the state as a bubble on the picture: "" when idle
@@ -2923,7 +2928,7 @@ function bub(r) {
   const spin = `<span class="spin" style="animation-delay:-${Date.now() % 1600}ms">↻</span>`;
   const glyph = { working: "<i></i><i></i><i></i>", waiting: "?", ready: "✓", background: spin, exited: "×" }[st];
   // body, then the tail at its lower left, pointing down at the picture
-  return glyph ? `<span class="bub ${st}" title="${esc(st)}"><svg viewBox="0 0 30 26" aria-hidden="true"><path
+  return glyph ? `<span class="bub ${st}" title="${esc(T(st))}"><svg viewBox="0 0 30 26" aria-hidden="true"><path
     d="M7 1 H23 A6 6 0 0 1 29 7 V13 A6 6 0 0 1 23 19 H12 L5 25 L7 19 A6 6 0 0 1 1 13 V7 A6 6 0 0 1 7 1 Z"/></svg><b>${glyph}</b></span>` : "";
 }
 // the Metro look's state mark (the small square of the chat header's
@@ -2938,7 +2943,7 @@ function metroMark(r) {
 // [class, words] under a chat's name when it needs you; null otherwise: the
 // bubble on the picture says the state, and the last message shows here
 function stateLine(r) {
-  return r.asks || r.state === "waiting" ? ["st-wait", "needs your OK"] : null;
+  return r.asks || r.state === "waiting" ? ["st-wait", T("needs your OK")] : null;
 }
 // "Claude · Personal  5h ▬ 13% ↺9m  7d ▬ 36% ↺3d": a row per AI login the chats use
 const untilT = (t) => { const s = t - Date.now() / 1000; return s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < 86400 ? Math.round(s / 3600) + "h" : Math.round(s / 86400) + "d"; };
@@ -3091,22 +3096,22 @@ function buildAccountColors(own) {
 function labelAccounts(data, pc) {
   for (const a of (data && data.accounts) || []) {
     const k = useAt(pc, useKey("claude", a.name));
-    acctLabels.set(k, `Claude · ${a.label || a.name || "Default"}`);
+    acctLabels.set(k, `Claude · ${a.label || a.name || T("Default")}`);
   }
   for (const a of (data && data.codex_accounts) || []) {
     const k = useAt(pc, useKey("codex", a.name));
-    acctLabels.set(k, `Codex · ${a.label || a.name || "Default"}`);
+    acctLabels.set(k, `Codex · ${a.label || a.name || T("Default")}`);
   }
   for (const u of (data && data.usage) || []) {
     const k = useAt(pc, useKey(u.cli, u.account));
-    acctLabels.set(k, `${AI_NAMES[u.cli] || "Claude"} · ${u.label || u.account || "Default"}`);
+    acctLabels.set(k, `${AI_NAMES[u.cli] || "Claude"} · ${u.label || u.account || T("Default")}`);
   }
   for (const r of (data && data.chats) || []) {
     if (r.default) continue;
     const k = useAt(pc, chatUse(r));
     if (!acctLabels.has(k)) {
       const cli = (r.tab && r.tab.cli) || "claude";
-      acctLabels.set(k, `${AI_NAMES[cli] || "Claude"} · ${r.account || "Default"}`);
+      acctLabels.set(k, `${AI_NAMES[cli] || "Claude"} · ${r.account || T("Default")}`);
     }
   }
 }
@@ -3263,8 +3268,8 @@ function tileBadgeText(title) {
 // the ring with how many tasks run inside it; no count known: the dot
 function bgRingHtml(n) {
   return n > 0
-    ? `<span class="bg-spinner has-n" aria-label="${n} running in the background"><b>${n}</b></span>`
-    : '<span class="bg-spinner" aria-label="Background running"></span>';
+    ? `<span class="bg-spinner has-n" aria-label="${T(`${n} running in the background`)}"><b>${n}</b></span>`
+    : '<span class="bg-spinner" aria-label="' + T("Background running") + '"></span>';
 }
 // the tile's top right for background work: the ring, and the solid ✓
 // beside it while the reply is not seen yet
@@ -3275,7 +3280,7 @@ function bgCornerHtml(r) {
 // the foot: the tab's tabit group. The state shows in the top right: a
 // solid white mark when it needs you, a moving part while it runs
 function tileFootText(r, isGroup) {
-  return isGroup ? "" : (r.tab && r.tab.group) || "";
+  return isGroup ? "" : groupName((r.tab && r.tab.group) || "");
 }
 function metroTileHtml(r) {
   const isGroup = kind === "groups" || Array.isArray(r.members);
@@ -3287,7 +3292,7 @@ function metroTileHtml(r) {
         ? "asleep"
         : (r.state || "idle");
   const cli = isGroup
-    ? `GROUP · ${(r.members || []).length}`
+    ? `${T("GROUP")} · ${(r.members || []).length}`
     : (TILE_CLI[r.tab && r.tab.cli] || "CLAUDE");
   const bypass = !isGroup && r.mode === "bypass" ? '<span class="t-bypass">BYPASS</span>' : "";
   const right = st === "waiting"
@@ -3299,7 +3304,7 @@ function metroTileHtml(r) {
         : st === "background" || (st === "working" && +r.bg_count > 0)
           ? bgCornerHtml(r)
           : st === "asleep"
-            ? '<span class="t-time">SLEEP</span>'
+            ? '<span class="t-time">' + T("SLEEP") + '</span>'
             : `<span class="t-time">${timeAgo(r.updated)}</span>`;
   const sweep = st === "working" ? '<div class="wp-ring"></div>' : "";
   const qRaw = String(r.last_user || "").trim().replace(/(?:\/home\/[^/\s]+|~)\/\.local\/share\/tabit\/uploads\/[^\s]+/g, "[img]");
@@ -3322,8 +3327,8 @@ function metroTileHtml(r) {
     ? `<div class="t-q"><span class="q-tag">Q</span>${esc(qRaw)}</div>`
     : r.last
       ? `<div class="t-q">${esc(r.last)}</div>`
-      : `<div class="t-q t-empty">${st === "asleep" ? "Tap to wake · saved RAM" : st === "exited" ? "Session ended · Tap to restore" : "No messages yet"}</div>`;
-  const waitHtml = st === "waiting" ? `<div class="t-wait">Needs OK: ${esc(r.ask_text || "needs your OK")}</div>` : "";
+      : `<div class="t-q t-empty">${st === "asleep" ? T("Tap to wake · saved RAM") : st === "exited" ? T("Session ended · Tap to restore") : T("No messages yet")}</div>`;
+  const waitHtml = st === "waiting" ? `<div class="t-wait">${esc(T(`Needs OK: ${r.ask_text || "needs your OK"}`))}</div>` : "";
   const footTag = tileFootText(r, isGroup);
   const cls = ["card", "mtile", cur && cur.id === r.id ? "sel" : "", st === "working" ? "st-working" : "", st === "waiting" ? "wide" : "", st === "asleep" ? "st-asleep" : "", st === "exited" ? "st-exited" : ""]
     .filter(Boolean).join(" ");
@@ -3338,7 +3343,7 @@ function metroTileHtml(r) {
   return `<div class="${cls}" data-id="${esc(r.id)}" style="${style}" tabindex="0" role="link" aria-label="${esc(r.title)}">${sweep}` +
     `<div class="t-top">${logoHtml}<span class="t-title">${esc(r.title)}</span>${right}</div>` +
     `<div class="t-body">${qHtml}${waitHtml}</div>` +
-    `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="Settings" aria-label="Settings">⋯</button></div></div>` +
+    `<div class="t-foot"><div class="t-foot-left"><span class="t-state-tag">${esc(footTag)}</span>${bypass}</div><div class="t-tags">${cliHtml}<button type="button" class="more" data-more title="${T("Settings")}" aria-label="${T("Settings")}">⋯</button></div></div>` +
     `</div>`;
 }
 // the limits of one login: "5h ▬ 13% ↺9m"
@@ -3347,8 +3352,8 @@ function usageWins(u) {
   return (u.windows || []).map((w) => {
     const fresh = w.resets && w.resets < now;      // the window started again since this reading
     const pct = Math.max(0, Math.min(100, w.pct));
-    if (fresh) return `<span class="w" title="${esc(w.name)} limit: started again">${esc(w.name)} <span class="bar"><i style="width:0"></i></span> 0%</span>`;
-    return `<span class="w${pct >= 80 ? " hot" : pct >= 50 ? " mid" : ""}" title="${esc(w.name)} limit: ${pct}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}">${esc(w.name)} <span class="bar"><i style="width:${pct}%"></i></span> ${pct}%${w.resets ? " ↺" + untilT(w.resets) : ""}</span>`;
+    if (fresh) return `<span class="w" title="${T(`${esc(w.name)} limit: started again`)}">${esc(w.name)} <span class="bar"><i style="width:0"></i></span> 0%</span>`;
+    return `<span class="w${pct >= 80 ? " hot" : pct >= 50 ? " mid" : ""}" title="${T(`${esc(w.name)} limit: ${pct}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`)}">${esc(w.name)} <span class="bar"><i style="width:${pct}%"></i></span> ${pct}%${w.resets ? " ↺" + untilT(w.resets) : ""}</span>`;
   }).join("");
 }
 function usageHtml(list, counts, pc = "") {
@@ -3357,11 +3362,11 @@ function usageHtml(list, counts, pc = "") {
     const own = useKey(u.cli, u.account), k = useAt(pc, own);
     const ac = accountColor(own);
     // label: what the row is for when an AI has no logins of its own (Antigravity: one quota group)
-    const who = `<i class="u-swatch" aria-hidden="true"></i>${AI_NAMES[u.cli] || "Claude"} · ${esc(u.label || u.account || "Default")} <span class="n" title="${n} chat${n === 1 ? "" : "s"}">(${n})</span>`;
+    const who = `<i class="u-swatch" aria-hidden="true"></i>${AI_NAMES[u.cli] || "Claude"} · ${esc(u.label || u.account || T("Default"))} <span class="n" title="${T(`${n} chat${n === 1 ? "" : "s"}`)}">(${n})</span>`;
     const ws = usageWins(u), hasHot = / hot"/.test(ws);
     // the limits the row leaves out, in its tooltip
-    const more = (u.more || []).map((w) => `\n${w.name}: ${Math.max(0, Math.min(100, w.pct))}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`).join("");
-    return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. "}${u.ts ? "as of " + (timeAgo(u.ts) === "now" ? "now" : timeAgo(u.ts) + " ago") + ". " : ""}Right-click or hold to change color.${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">— shows after its next reply</span>'}</div>`;
+    const more = (u.more || []).map((w) => "\n" + T(`${w.name}: ${Math.max(0, Math.min(100, w.pct))}% used${w.resets ? ", starts again in " + untilT(w.resets) : ""}`)).join("");
+    return `<div class="u${only.has(k) ? " on" : ""}${hasHot ? " hot" : ""}" data-use="${esc(k)}" style="--ac:${ac}" role="button" title="${T((only.has(k) ? "its chats are shown: tap to drop them. " : "tap to show its chats. ") + (u.ts ? `as of ${Date.now() / 1000 - u.ts < 60 ? "now" : timeAgo(u.ts) + " ago"}. ` : "") + "Right-click or hold to change color.")}${esc(more)}"><span class="who">${who}</span>${ws || '<span class="w">' + T("— shows after its next reply") + '</span>'}</div>`;
   }).join("");
 }
 // Safari does not keep an animation of its own moving: it stands still while
@@ -3400,28 +3405,28 @@ function pcsHtml(own) {
     const n = pcAsks(rows);
     return `<button type="button" data-pc="${esc(id)}" class="${pcPick === id ? "on" : ""}${off ? " off" : ""}" aria-pressed="${pcPick === id}" title="${esc(name)}">${esc(name)}${n ? `<b>! ${n}</b>` : ""}</button>`;
   };
-  return chip("", "All", []) + chip(PC_HERE, pcs.me || "This computer", own) + pcs.computers.map((p) => chip(p.id, p.name, (p.on && p.data && p.data.chats) || [], !p.on)).join("");
+  return chip("", T("All"), []) + chip(PC_HERE, pcs.me || T("This computer"), own) + pcs.computers.map((p) => chip(p.id, p.name, (p.on && p.data && p.data.chats) || [], !p.on)).join("");
 }
 function pcHeadHtml(p, rows) {
-  const id = p ? p.id : PC_HERE, off = p && !p.on, seen = off ? timeAgo(p.seen) : "";
+  const id = p ? p.id : PC_HERE, off = p && !p.on, seen = off ? timeAgo(p.seen) + " ago" : "";
   const asks = off ? 0 : pcAsks(rows), news = off ? 0 : rows.filter((r) => r.state === "ready" || r.unseen).length;
-  const word = !p ? "this computer" : off ? `off · seen ${seen === "now" ? "just now" : seen + " ago"}` : p.note || (p.data ? "" : "…");
-  return `<div class="pchead" data-pc="${esc(id)}" role="button" tabindex="0" aria-expanded="${!pcFold.has(id)}" title="${pcFold.has(id) ? "tap to open" : "tap to fold"}">${PC_ICON(p ? p.os : "")}` +
-    `<span class="pc-n">${esc(p ? p.name : pcs.me || "This computer")}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}` +
-    `${p && p.on && pcDesk.get(id)?.ok ? `<button type="button" class="pc-d" data-desk="${esc(id)}" title="its desktop" aria-label="the desktop of ${esc(p.name)}">${PC_ICON("")}</button>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
+  const word = T(!p ? "this computer" : off ? `off · seen ${Date.now() / 1000 - p.seen < 60 ? "just now" : seen}` : p.note || (p.data ? "" : "…"));
+  return `<div class="pchead" data-pc="${esc(id)}" role="button" tabindex="0" aria-expanded="${!pcFold.has(id)}" title="${pcFold.has(id) ? T("tap to open") : T("tap to fold")}">${PC_ICON(p ? p.os : "")}` +
+    `<span class="pc-n">${esc(p ? p.name : pcs.me || T("This computer"))}</span><span class="pc-w">${esc(word)}</span>${asks ? `<b>! ${asks}</b>` : ""}${news ? `<b>✓ ${news}</b>` : ""}` +
+    `${p && p.on && pcDesk.get(id)?.ok ? `<button type="button" class="pc-d" data-desk="${esc(id)}" title="${T("its desktop")}" aria-label="${T(`the desktop of ${esc(p.name)}`)}">${PC_ICON("")}</button>` : ""}<span class="pc-f" aria-hidden="true">${pcFold.has(id) ? "▸" : "▾"}</span></div>`;
 }
 // whose usage bars show: those of the computer picked in the row of names, or
 // of each one that is on, under its name; a tap on the name folds them
 const useFold = new Set((() => { try { return JSON.parse(localStorage.getItem("usefold")) || []; } catch (_e) { return []; } })());
 function usageParts(data) {
-  const all = [{ id: PC_HERE, pc: "", name: pcs.me || "This computer", data }, ...pcShown().filter((p) => p.on && p.data).map((p) => ({ id: p.id, pc: p.id, name: p.name, data: p.data }))];
+  const all = [{ id: PC_HERE, pc: "", name: pcs.me || T("This computer"), data }, ...pcShown().filter((p) => p.on && p.data).map((p) => ({ id: p.id, pc: p.id, name: p.name, data: p.data }))];
   return all.filter((x) => (x.data.usage || []).length && (!pcPick || kind !== "chats" || pcPick === x.id));
 }
 function usagePartsHtml(parts) {
   const named = parts.some((x) => x.pc);
   return parts.map((x) => {
     const shut = named && useFold.has(x.id), rows = shut ? "" : usageHtml(x.data.usage, useCount(x.data.chats), x.pc);
-    return !named ? rows : `<div class="u-grp${shut ? " shut" : ""}" style="--n:${x.data.usage.length}"><div class="u-pc" data-usepc="${esc(x.id)}" role="button" tabindex="0" aria-expanded="${!shut}" title="${esc(x.name)}: ${shut ? "tap to show its usage" : "tap to fold its usage"}"><span>${esc(x.name)}</span><span aria-hidden="true">${shut ? "▸" : "▾"}</span></div>${shut ? "" : `<div class="u-row">${rows}</div>`}</div>`;
+    return !named ? rows : `<div class="u-grp${shut ? " shut" : ""}" style="--n:${x.data.usage.length}"><div class="u-pc" data-usepc="${esc(x.id)}" role="button" tabindex="0" aria-expanded="${!shut}" title="${esc(x.name)}: ${T(shut ? "tap to show its usage" : "tap to fold its usage")}"><span>${esc(x.name)}</span><span aria-hidden="true">${shut ? "▸" : "▾"}</span></div>${shut ? "" : `<div class="u-row">${rows}</div>`}</div>`;
   }).join("");
 }
 let lastCardsKey = "", lastPcsHtml = "", lastKeys = [], lastUsageHtml = "", lastTodayKey = "";
@@ -3440,7 +3445,7 @@ function renderList(data, keep = listScroll().scrollTop) {
   $("usage").classList.toggle("only", only.size > 0);
   // how many wait for you, in the browser tab's name
   const need = pcAsks([...(data.chats || []), ...pcs.computers.flatMap((p) => (p.on && p.data && p.data.chats) || [])]);
-  document.title = (need ? `(${need}) ` : "") + "tabit chat";
+  document.title = (need ? `(${need}) ` : "") + T("tabit chat");
   const q = $("q").value.trim().toLowerCase();
   const uses = new Map((data.chats || []).map((c) => [c.id, chatUse(c)]));
   const listed = (kind === "chats" ? data.chats : data.groups)       // the planner manager lives in the Planner
@@ -3459,22 +3464,22 @@ function renderList(data, keep = listScroll().scrollTop) {
     .filter((x) => !(q || only.size) || x.rows.length);
   const rows = parts ? parts.flatMap((x) => x.rows) : found(all);
   $("cards").classList.toggle("many", !!parts);
-  if ((q || only.size) && !rows.length) { lastCardsKey = ""; $("cards").innerHTML = '<div class="empty">Nothing found.</div>'; return; }
+  if ((q || only.size) && !rows.length) { lastCardsKey = ""; $("cards").innerHTML = '<div class="empty">' + T("Nothing found.") + '</div>'; return; }
   if (!rows.length && !parts) {
     lastCardsKey = "";
-    $("cards").innerHTML = `<div class="empty"><div class="big">${kind === "chats" ? "💬" : "👥"}</div>${kind === "chats" ? "No chats yet.<br>Tap ＋ to start one." : "No groups yet. A group puts several chats in one room.<br>Tap ＋ (you need two chats first)."}</div>`;
+    $("cards").innerHTML = `<div class="empty"><div class="big">${kind === "chats" ? "💬" : "👥"}</div>${kind === "chats" ? T("No chats yet.") + "<br>" + T("Tap ＋ to start one.") : T("No groups yet. A group puts several chats in one room.") + "<br>" + T("Tap ＋ (you need two chats first).")}</div>`;
     return;
   }
   const metro = document.body.classList.contains("metro");
   const cardHtml = (r0) => {
-    const r = pwFor(r0).length ? { ...r0, asks: (r0.asks || 0) + 1, ask_text: "a command asks for a password" } : r0;
+    const r = pwFor(r0).length ? { ...r0, asks: (r0.asks || 0) + 1, ask_text: T("a command asks for a password") } : r0;
     if (metro) return metroTileHtml(r);
     const badges = (kind === "chats" && r.mode === "bypass" ? '<span class="badge m-bypass">bypass</span>' : "") +
       (kind === "chats" ? groupBadge(r.tab) + usingBadge(r) : "");
     return `<div class="card${cur && cur.id === r.id ? " sel" : ""}" data-id="${esc(r.id)}" tabindex="0" role="link" aria-label="${esc(r.title)}">
       <div class="av ${avOf(r).cls}" style="${avOf(r).style}">${avOf(r).html}${bub(r)}</div>
       <div class="body">
-        <div class="top"><span class="t">${esc(r.title)}</span><span class="ago">${timeAgo(r.updated)}</span><button type="button" class="more" data-more title="Settings" aria-label="Settings">⋯</button></div>
+        <div class="top"><span class="t">${esc(r.title)}</span><span class="ago">${timeAgo(r.updated)}</span><button type="button" class="more" data-more title="${T("Settings")}" aria-label="${T("Settings")}">⋯</button></div>
         ${stateLine(r) ? `<div class="sub last ${stateLine(r)[0]}">${stateLine(r)[1]}</div>` : `<div class="sub last">${esc(r.last) || "&nbsp;"}</div>`}
         ${badges ? `<div class="meta">${badges}</div>` : ""}
       </div></div>`;
@@ -3543,9 +3548,9 @@ async function loadList() {
   try { data = await poll("api/chats", first); }
   catch (e) {
     if (e.status === 403) { location.replace("terminal"); return; }     // no chat without typing: the terminal view shows the tabs, and says why
-    if (cfg) { lostList = true; if (!cur) { $("conn").textContent = "Reconnecting…"; $("conn").style.display = "block"; } return; }     // one lost look keeps the list
+    if (cfg) { lostList = true; if (!cur) { $("conn").textContent = T("Reconnecting…"); $("conn").style.display = "block"; } return; }     // one lost look keeps the list
     lastCardsKey = "";
-    $("cards").innerHTML = `<div class="empty">${esc(e.message)}<br><br><a href="terminal">Open the terminal view</a></div>`; return;
+    $("cards").innerHTML = `<div class="empty">${esc(T(e.message))}<br><br><a href="terminal">${T("Open the terminal view")}</a></div>`; return;
   }
   if (lostList) { lostList = false; if (!cur) $("conn").style.display = "none"; }
   cfg = data;
@@ -3687,7 +3692,7 @@ function bell() {
   const on = bellOn();
   $("notify").innerHTML = on ? METRO_ICONS.bellOn : METRO_ICONS.bellOff;
   $("notify").classList.toggle("on", on);
-  $("notify").title = on ? "notifications on: tap to turn off" : "tell me when the AI is done";
+  $("notify").title = on ? T("notifications on: tap to turn off") : T("tell me when the AI is done");
 }
 function drawIcons() {
   const put = (icon, ...els) => els.forEach((el) => { if (el) el.innerHTML = METRO_ICONS[icon]; });
@@ -3706,7 +3711,7 @@ function lightIcon() {
   const on = lightOn();
   for (const id of ["lightbtn", "sb-light"]) {
     $(id).innerHTML = on ? METRO_ICONS.moon : METRO_ICONS.sun;
-    $(id).title = on ? "dark mode" : "light mode";
+    $(id).title = on ? T("dark mode") : T("light mode");
   }
 }
 function applyChatLight() {
@@ -3740,7 +3745,7 @@ $("stylebtn").onclick = $("sb-style").onclick = () => {
 function showList() {
   cur = null;
   $("list").classList.add("on"); $("talk").classList.remove("on");
-  $("title").textContent = "Chat"; $("back").hidden = true; $("pill").hidden = true; $("hav").hidden = true;
+  $("title").textContent = T("Chat"); $("back").hidden = true; $("pill").hidden = true; $("hav").hidden = true;
   $("more").hidden = true; $("add").hidden = false; $("nearby").hidden = !NEARBY_SHOWN; $("remote").hidden = false; $("stylebtn").hidden = false; $("lightbtn").hidden = false; $("setbtn").hidden = false; $("notify").hidden = true;
   loadList();
   clearInterval(listTimer);
@@ -3898,8 +3903,8 @@ deskCheck();
 fetch("api/kb/state").then((r) => { $("kbbtn").hidden = !r.ok; }, () => {});      // the notes (kb.html), when they are on
 $("deskbtn").onclick = (e) => { e.stopPropagation(); location.hash = "#d"; };      // not a Chats/Groups tab
 $("dk-back").onclick = toList;
-function deskSay(text, kind) { $("dk-msg").textContent = text || ""; $("dk-msg").className = text ? kind || "" : ""; }
-function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = text; $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
+function deskSay(text, kind) { $("dk-msg").textContent = T(text || ""); $("dk-msg").className = text ? kind || "" : ""; }
+function deskLive(text, dot) { $("dk-live").querySelector("span").textContent = T(text); $("dk-live").querySelector(".dot").className = "dot " + (dot || ""); }
 function deskSize(w, h) {
   if (!(w > 0 && h > 0) || (w === deskScr[0] && h === deskScr[1])) return;
   deskScr = [w, h]; $("dk-pic").style.aspectRatio = `${w} / ${h}`;
@@ -3908,7 +3913,7 @@ function deskSize(w, h) {
 // the IME key is blue while an input method is on. Text is pasted then, so only a hidden one needs a word
 function deskImeIs(ime) { deskIme = ime && !String(ime).startsWith("xkb:") ? String(ime) : ""; $("dk-ime").classList.toggle("on", !!deskIme); }
 function deskImeHint() {
-  const say = deskIme && !deskMac && deskPressed("dk-hide") ? "The desktop's input method is on: tap IME before you send a password." : "";
+  const say = deskIme && !deskMac && deskPressed("dk-hide") ? ("The desktop's input method is on: tap IME before you send a password.") : "";
   if (say || $("dk-msg").className === "ime") deskSay(say, "ime");
 }
 // a Mac copies with ⌘C, in its terminals too: ⌘ in the place of Ctrl, and no Ctrl+Shift
@@ -3942,7 +3947,7 @@ async function deskFar(pc, gen) {
 }
 async function openDesk(pc = "") {
   deskFrom = pc;
-  $("dk-name").textContent = pc ? (pcById(pc) || {}).name || pc : "Desktop";
+  $("dk-name").textContent = pc ? (pcById(pc) || {}).name || pc : T("Desktop");
   if (wide.matches) {                      // the list stays beside it
     if (!listTimer) listTimer = setInterval(() => { if (!document.hidden) loadList(); }, 5000);
     loadList();
@@ -3976,7 +3981,7 @@ function deskClose() {
 function deskHide(on) {
   $("dk-hide").setAttribute("aria-pressed", on ? "true" : "false");
   $("dk-text").type = on ? "password" : "text";
-  $("dk-hide").title = on ? "what you type is hidden; tap to see it" : "what you type shows; tap to hide it";
+  $("dk-hide").title = on ? T("what you type is hidden; tap to see it") : T("what you type shows; tap to hide it");
   deskImeHint();
 }
 // One question at a time. The server answers when the screen changed, right after a click or a key and
@@ -4325,7 +4330,7 @@ function renderPlanToday(p) {
   const today = ymd(new Date()), open = p.items.filter((x) => x.state === "open" && x.date);
   const due = open.filter((x) => x.date === today).length, late = open.filter((x) => x.date < today).length;
   const next = open.filter((x) => x.date >= today).sort((a, b) => (a.date + " " + hhmm(a.time)).localeCompare(b.date + " " + hhmm(b.time)))[0];
-  const when = next && (next.date === today ? next.time || "today" : planWhen(next));
+  const when = next && (next.date === today ? next.time || T("today") : planWhen(next));
   const m = p.manager && !p.manager.gone ? p.manager : null, hv = m && avOf(m);
   let html;
   if (document.body.classList.contains("metro")) {
@@ -4335,19 +4340,19 @@ function renderPlanToday(p) {
     const mgrIcon = m ? (wp8LogoSvg(m.emoji) || METRO_ICONS.chat) : "";
     const mgrTc = m ? wp8TileColor(m) : "";
     html = `<div class="m-pl-top"><span class="m-pl-tag">PLANNER</span><span class="m-pl-num">${total}</span></div>` +
-      `<div class="m-pl-main"><b>Today</b>` +
+      `<div class="m-pl-main"><b>${T("Today")}</b>` +
       (due || late
-        ? `${due ? `<span class="n">${due} due</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
-        : `<span class="n">nothing today</span>`) +
-      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(m.title)}: ${esc(mgrState)}; tap to talk"><span class="m-mgr-tile${mgrState === "working" ? " st-working" : ""}" style="--ring-off:-${Date.now() % 2400}ms" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}${mgrState === "working" ? '<span class="wp-ring"></span>' : ""}</span><span class="m-mgr-lbl">MGR</span></span>` : "") +
+        ? `${due ? `<span class="n">${T(`${due} due`)}</span>` : ""}${late ? `<span class="n late">${T(`${late} late`)}</span>` : ""}`
+        : `<span class="n">${T("nothing today")}</span>`) +
+      (m ? `<span class="pt-av m-mgr-badge${mgrBub ? " has-bub" : ""}" style="--tc:${mgrTc}" title="${esc(T(`${m.title}: ${mgrState}; tap to talk`))}"><span class="m-mgr-tile${mgrState === "working" ? " st-working" : ""}" style="--ring-off:-${Date.now() % 2400}ms" aria-hidden="true"><span class="ic">${mgrIcon}</span>${mgrBub}${mgrState === "working" ? '<span class="wp-ring"></span>' : ""}</span><span class="m-mgr-lbl">${T("MGR")}</span></span>` : "") +
       `</div>` +
-      (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
+      (next ? `<span class="next">${esc(T(`next: ${when} · ${next.text}`))}</span>` : "");
   } else {
     html = `<b>📅 Planner</b>` + (due || late
-      ? `${due ? `<span class="n">${due} today</span>` : ""}${late ? `<span class="n late">${late} late</span>` : ""}`
-      : `<span class="n">nothing today</span>`) +
-      (m ? `<span class="av pt-av ${hv.cls}" title="${esc(m.title)}: ${esc(m.asks ? "waiting for you" : m.state)}; tap to talk">${hv.html}${bub(m)}</span>` : "") +
-      (next ? `<span class="next">next: ${esc(when)} · ${esc(next.text)}</span>` : "");
+      ? `${due ? `<span class="n">${T(`${due} today`)}</span>` : ""}${late ? `<span class="n late">${T(`${late} late`)}</span>` : ""}`
+      : `<span class="n">${T("nothing today")}</span>`) +
+      (m ? `<span class="av pt-av ${hv.cls}" title="${esc(T(`${m.title}: ${m.asks ? "waiting for you" : m.state}; tap to talk`))}">${hv.html}${bub(m)}</span>` : "") +
+      (next ? `<span class="next">${esc(T(`next: ${when} · ${next.text}`))}</span>` : "");
   }
   const key = sinceClock(html);
   if (key !== lastTodayKey) { lastTodayKey = key; $("pltoday").innerHTML = html; }
@@ -4369,7 +4374,7 @@ async function planChat() {
   if (!m || m.gone) { location.hash = "#p"; return; }
   if (location.hash !== "#p/c") return;           // gone somewhere else meanwhile
   document.body.classList.add("planchat");
-  $("dlg-t").textContent = m.title || "Manager"; $("dlg-st").textContent = "";
+  $("dlg-t").textContent = m.title || T("Manager"); $("dlg-st").textContent = "";
   if (document.body.classList.contains("metro")) {
     renderMetroAvatar($("dlg-av"), m, m.asks ? "waiting" : (m.state || "idle"), false);
   } else {
@@ -4433,7 +4438,7 @@ function planHead() {
   $("title").textContent = "Planner"; $("back").hidden = false; $("pill").hidden = true; $("hav").hidden = true;
   $("more").hidden = true; $("add").hidden = true; $("nearby").hidden = true; $("remote").hidden = true; $("stylebtn").hidden = true; $("lightbtn").hidden = true; $("setbtn").hidden = true; $("notify").hidden = true;
 }
-function planSay(text, bad) { $("pl-msg").textContent = text || ""; $("pl-msg").classList.toggle("err", !!bad); }
+function planSay(text, bad) { $("pl-msg").textContent = T(text || ""); $("pl-msg").classList.toggle("err", !!bad); }
 function planTook(out) {
   const seen = out === plan && planSeen ? planSeen : JSON.stringify(out);
   plan = out;
@@ -4446,57 +4451,57 @@ async function loadPlan() {
 }
 function planWhen(it) {
   const d = new Date(it.date + "T00:00");
-  const day = it.date === ymd(new Date()) ? "Today" : isNaN(d) ? it.date       // a date the file got wrong
-    : d.toLocaleDateString(undefined, { weekday: "short", month: "numeric", day: "numeric" });
+  const day = it.date === ymd(new Date()) ? T("Today") : isNaN(d) ? it.date       // a date the file got wrong
+    : d.toLocaleDateString(LOC, { weekday: "short", month: "numeric", day: "numeric" });
   return it.time ? `${day} ${it.time}` : day;
 }
 // what a card or a sub-item holds: a description, comments (how many)
-const planHas = (x) => (x.desc ? `<span class="pl-when pl-ic" title="has a description">${METRO_ICONS.note}</span>` : "") +
-  (x.notes.length ? `<span class="pl-when pl-ic" title="comments">${METRO_ICONS.chat}${x.notes.length}</span>` : "");
+const planHas = (x) => (x.desc ? `<span class="pl-when pl-ic" title="${T("has a description")}">${METRO_ICONS.note}</span>` : "") +
+  (x.notes.length ? `<span class="pl-when pl-ic" title="${T("comments")}">${METRO_ICONS.chat}${x.notes.length}</span>` : "");
 const tickIcon = (done) => done ? METRO_ICONS.boxOk : METRO_ICONS.box;
 // one item, a card: its words, then its chips; pri: false where the section says the priority
 function planRow(it, pri = true) {
   const late = it.state === "open" && it.date && it.date < ymd(new Date());
   const chip = (cls, t) => `<span class="pl-when${cls}">${esc(t)}</span>`;
-  const md = (d) => { const t = new Date(d + "T00:00"); return isNaN(t) ? d : t.toLocaleDateString(undefined, { month: "numeric", day: "numeric" }); };
-  return `<div class="pl-item ${it.state}${it.state === "paused" ? " hold" : ""}" data-i="${it.i}"><button type="button" class="pl-tick" title="${it.done ? "not done yet" : "done"}">${tickIcon(it.done)}</button>` +
+  const md = (d) => { const t = new Date(d + "T00:00"); return isNaN(t) ? d : t.toLocaleDateString(LOC, { month: "numeric", day: "numeric" }); };
+  return `<div class="pl-item ${it.state}${it.state === "paused" ? " hold" : ""}" data-i="${it.i}"><button type="button" class="pl-tick" title="${T(it.done ? "not done yet" : "done")}">${tickIcon(it.done)}</button>` +
     `<div class="pl-body"><div class="pl-t">${esc(it.text)}</div><div class="pl-meta">${it.date && !it.done ? chip(late ? " late" : "", planWhen(it)) : ""}` +
-    `${pri && it.priority !== "medium" ? chip(" pri-" + it.priority, PRI[it.priority]) : ""}${it.donedate ? chip("", "✓ " + md(it.donedate)) : ""}` +
-    it.assigned.map((n) => `<button type="button" class="pl-when pl-who${planAt && !planAt.has(n) ? " gone" : ""}" data-who="${esc(n)}" title="${planAt && !planAt.has(n) ? "tab not open" : "open its chat"}">@${esc(n)}</button>`).join("") +
+    `${pri && it.priority !== "medium" ? chip(" pri-" + it.priority, T(PRI[it.priority])) : ""}${it.donedate ? chip("", "✓ " + md(it.donedate)) : ""}` +
+    it.assigned.map((n) => `<button type="button" class="pl-when pl-who${planAt && !planAt.has(n) ? " gone" : ""}" data-who="${esc(n)}" title="${planAt && !planAt.has(n) ? T("tab not open") : T("open its chat")}">@${esc(n)}</button>`).join("") +
     `${planProg(it)}${planHas(it)}</div></div></div>`;
 }
 // sub-items done / all, as a chip (a ticked box, "3/11"); nothing for a card with none. On hold is not done.
 function planProg(it) {
   const subs = it.subs || [], n = subs.length, d = subs.filter((s) => s.done).length;
-  return n ? `<span class="pl-when pl-prog${d === n ? " all" : ""}" title="sub-items done">${METRO_ICONS.boxOk}${d}/${n}</span>` : "";
+  return n ? `<span class="pl-when pl-prog${d === n ? " all" : ""}" title="${T("sub-items done")}">${METRO_ICONS.boxOk}${d}/${n}</span>` : "";
 }
 function paintPlan() {
   const m = plan.manager;
   planShown = plan.items;
   // with no manager the round button picks one
-  $("plfab").title = m && !m.gone ? `talk to ${m.title || "the Planner chat"}` : "start the Planner chat";
+  $("plfab").title = m && !m.gone ? T(`talk to ${m.title || T("the Planner chat")}`) : T("start the Planner chat");
   if (!document.body.classList.contains("planchat")) planFab(m && !m.gone ? m : null);
   const today = ymd(new Date()), at = (x) => x.date + " " + hhmm(x.time), by = (a, b) => at(a).localeCompare(at(b));
   const of = (st) => plan.items.filter((x) => x.state === st);
   const open = of("open"), hold = of("paused");
   const rows = (l) => l.map((x) => planRow(x)).join("");
-  let html = [["Today", open.filter((x) => x.date && x.date <= today).sort(by)],
-              ["Coming up", open.filter((x) => x.date > today).sort(by)]]
+  let html = [[T("Today"), open.filter((x) => x.date && x.date <= today).sort(by)],
+              [T("Coming up"), open.filter((x) => x.date > today).sort(by)]]
     .filter(([, l]) => l.length).map(([h, l]) => `<h3>${h}</h3>${rows(l)}`).join("");
   // To-do: by priority, Urgent first, then what is on hold, greyed
   const todo = open.filter((x) => !x.date);
   if (todo.length || hold.length) {
-    html += "<h3>To-do</h3>" + Object.keys(PRI).map((p) => {
+    html += "<h3>" + T("To-do") + "</h3>" + Object.keys(PRI).map((p) => {
       const l = todo.filter((x) => x.priority === p);
-      return l.length ? `<h4 class="h-${p}">${PRI[p]}</h4>` + l.map((x) => planRow(x, false)).join("") : "";
-    }).join("") + (hold.length ? `<h4>On hold</h4>${rows(hold)}` : "");
+      return l.length ? `<h4 class="h-${p}">${T(PRI[p])}</h4>` + l.map((x) => planRow(x, false)).join("") : "";
+    }).join("") + (hold.length ? `<h4>${T("On hold")}</h4>${rows(hold)}` : "");
   }
   // Done: the last done_days days, the newest first; done before dates were kept, last
   const since = ymd(new Date(Date.now() - (plan.done_days - 1) * 864e5));      // today is one of the days
   const done = of("done").reverse().filter((x) => !x.donedate || x.donedate >= since)
     .sort((a, b) => (b.donedate || "0").localeCompare(a.donedate || "0"));
-  if (done.length) html += `<details id="pl-done"${planDoneOpen ? " open" : ""}><summary>Done, last ${plan.done_days} days (${done.length})</summary>${rows(done)}</details>`;
-  $("pl-list").innerHTML = html || `<div class="empty"><div class="big">📅</div>Nothing planned yet.<br>Tap ＋ to add a to-do, or tell the Planner chat (💬).</div>`;
+  if (done.length) html += `<details id="pl-done"${planDoneOpen ? " open" : ""}><summary>${T(`Done, last ${plan.done_days} days (${done.length})`)}</summary>${rows(done)}</details>`;
+  $("pl-list").innerHTML = html || `<div class="empty"><div class="big">📅</div>${T("Nothing planned yet.")}<br>${T("Tap ＋ to add a to-do, or tell the Planner chat (💬).")}</div>`;
 }
 // one change; say() shows a refusal (the page's line, or the sheet's)
 async function planDo(op, body, say = planSay) {
@@ -4516,19 +4521,19 @@ async function planDo(op, body, say = planSay) {
 }
 // Microsoft Planner's priorities, most first; an item with none is medium
 const PRI = { urgent: "Urgent", important: "Important", medium: "Medium", low: "Low" };
-const priOpts = (pick) => Object.entries(PRI).map(([k, v]) => `<option value="${k}"${k === pick ? " selected" : ""}>${v}</option>`).join("");
+const priOpts = (pick) => Object.entries(PRI).map(([k, v]) => `<option value="${k}"${k === pick ? " selected" : ""}>${T(v)}</option>`).join("");
 // an item's card, opened in place in the list: its words, date and time, on
 // hold, the description, the comments. While it is open the list is not
 // drawn again (that would take what is typed); it is when the card closes.
 // The comments of an item or a sub-item; `open` is the one being changed
 function planNotes(notes, open = -1) {
-  return `<div class="pl-talk"><label>Comments${notes.length ? ` (${notes.length})` : ""}</label><div class="pl-notes">` + (notes.map((n, k) =>
-    `<div class="pl-note" data-k="${k}"><div class="hint"><span>${esc(n.who || "")} ${esc(n.at || "")}</span>` +
-    `<button type="button" class="plx pl-nb" data-do="open" title="change this comment">${METRO_ICONS.pen}</button>` +
-    `<button type="button" class="plx pl-nb" data-do="notedelete" title="delete this comment">${CTX_ICONS.trash}</button></div>` +
-    (k === open ? `<textarea class="pl-say" rows="1" maxlength="8000" aria-label="the comment" enterkeyhint="done">${esc(n.text)}</textarea>` +
-      `<div class="acts"><button type="button" data-do="shut">Cancel</button><button type="button" class="primary" data-do="noteedit">Save</button></div>`
-      : inline(n.text)) + `</div>`).join("") || '<div class="hint">None yet.</div>') + "</div></div>";
+  return `<div class="pl-talk"><label>${T("Comments" + (notes.length ? ` (${notes.length})` : ""))}</label><div class="pl-notes">` + (notes.map((n, k) =>
+    `<div class="pl-note" data-k="${k}"><div class="hint"><span>${esc(n.who === "Me" ? T("Me") : n.who || "")} ${esc(n.at || "")}</span>` +
+    `<button type="button" class="plx pl-nb" data-do="open" title="${T("change this comment")}">${METRO_ICONS.pen}</button>` +
+    `<button type="button" class="plx pl-nb" data-do="notedelete" title="${T("delete this comment")}">${CTX_ICONS.trash}</button></div>` +
+    (k === open ? `<textarea class="pl-say" rows="1" maxlength="8000" aria-label="${T("the comment")}" enterkeyhint="done">${esc(n.text)}</textarea>` +
+      `<div class="acts"><button type="button" data-do="shut">${T("Cancel")}</button><button type="button" class="primary" data-do="noteedit">${T("Save")}</button></div>`
+      : inline(n.text)) + `</div>`).join("") || '<div class="hint">' + T("None yet.") + '</div>') + "</div></div>";
 }
 // the files a description names, to tap: in its own box they are only text
 const planFiles = (desc) => [...new Set(inline(desc || "").match(/<a class="path"[^>]*>.*?<\/a>/g) || [])].join("");
@@ -4553,22 +4558,22 @@ function planEdit(it) {
   row.classList.add("editing");
   const box = document.createElement("div");
   box.className = "pl-edit";
-  box.innerHTML = `<button id="pe-x" type="button" class="plx pl-close" title="close (Esc)">✕</button>
-    <label>What</label><input id="pe-text" maxlength="500" value="${esc(it.text)}">
-    <div class="pl-row"><div><label>Date</label><input id="pe-date" type="date" value="${esc(it.date)}"></div>
-      <div><label>Time</label><input id="pe-time" type="time" value="${esc(hhmm(it.time))}"></div></div>
-    <label>Priority</label><select id="pe-pri">${priOpts(it.priority)}</select>
-    ${it.done ? "" : `<label class="check"><input id="pe-hold" type="checkbox"${it.state === "paused" ? " checked" : ""}> On hold (waiting, not late)</label>`}
-    <label>Assigned</label><div class="pl-tabs" id="pe-who">${[...it.assigned, ...[...(planAt?.keys() || [])].filter((n) => !it.assigned.includes(n)).sort()]
-      .map((n) => `<button type="button" data-who="${esc(n)}"${it.assigned.includes(n) ? ' class="on"' : ""}>@${esc(n)}</button>`).join("") || '<div class="hint">No AI tabs.</div>'}</div>
-    <label>Description</label><textarea id="pe-desc" rows="4">${esc(it.desc)}</textarea><div class="pl-files">${planFiles(it.desc)}</div>
-    <label>Sub-items <span id="pe-subn"></span></label><div class="pl-subs" id="pe-subs"></div>
-    <div class="pl-row"><input id="pe-subnew" maxlength="500" placeholder="Add a sub-item" autocomplete="off"><button type="button" id="pe-subadd">Add</button></div>
+  box.innerHTML = `<button id="pe-x" type="button" class="plx pl-close" title="${T("close (Esc)")}">✕</button>
+    <label>${T("What")}</label><input id="pe-text" maxlength="500" value="${esc(it.text)}">
+    <div class="pl-row"><div><label>${T("Date")}</label><input id="pe-date" type="date" value="${esc(it.date)}"></div>
+      <div><label>${T("Time")}</label><input id="pe-time" type="time" value="${esc(hhmm(it.time))}"></div></div>
+    <label>${T("Priority")}</label><select id="pe-pri">${priOpts(it.priority)}</select>
+    ${it.done ? "" : `<label class="check"><input id="pe-hold" type="checkbox"${it.state === "paused" ? " checked" : ""}> ${T("On hold (waiting, not late)")}</label>`}
+    <label>${T("Assigned")}</label><div class="pl-tabs" id="pe-who">${[...it.assigned, ...[...(planAt?.keys() || [])].filter((n) => !it.assigned.includes(n)).sort()]
+      .map((n) => `<button type="button" data-who="${esc(n)}"${it.assigned.includes(n) ? ' class="on"' : ""}>@${esc(n)}</button>`).join("") || '<div class="hint">' + T("No AI tabs.") + '</div>'}</div>
+    <label>${T("Description")}</label><textarea id="pe-desc" rows="4">${esc(it.desc)}</textarea><div class="pl-files">${planFiles(it.desc)}</div>
+    <label>${T("Sub-items")} <span id="pe-subn"></span></label><div class="pl-subs" id="pe-subs"></div>
+    <div class="pl-row"><input id="pe-subnew" maxlength="500" placeholder="${T("Add a sub-item")}" autocomplete="off"><button type="button" id="pe-subadd">${T("Add")}</button></div>
     <div class="hint" id="pe-submsg"></div>
     ${planNotes(it.notes)}
-    <div class="pl-row" style="margin-top:8px"><textarea id="pe-note" class="pl-say" rows="1" maxlength="2000" placeholder="Write a comment" enterkeyhint="send"></textarea><button type="button" id="pe-send">Send</button></div>
+    <div class="pl-row" style="margin-top:8px"><textarea id="pe-note" class="pl-say" rows="1" maxlength="2000" placeholder="${T("Write a comment")}" enterkeyhint="send"></textarea><button type="button" id="pe-send">${T("Send")}</button></div>
     <div class="hint" id="pe-msg"></div>
-    <div class="acts"><button type="button" class="danger" id="pe-del">Delete</button><button type="button" id="pe-cancel">Cancel</button><button type="button" class="primary" id="pe-save">Save</button></div>`;
+    <div class="acts"><button type="button" class="danger" id="pe-del">${T("Delete")}</button><button type="button" id="pe-cancel">${T("Cancel")}</button><button type="button" class="primary" id="pe-save">${T("Save")}</button></div>`;
   row.querySelector(".pl-body").append(box);
   box.onkeydown = (e) => {
     const say = e.target.closest(".pl-note textarea");       // a comment being changed: Enter saves it, Esc leaves it as it was
@@ -4596,7 +4601,7 @@ function planEdit(it) {
   };
   let busy = false;                       // one tap, one request
   const once = (fn) => async () => { if (busy) return; busy = true; try { await fn(); } finally { busy = false; } };
-  $("pe-del").onclick = once(async () => { if (confirm("Delete this item, with its description and comments?") && await planDo("delete", ref, say)) planEditClose(); });
+  $("pe-del").onclick = once(async () => { if (confirm(T("Delete this item, with its description and comments?")) && await planDo("delete", ref, say)) planEditClose(); });
   $("pe-save").onclick = once(async () => {
     if (halfway(box, say)) return;
     if (await planDo("edit", { ...ref, text: $("pe-text").value, date: $("pe-date").value, time: $("pe-time").value,
@@ -4634,18 +4639,18 @@ function planEdit(it) {
     $("pe-subn").textContent = subs.length ? `(${d}/${subs.length})` : "";
     $("pe-subs").innerHTML = subs.map((s) => {
       const chip = (t) => `<span class="pl-when">${esc(t)}</span>`;
-      const meta = (s.state === "paused" ? chip("on hold") : "") + planHas(s);
+      const meta = (s.state === "paused" ? chip(T("on hold")) : "") + planHas(s);
       const open = s.i === subOpen;
-      return `<div class="pl-sub ${s.state}${open ? " open-sub" : ""}" data-s="${s.i}"><button type="button" class="pl-subtick" title="${s.done ? "not done yet" : "done"}">${tickIcon(s.done)}</button>` +
+      return `<div class="pl-sub ${s.state}${open ? " open-sub" : ""}" data-s="${s.i}"><button type="button" class="pl-subtick" title="${T(s.done ? "not done yet" : "done")}">${tickIcon(s.done)}</button>` +
         `<div class="pl-subbody"><div class="pl-subt">${esc(s.text)}</div>${open ? "" : `<div class="pl-meta">${meta}</div>`}` +
         (open ? `<div class="pl-subedit"><input id="ps-text" maxlength="500" value="${esc(s.text)}">
-          ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> On hold</label>`}
-          <label>Description</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea><div class="pl-files">${planFiles(s.desc)}</div>
+          ${s.done ? "" : `<label class="check"><input id="ps-hold" type="checkbox"${s.state === "paused" ? " checked" : ""}> ${T("On hold")}</label>`}
+          <label>${T("Description")}</label><textarea id="ps-desc" rows="2">${esc(s.desc)}</textarea><div class="pl-files">${planFiles(s.desc)}</div>
           ${planNotes(s.notes)}
-          <div class="pl-row" style="margin-top:8px"><textarea id="ps-note" class="pl-say" rows="1" maxlength="2000" placeholder="Comment on this sub-item" enterkeyhint="send"></textarea><button type="button" id="ps-send">Send</button></div>
-          <div class="acts"><button type="button" class="danger" id="ps-del">Delete</button><button type="button" id="ps-cancel">Cancel</button><button type="button" class="primary" id="ps-save">Save</button></div></div>` : "") +
+          <div class="pl-row" style="margin-top:8px"><textarea id="ps-note" class="pl-say" rows="1" maxlength="2000" placeholder="${T("Comment on this sub-item")}" enterkeyhint="send"></textarea><button type="button" id="ps-send">${T("Send")}</button></div>
+          <div class="acts"><button type="button" class="danger" id="ps-del">${T("Delete")}</button><button type="button" id="ps-cancel">${T("Cancel")}</button><button type="button" class="primary" id="ps-save">${T("Save")}</button></div></div>` : "") +
         `</div></div>`;
-    }).join("") || '<div class="hint">None yet.</div>';
+    }).join("") || '<div class="hint">' + T("None yet.") + '</div>';
   };
   // one sub-item change; on success the card takes the new lines (its block, for the next change)
   const subDo = async (op, body) => {
@@ -4675,7 +4680,7 @@ function planEdit(it) {
     }
     if (what === "shut") { draw(); return; }
     if (what === "notedelete" && halfway(list, at < 0 ? say : sayS)) return;
-    if (what === "notedelete" && !confirm("Delete this comment?")) return;
+    if (what === "notedelete" && !confirm(T("Delete this comment?"))) return;
     busy = b.disabled = true;
     const body = { ...ref, note: k, text: row.querySelector("textarea")?.value };
     if (at >= 0) body.sub = it.subs[at].i;
@@ -4708,7 +4713,7 @@ function planEdit(it) {
     if (e.target.closest(".pl-subtick")) { await subDo("subtoggle", { sub }); return; }
     if (e.target.closest("#ps-cancel")) { subOpen = null; paintSubs(); return; }
     if (e.target.closest("#ps-del")) {
-      if (halfway($("pe-subs"), sayS) || !confirm("Delete this sub-item, with its description and comments?")) return;
+      if (halfway($("pe-subs"), sayS) || !confirm(T("Delete this sub-item, with its description and comments?"))) return;
       subOpen = null;
       if (!await subDo("subdelete", { sub })) subOpen = sub;
       return;
@@ -4737,15 +4742,16 @@ function planEdit(it) {
 async function planPick() {
   if (!plan) return;
   sheet(`<h2>Planner</h2>
-    <div class="hint">The Planner's own chat starts the first time you tap 💬. Tell it your to-dos and dates, and ask it what is coming up; its model and effort are set here then.</div>
-    <label>Your name on comments</label><input id="pp-name" maxlength="40" value="${esc(plan.name)}">
-    <label>Done shows the last … days</label><input id="pp-days" type="number" min="1" max="365" inputmode="numeric" value="${plan.done_days}">
+    <div class="hint">${T("The Planner's own chat starts the first time you tap 💬. Tell it your to-dos and dates, and ask it what is coming up; its model and effort are set here then.")}</div>
+    <label>${T("Your name on comments")}</label><input id="pp-name" maxlength="40" value="${esc(plan.name)}">
+    <label>${T("Done shows the last … days")}</label><input id="pp-days" type="number" min="1" max="365" inputmode="numeric" value="${plan.done_days}">
     <div class="hint" id="pp-msg"></div>
-    <div class="acts"><button type="button" id="pp-cancel">Cancel</button><button type="button" class="primary" id="pp-save">Save</button></div>`);
+    <div class="acts"><button type="button" id="pp-cancel">${T("Cancel")}</button><button type="button" class="primary" id="pp-save">${T("Save")}</button></div>`);
+  tabitLang.mark();
   $("pp-cancel").onclick = closeSheet;
   $("pp-save").onclick = async () => {
     try { planTook(await api("api/planner/settings", { done_days: +$("pp-days").value, name: $("pp-name").value })); closeSheet(); }
-    catch (e) { $("pp-msg").textContent = e.message; }
+    catch (e) { $("pp-msg").textContent = T(e.message); }
   };
 }
 $("pl-list").addEventListener("click", (e) => {
@@ -4790,16 +4796,16 @@ function planBox(mode, html) {
 function planNew() {
   if (document.body.classList.contains("planchat")) location.hash = "#p";      // one box at a time
   if (planEditing !== null) planEditClose();
-  planBox("new", `<div class="bar"><b>New to-do</b><button id="pn-x" type="button" class="plx" title="close (Esc)">✕</button></div>
-    <label>What</label><input id="pn-text" maxlength="500" placeholder="what to do" autocomplete="off">
-    <div class="pl-row"><div><label>Date</label><input id="pn-date" type="date"></div>
-      <div><label>Time</label><input id="pn-time" type="time"></div></div>
-    <label>Priority</label><select id="pn-pri">${priOpts("medium")}</select>
-    <label>Assigned</label><div class="pl-tabs" id="pn-who">${[...(planAt?.keys() || [])].sort()
-      .map((n) => `<button type="button" data-who="${esc(n)}">@${esc(n)}</button>`).join("") || '<div class="hint">No AI tabs.</div>'}</div>
-    <label>Description</label><textarea id="pn-desc" rows="3"></textarea>
+  planBox("new", `<div class="bar"><b>${T("New to-do")}</b><button id="pn-x" type="button" class="plx" title="${T("close (Esc)")}">✕</button></div>
+    <label>${T("What")}</label><input id="pn-text" maxlength="500" placeholder="${T("what to do")}" autocomplete="off">
+    <div class="pl-row"><div><label>${T("Date")}</label><input id="pn-date" type="date"></div>
+      <div><label>${T("Time")}</label><input id="pn-time" type="time"></div></div>
+    <label>${T("Priority")}</label><select id="pn-pri">${priOpts("medium")}</select>
+    <label>${T("Assigned")}</label><div class="pl-tabs" id="pn-who">${[...(planAt?.keys() || [])].sort()
+      .map((n) => `<button type="button" data-who="${esc(n)}">@${esc(n)}</button>`).join("") || '<div class="hint">' + T("No AI tabs.") + '</div>'}</div>
+    <label>${T("Description")}</label><textarea id="pn-desc" rows="3"></textarea>
     <div class="hint" id="pn-msg"></div>
-    <div class="acts"><button type="button" id="pn-cancel">Cancel</button><button type="button" class="primary" id="pn-save">Save</button></div>`);
+    <div class="acts"><button type="button" id="pn-cancel">${T("Cancel")}</button><button type="button" class="primary" id="pn-save">${T("Save")}</button></div>`);
   const say = (t, bad) => { $("pn-msg").textContent = t || ""; $("pn-msg").style.color = bad ? "var(--red)" : ""; };
   $("pn-cancel").onclick = $("pn-x").onclick = planNewClose;
   $("pn-who").onclick = (e) => { const b = e.target.closest("button"); if (b) b.classList.toggle("on"); };
@@ -4837,7 +4843,7 @@ function openTalk(k, id) {
   $("notify").hidden = !("Notification" in window); bell();
   $("msgs").innerHTML = ""; $("pin").style.display = "none"; $("pin").dataset.go = ""; $("title").textContent = "…"; status("");
   $("chips").style.display = "none"; $("atlist").hidden = true; setReply(null);
-  $("exitedbar").hidden = true; $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab";
+  $("exitedbar").hidden = true; $("wakebtn").disabled = false; $("wakebtn").textContent = T("Resume tab");
   $("text").value = localStorage.getItem("draft:" + id) || ""; grow();
   // its name and picture at once, from the list
   const row = ((k === "chats" ? cfgOf(id)?.chats : cfg?.groups) || []).find((x) => x.id === id);
@@ -4854,7 +4860,7 @@ function connect() {
   es.addEventListener("alive", () => { $("conn").style.display = "none"; });
   es.onerror = () => {
     if (cur !== me) return;
-    $("conn").textContent = "Reconnecting…";
+    $("conn").textContent = T("Reconnecting…");
     $("conn").style.display = "block";
     if (es.readyState !== EventSource.CLOSED) return;   // the browser tries again by itself
     // A refused stream is not tried again by the browser. Refused for good
@@ -4863,10 +4869,11 @@ function connect() {
     fetch(`${base(me.kind)}/${me.id}`, { cache: "no-store" }).then(async (res) => {
       if (res.status === 403 || res.status === 404) {
         const out = await res.json().catch(() => ({}));
-        $("conn").textContent = out.error || `HTTP ${res.status}`;
+        $("conn").textContent = T(out.error || `HTTP ${res.status}`);
         return;
       }
-      if (pcOf(me.id)) $("conn").textContent = (await res.json().catch(() => ({}))).error || "Reconnecting…";      // that computer is off
+      if (pcOf(me.id)) $("conn").textContent = (await res.json().catch(() => ({}))).error;
+      $("conn").textContent = T($("conn").textContent || "Reconnecting…");      // that computer is off
       throw new Error("not yet");
     }).catch(() => {
       me.retry = (me.retry || 0) + 1;
@@ -4895,7 +4902,7 @@ function take(me, d) {
   const fresh = d.events.filter((ev) => ev.seq > me.lastSeq);
   if (!me.lastSeq && d.older && d.events.length) {
     const b = document.createElement("button");
-    b.id = "older"; b.textContent = "Load earlier"; b.onclick = loadOlder; box.prepend(b);
+    b.id = "older"; b.textContent = T("Load earlier"); b.onclick = loadOlder; box.prepend(b);
   }
   if (!me.firstSeq && d.events.length) me.firstSeq = d.events[0].seq;
   let finished = tabDone;
@@ -4915,7 +4922,7 @@ function take(me, d) {
   // since a desktop shows a page behind other windows as visible
   if (finished && (document.hidden || !document.hasFocus()) && bellOn()) {
     try {                                    // a phone's Chrome refuses a page's own notice
-      const n = new Notification(d.meta.title, { body: aiName(d.meta) + " is done." });
+      const n = new Notification(d.meta.title, { body: T(`${aiName(d.meta)} is done.`) });
       n.onclick = () => { window.focus(); n.close(); };
     } catch (e) { /* the rest of the page goes on */ }
   }
@@ -4933,7 +4940,7 @@ function paintTalk(me) {
   // can be seen and closed (it may have been opened at the desk, or left)
   // (it closes again once they have gone in, unless you have used it)
   const held = me.kind === "chats" && me.queued.some((q) => q.held);
-  if (held && $("scr").hidden) screenOpen("Your lines wait", false, true);
+  if (held && $("scr").hidden) screenOpen(T("Your lines wait"), false, true);
   else if (!held && scrAuto) screenClose();
   paintAsks(me);
   pwPaint();
@@ -4952,7 +4959,7 @@ document.addEventListener("visibilitychange", () => {
 // new replies below what is in view: the ↓ button says how many
 function setMissed(me, n) {
   me.missed = n;
-  $("jump").textContent = n ? `↓ ${n} new` : "↓";
+  $("jump").textContent = n ? T(`↓ ${n} new`) : "↓";
   $("jump").classList.toggle("new", n > 0);
 }
 // a message just sent shows at once, pale, until the chat has it (me.out)
@@ -4999,7 +5006,7 @@ function header(me) {
   $("stop").hidden = me.state !== "working" && me.state !== "waiting";
   const exited = me.kind === "chats" && !!(m && m.tab) && me.state === "exited";
   $("exitedbar").hidden = !exited;
-  if (!exited) { clearWakeTimer(); $("wakebtn").disabled = false; $("wakebtn").textContent = "Resume tab"; }
+  if (!exited) { clearWakeTimer(); $("wakebtn").disabled = false; $("wakebtn").textContent = T("Resume tab"); }
   const metro = document.body.classList.contains("metro");
   $("talk").style.setProperty("--tc", wp8TileColor(m || {}));     // metro: the chat's bubbles and send button take its tile's colour
   if (document.body.classList.contains("planchat")) {
@@ -5015,7 +5022,7 @@ function header(me) {
     }
     planFab(Object.assign({}, m, { state: me.state, asks: me.pending ? me.pending.size : 0 }));
     $("dlg-st").className = "pill" + (asks ? " waiting" : "");
-    $("dlg-st").textContent = asks ? "waiting for you" : me.state === "working" ? "working…" : "Planner chat";
+    $("dlg-st").textContent = asks ? T("waiting for you") : T(me.state === "working" ? "working…" : "Planner chat");
     return;
   }
   $("title").textContent = m.title;
@@ -5032,8 +5039,8 @@ function header(me) {
   const asks = me.state === "waiting" || (me.pending && me.pending.size);
   p.hidden = false; p.className = "pill" + (asks ? " waiting" : "");
   const pc = pcOf(me.id);
-  p.textContent = asks ? "waiting for you" : pc ? (pcById(pc) || {}).name || pc
-    : me.kind === "chats" ? (m.tab ? m.tab.group || "tab" : m.mode) : `${(m.members || []).length} chats`;
+  p.textContent = asks ? T("waiting for you") : pc ? (pcById(pc) || {}).name || pc
+    : me.kind === "chats" ? (m.tab ? groupName(m.tab.group) || T("tab") : T(m.mode)) : T(`${(m.members || []).length} chats`);
   const chips = $("chips");
   if (me.kind === "groups") {
     chips.style.display = "flex";
@@ -5078,16 +5085,16 @@ function plain(ev) {
   const file = (i.file_path || i.path || "").split("/").pop() || ev.summary || "";
   const one = (t) => String(t || "").split("\n")[0].slice(0, 80);
   switch (ev.name) {
-    case "Write": return ["file", "Wrote " + file];
-    case "Edit": case "MultiEdit": return ["pen", "Edited " + file];
-    case "NotebookEdit": return ["pen", "Edited notebook " + file];
-    case "Read": return ["book", "Read " + file];
-    case "Bash": return ["run", "Ran: " + one(i.command || ev.summary)];
-    case "Grep": case "Glob": return ["find", "Looked for " + one(i.pattern || ev.summary)];
-    case "WebSearch": return ["web", "Searched the web: " + one(i.query || ev.summary)];
-    case "WebFetch": return ["web", "Opened " + one(i.url || ev.summary)];
-    case "TodoWrite": return ["list", "Updated the to-do list"];
-    case "Task": case "Agent": return ["chat", "Asked a helper: " + one(i.description || ev.summary)];
+    case "Write": return ["file", T("Wrote " + file)];
+    case "Edit": case "MultiEdit": return ["pen", T("Edited " + file)];
+    case "NotebookEdit": return ["pen", T("Edited notebook " + file)];
+    case "Read": return ["book", T("Read " + file)];
+    case "Bash": return ["run", T("Ran: " + one(i.command || ev.summary))];
+    case "Grep": case "Glob": return ["find", T("Looked for " + one(i.pattern || ev.summary))];
+    case "WebSearch": return ["web", T("Searched the web: " + one(i.query || ev.summary))];
+    case "WebFetch": return ["web", T("Opened " + one(i.url || ev.summary))];
+    case "TodoWrite": return ["list", T("Updated the to-do list")];
+    case "Task": case "Agent": return ["chat", T("Asked a helper: " + one(i.description || ev.summary))];
     default: return ["tool", ev.name + (ev.summary ? " · " + one(ev.summary) : "")];
   }
 }
@@ -5104,10 +5111,10 @@ function liveSpot() {
 function bgNoteHtml(state, bg) {
   const list = bg || [];
   if (state === "working" && !list.length) return "";
-  return `<div class="note">↻ Background work ${state === "working" ? "running" : "still running"}` +
+  return `<div class="note">${T(`↻ Background work ${state === "working" ? "running" : "still running"}`)}` +
     list.map((x) => {
       const m = state === "background" && /^shell(?:: .+)? \(([A-Za-z0-9_-]+)\)$/.exec(x);
-      return `<br><span class="bgt">${esc(x)}</span>${m ? `<button type="button" class="bgstop" data-tid="${esc(m[1])}">Stop</button>` : ""}`;
+      return `<br><span class="bgt">${esc(x)}</span>${m ? `<button type="button" class="bgstop" data-tid="${esc(m[1])}">${T("Stop")}</button>` : ""}`;
     }).join("") + '</div>';
 }
 function paintLive(me) {
@@ -5128,16 +5135,16 @@ function paintLive(me) {
     const hoAt = (q.text || "").startsWith(HANDOFF_HEAD) ? q.text.indexOf(HANDOFF_SEP) : -1;
     if (hoAt >= 0) {
       const msg = q.text.slice(hoAt + HANDOFF_SEP.length);
-      html += `<div class="b me queued">${esc(msg)}<div class="qn">Sent with handoff once the new AI is up` +
-        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+      html += `<div class="b me queued">${esc(msg)}<div class="qn">${T("Sent with handoff once the new AI is up")}` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">${T("Take back")}</button></div></div>`;
     } else if ((q.text || "").startsWith(HANDOFF_HEAD)) {
-      html += `<div class="b me queued">The recent messages, for the new AI<div class="qn">Sent when it is up` +
-        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+      html += `<div class="b me queued">${T("The recent messages, for the new AI")}<div class="qn">${T("Sent when it is up")}` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">${T("Take back")}</button></div></div>`;
     } else if (q.sent) {
-      html += `<div class="b me queued">${esc(q.text)}<div class="qn">Queued: ${esc(aiName(me.meta))} reads it after its current step</div></div>`;
+      html += `<div class="b me queued">${esc(q.text)}<div class="qn">${T(`Queued: ${esc(aiName(me.meta))} reads it after its current step`)}</div></div>`;
     } else {
-      html += `<div class="b me queued">${esc(q.text)}<div class="qn">${q.held ? "Queued: the tab shows a screen (below); sent when it closes" : "Queued: Claude reads it after its current step"}` +
-        `<button type="button" class="unq" data-key="${esc(q.key)}">Take back</button></div></div>`;
+      html += `<div class="b me queued">${esc(q.text)}<div class="qn">${q.held ? T("Queued: the tab shows a screen (below); sent when it closes") : T("Queued: Claude reads it after its current step")}` +
+        `<button type="button" class="unq" data-key="${esc(q.key)}">${T("Take back")}</button></div></div>`;
     }
   }
   l.innerHTML = html;
@@ -5164,7 +5171,7 @@ function draw(me, ev) {
     target.dataset.seq = ev.seq;
     target.dataset.who = ev.t === "user" ? (fromTab(ev.text) || ["You"])[0] : ev.name || aiName(me.meta);
     target.dataset.snip = body.replace(/\s+/g, " ").trim().slice(0, 140);
-    target.insertAdjacentHTML("beforeend", `<button type="button" class="rp">${METRO_ICONS.reply}Reply</button>`);
+    target.insertAdjacentHTML("beforeend", `<button type="button" class="rp">${METRO_ICONS.reply}${T("Reply")}</button>`);
   }
   return el;
 }
@@ -5190,7 +5197,7 @@ function fromTab(text) {
 function meBubble(ev, text) {
   const d = document.createElement("div");
   d.className = "b me";
-  d.innerHTML = `${ev.reply ? `<div class="quote"${ev.reply.seq ? ` data-go="${+ev.reply.seq}"` : ""}><b>${esc(ev.reply.who)}</b>${esc(ev.reply.snip)}</div>` : ""}${esc(text)}${ev.to ? `<div class="to">to ${ev.to.map((x) => "@" + esc(x)).join(" ")}</div>` : ""}`;
+  d.innerHTML = `${ev.reply ? `<div class="quote"${ev.reply.seq ? ` data-go="${+ev.reply.seq}"` : ""}><b>${esc(ev.reply.who === "You" ? T("You") : ev.reply.who)}</b>${esc(ev.reply.snip)}</div>` : ""}${esc(text)}${ev.to ? `<div class="to">${T(`to ${ev.to.map((x) => "@" + esc(x)).join(" ")}`)}</div>` : ""}`;
   return d;
 }
 function drawOne(me, ev) {
@@ -5206,7 +5213,7 @@ function drawOne(me, ev) {
         const ho = at >= 0 ? ev.text.slice(0, at) : ev.text;
         const d = document.createElement("details");
         d.className = "tool";
-        d.innerHTML = `${toolHead("chat", ho.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim() + ": the recent messages, handed over")}<pre>${esc(ho)}</pre>`;
+        d.innerHTML = `${toolHead("chat", ho.split("\n")[0].slice(HANDOFF_HEAD.length).split(".")[0].trim() + T(": the recent messages, handed over"))}<pre>${esc(ho)}</pre>`;
         if (at < 0) return d;
         const msg = ev.text.slice(at + HANDOFF_SEP.length);
         const wrap = document.createElement("div");
@@ -5228,9 +5235,9 @@ function drawOne(me, ev) {
     }
     case "result": {
       const d = me.tools.get(ev.id);
-      const pre = `<pre class="${ev.error ? "err" : ""}">${esc(ev.text || "(no output)")}</pre>`;
+      const pre = `<pre class="${ev.error ? "err" : ""}">${esc(ev.text || T("(no output)"))}</pre>`;
       if (d) { d.insertAdjacentHTML("beforeend", pre); if (ev.error) d.querySelector("summary span").textContent += " ⚠"; return null; }
-      return div("tool", `<details>${toolHead("run", "result")}${pre}</details>`);
+      return div("tool", `<details>${toolHead("run", T("result"))}${pre}</details>`);
     }
     case "ask": {
       me.asks.set(ev.rid, Object.assign(me.asks.get(ev.rid) || {}, ev));
@@ -5243,21 +5250,21 @@ function drawOne(me, ev) {
       const card = document.querySelector(`#msgs .ask[data-rid="${CSS.escape(ev.rid)}"]`);
       const asked = me.asks.get(ev.rid);
       if (asked && ev.answers) asked.answers = ev.answers;             // a closed card still shows the picks
-      if (card) { card.dataset.verdict = ev.allow ? "Allowed" : ev.why === "answered in the tab" ? "Answered in the tab" : ev.why === "time ran out" ? "Time ran out: Claude Code blocked it" : ev.why === "cancelled" ? "Cancelled" : ev.why === "stopped" ? "Stopped" : "Denied"; }
+      if (card) { card.dataset.verdict = ev.allow ? T("Allowed") : ev.why === "answered in the tab" ? T("Answered in the tab") : ev.why === "time ran out" ? T("Time ran out: Claude Code blocked it") : ev.why === "cancelled" ? T("Cancelled") : ev.why === "stopped" ? T("Stopped") : T("Denied"); }
       return null;
     }
     case "relay":
       return div("note", `${esc(ev.from)} → ${esc(ev.to)}`);
     case "notice":
-      return div("note", esc(ev.text));
+      return div("note", esc(T(ev.text)));
     case "cmdout": {                     // what a slash command printed
       const d = document.createElement("details");
       d.className = "tool"; d.open = true;
-      d.innerHTML = `${toolHead("run", "output")}<pre>${esc(ev.text)}</pre>`;
+      d.innerHTML = `${toolHead("run", T("output"))}<pre>${esc(ev.text)}</pre>`;
       return d;
     }
     case "error":
-      return div("note err", `${ev.name ? esc(ev.name) + ": " : ""}${esc(ev.text)}`);
+      return div("note err", `${ev.name ? esc(ev.name) + ": " : ""}${esc(T(ev.text))}`);
     case "done":
       return null;
   }
@@ -5319,12 +5326,12 @@ function pwPaint() {
     card.className = "ask pw";
     card.dataset.pid = a.id;
     const confirm = a.kind === "confirm";
-    card.innerHTML = `<h3>🔑 ${a.kind === "secret" ? "A command needs a password" : "A command asks you"}</h3>` +
-      `<pre class="prompt">${esc(a.prompt || "Password:")}</pre>` +
-      (a.cmd ? `<div class="pw-cmd">Asked by <code>${esc(a.cmd)}</code></div>` : "") +
-      (confirm ? "" : `<input class="pw-in" type="${a.kind === "text" ? "text" : "password"}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="answer">`) +
-      `<div class="row"><button class="primary" data-pw="send">${confirm ? "Yes" : "Send"}</button><button data-pw="cancel">${confirm ? "No" : "Cancel"}</button></div>` +
-      '<div class="pw-note">Goes only to the command that asks. It is not put in the chat.</div>';
+    card.innerHTML = `<h3>🔑 ${a.kind === "secret" ? T("A command needs a password") : T("A command asks you")}</h3>` +
+      `<pre class="prompt">${esc(T(a.prompt || "Password:"))}</pre>` +
+      (a.cmd ? `<div class="pw-cmd">${T(`Asked by <code>${esc(a.cmd)}</code>`)}</div>` : "") +
+      (confirm ? "" : `<input class="pw-in" type="${a.kind === "text" ? "text" : "password"}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="${T("answer")}">`) +
+      `<div class="row"><button class="primary" data-pw="send">${confirm ? T("Yes") : T("Send")}</button><button data-pw="cancel">${confirm ? T("No") : T("Cancel")}</button></div>` +
+      '<div class="pw-note">' + T("Goes only to the command that asks. It is not put in the chat.") + '</div>';
     liveSpot().before(card);
     if (low) box.scrollTop = box.scrollHeight; else $("jump").style.display = "block";      // it is seen, or the ↓ says it is there
   }
@@ -5358,22 +5365,25 @@ $("msgs").addEventListener("keydown", (e) => {
 
 // A command to say yes or no to: what it is for, why it is asked, the lines
 // that matter; all of the command is one tap away (tabit-chat's ask_about.rs)
+// a line that tabit itself put into a command or a screen: only that one is changed
+const ownLines = (t) => String(t).split("\n").map((l) => (/^… (\(|and \d|not every)/.test(l) ? T(l) : l)).join("\n");
+const ownWords = (t) => (t === "The tab asks you to choose" || t === "It wants to run outside the sandbox." ? T(t) : t);
 function askAbout(ev, open) {
   const a = ev.about, all = a.cmd || ev.detail || "", n = a.cmd ? a.lines : 0;
   const empty = a.why.match(/when (\$\w+) is empty this removes ([^\s)]+)/);
   // the reasons seen so far, in plain words; any other is shown as it is
-  const plain = /runs rm and could not be checked|not ruled out/.test(a.why) ? "It may delete files: Claude Code could not check this command."
-    : /possibly-empty variable/.test(a.why) ? "It deletes files, and a name in the path may be empty. Then it deletes the wrong ones" +
-      (empty ? `: ${empty[2]}.` : /empty variable can remove everything|filesystem root/.test(a.why) ? ", up to everything." : ".")
-    : /can't (tell what that would remove|follow the directory)|statically-unresolvable/.test(a.why) ? "It deletes files, and Claude Code could not tell for sure which ones." : "";
-  const why = plain || a.why;
+  const plain = /runs rm and could not be checked|not ruled out/.test(a.why) ? T("It may delete files: Claude Code could not check this command.")
+    : /possibly-empty variable/.test(a.why) ? T("It deletes files, and a name in the path may be empty. Then it deletes the wrong ones" +
+      (empty ? `: ${empty[2]}.` : /empty variable can remove everything|filesystem root/.test(a.why) ? ", up to everything." : "."))
+    : /can't (tell what that would remove|follow the directory)|statically-unresolvable/.test(a.why) ? T("It deletes files, and Claude Code could not tell for sure which ones.") : "";
+  const why = plain || ownWords(a.why);
   const end = open && ev.left && ev.ts ? new Date((ev.ts + ev.left) * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-  return `<div class="af"><small>${a.for ? "What it is for, in its own words" : a.cmd ? "It did not say what it is for" : "What it is for is not on the tab's screen"}</small>${esc(a.for)}</div>` +
-    (why ? `<div class="aw"><b>Why you are asked</b> ${esc(why)}</div>` : "") +
-    (a.look.length ? `<div class="hint">What deletes in it, as far as tabit can see</div><pre class="prompt">${a.look.map(esc).join("\n")}</pre>` : "") +
-    `<details${a.look.length ? "" : " open"}><summary>${n > 1 ? `The whole command (${n} lines)` : a.cmd ? "The whole command" : "What the tab shows"}</summary><pre>${esc(all)}</pre>` +
-    `${plain ? `<div class="hint">Claude Code says: ${esc(a.why)}</div>` : ""}</details>` +
-    (end ? `<div class="hint">With no answer, Claude Code says No at ${esc(end)}.</div>` : "");
+  return `<div class="af"><small>${a.for ? T("What it is for, in its own words") : a.cmd ? T("It did not say what it is for") : T("What it is for is not on the tab's screen")}</small>${esc(a.for)}</div>` +
+    (why ? `<div class="aw"><b>${T("Why you are asked")}</b> ${esc(why)}</div>` : "") +
+    (a.look.length ? `<div class="hint">${T("What deletes in it, as far as tabit can see")}</div><pre class="prompt">${esc(ownLines(a.look.join("\n")))}</pre>` : "") +
+    `<details${a.look.length ? "" : " open"}><summary>${n > 1 ? T(`The whole command (${n} lines)`) : a.cmd ? T("The whole command") : T("What the tab shows")}</summary><pre>${esc(ownLines(all))}</pre>` +
+    `${plain ? `<div class="hint">${T(`Claude Code says: ${esc(a.why)}`)}</div>` : ""}</details>` +
+    (end ? `<div class="hint">${T(`With no answer, Claude Code says No at ${esc(end)}.`)}</div>` : "");
 }
 function paintAsks(me) {
   const spot = liveSpot();
@@ -5411,18 +5421,18 @@ function paintAsks(me) {
     let body = "";
     if (ev.questions) {
       // a menu read off a tab's screen brings the whole prompt: a long command is what you say yes to
-      body = (ev.about ? askAbout(ev, open) : ev.detail ? `<pre class="prompt">${esc(ev.detail)}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${ev.about ? "Let it run?" : esc(q.question)}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
+      body = (ev.about ? askAbout(ev, open) : ev.detail ? `<pre class="prompt">${esc(ownLines(ev.detail))}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${ev.about ? T("Let it run?") : esc(ownWords(q.question))}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
         `<button type="button" data-l="${esc(o.label)}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
-      body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>Answer</button><button data-act="deny">Skip</button></div>' : "";
+      body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>' + T("Answer") + '</button><button data-act="deny">' + T("Skip") + '</button></div>' : "";
     } else {
-      body = ev.about ? askAbout(ev, open) : (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.summary || "")}</div>`) +
-        (ev.detail && !ev.plan ? `<details><summary>details</summary><pre>${esc(ev.detail)}</pre></details>` : "");
-      if (open) body += `<div class="row"><button class="primary" data-act="allow">${ev.plan ? "Approve" : "Allow"}</button>` +
-        (ev.can_remember ? '<button data-act="always">Allow &amp; don’t ask again</button>' : "") +
-        '<button class="danger" data-act="deny">Deny</button></div>';
+      body = ev.about ? askAbout(ev, open) : (ev.plan ? `<div class="what">${md(ev.plan)}</div>` : `<div class="what">${esc(ev.tool === "Send to tab" ? T(ev.summary) : ev.summary || "")}</div>`) +
+        (ev.detail && !ev.plan ? `<details><summary>${T("details")}</summary><pre>${esc(ev.tool === "Send to tab" ? ev.detail.replace(/^.*/, (l) => T(l)) : ev.detail)}</pre></details>` : "");
+      if (open) body += `<div class="row"><button class="primary" data-act="allow">${ev.plan ? T("Approve") : T("Allow")}</button>` +
+        (ev.can_remember ? '<button data-act="always">' + T("Allow & don’t ask again") + '</button>' : "") +
+        '<button class="danger" data-act="deny">' + T("Deny") + '</button></div>';
     }
-    card.innerHTML = `<h3>${open ? "" : "✓ "}${ev.about?.helper ? "A helper of " : ""}${aiName(me.meta)} wants to ${ev.about ? "run a command" : ev.questions ? "ask you" : ev.plan ? "start the plan" : "use " + esc(ev.tool)}${who}</h3>${body}` +
-      (open ? "" : `<div class="verdict">${esc(card.dataset.verdict || "answered")}</div>`);
+    card.innerHTML = `<h3>${open ? "" : "✓ "}${T(`${ev.about?.helper ? "A helper of " : ""}${aiName(me.meta)} wants to ${ev.about ? "run a command" : ev.questions ? "ask you" : ev.plan ? "start the plan" : "use " + esc(ev.tool)}`)}${who}</h3>${body}` +
+      (open ? "" : `<div class="verdict">${esc(card.dataset.verdict || T("answered"))}</div>`);
   });
 }
 $("msgs").addEventListener("click", async (e) => {
@@ -5432,7 +5442,7 @@ $("msgs").addEventListener("click", async (e) => {
   if (quote) { jumpTo(+quote.dataset.go); return; }
   const unq = e.target.closest(".unq");
   if (unq) {
-    unq.disabled = true; unq.textContent = "Taking back…";
+    unq.disabled = true; unq.textContent = T("Taking back…");
     try {
       const out = await api(`${base(cur.kind)}/${cur.id}/unqueue`, { key: unq.dataset.key });
       const t = $("text");                     // back in the box, to change or delete
@@ -5440,17 +5450,17 @@ $("msgs").addEventListener("click", async (e) => {
       const i = (cur.queued || []).findIndex((q) => q.key === unq.dataset.key);
       if (i >= 0) cur.queued.splice(i, 1);    // a repaint before the next look keeps it gone
       unq.closest(".b").remove();
-    } catch (err) { status(err.message, true); unq.disabled = false; unq.textContent = "Take back"; }
+    } catch (err) { status(err.message, true); unq.disabled = false; unq.textContent = T("Take back"); }
     return;
   }
   const bgstop = e.target.closest(".bgstop");
   if (bgstop) {
-    bgstop.disabled = true; bgstop.textContent = "Stopping…";
+    bgstop.disabled = true; bgstop.textContent = T("Stopping…");
     try {
       await api(`api/chats/${cur.id}/bg-stop`, { task_id: bgstop.dataset.tid });
       status("");
-      bgstop.textContent = "Stopped";
-    } catch (err) { status(err.message, true); bgstop.disabled = false; bgstop.textContent = "Stop"; }
+      bgstop.textContent = T("Stopped");
+    } catch (err) { status(err.message, true); bgstop.disabled = false; bgstop.textContent = T("Stop"); }
     return;
   }
   const rp = e.target.closest(".rp");
@@ -5533,7 +5543,7 @@ function loadOlder() {
 }
 async function olderPage(me) {
   const box = $("msgs"), btn = $("older"), here = () => cur === me && btn?.isConnected;
-  if (btn) btn.textContent = "Loading…";
+  if (btn) btn.textContent = T("Loading…");
   try {
     const { events } = await api(`${base(me.kind)}/${me.id}/history?before=${me.firstSeq}`);
     // an iPhone still springs back from the pull: the place would be lost
@@ -5544,14 +5554,14 @@ async function olderPage(me) {
     const last = me.lastB;           // older messages: a relay still to come joins the newest one
     for (const ev of events) { const el = draw(me, ev); if (el) holder.append(el); }
     me.lastB = last;
-    btn.textContent = "Load earlier";
+    btn.textContent = T("Load earlier");
     const h = box.scrollHeight;
     btn.after(holder);
     me.firstSeq = events[0].seq;
     box.scrollTop += box.scrollHeight - h;
     paintAsks(me);
     if (events[0].seq <= 1) btn.remove();
-  } catch (e) { if (here()) { btn.textContent = "Load earlier"; status(e.message, true); } }
+  } catch (e) { if (here()) { btn.textContent = T("Load earlier"); status(e.message, true); } }
 }
 // Scrolling up stops at the top; going up once more from there loads earlier
 // messages. A wheel or trackpad that is still turning from the way up is not
@@ -5605,7 +5615,7 @@ function paintPin() {
   if (!at || box.scrollHeight - box.scrollTop - box.clientHeight < 90) { pin.style.display = "none"; return; }
   if (pin.dataset.go !== String(at.seq)) {     // once a message, not once a scrolled frame
     pin.dataset.go = at.seq;
-    pin.innerHTML = `<span class="pw">You</span><span class="pt">${esc(at.snip)}</span>`;
+    pin.innerHTML = `<span class="pw">${T("You")}</span><span class="pt">${esc(at.snip)}</span>`;
   }
   pin.style.top = r.top + 8 + "px";
   pin.style.right = document.documentElement.clientWidth - r.right + 18 + "px";   // innerWidth shrinks as a phone zooms
@@ -5650,8 +5660,8 @@ function grow() {
 // box): shown faint in the empty box here too. Tab, or a tap on it, puts it in.
 function boxPlaceholder() {
   return cur && cur.kind === "groups" && cur.meta
-    ? `Message all ${(cur.meta.members || []).length} members (or @name…)`
-    : "Message";
+    ? T(`Message all ${(cur.meta.members || []).length} members (or @name…)`)
+    : T("Message");
 }
 function paintGhost() {
   const g = $("ghost"), t = $("text");
@@ -5660,7 +5670,7 @@ function paintGhost() {
   g.hidden = !show; t.placeholder = show ? "" : boxPlaceholder();
   if (!show) return;
   g.firstChild.textContent = s;
-  g.lastChild.textContent = matchMedia("(pointer: coarse)").matches ? "tap" : "Tab";
+  g.lastChild.textContent = matchMedia("(pointer: coarse)").matches ? T("tap") : "Tab";
   const cs = getComputedStyle(t), px = (v) => parseFloat(v) || 0;
   g.style.left = t.offsetLeft + px(cs.borderLeftWidth) + px(cs.paddingLeft) + "px";
   g.style.top = t.offsetTop + px(cs.borderTopWidth) + px(cs.paddingTop) + "px";
@@ -5717,7 +5727,7 @@ function cmdItems(lead, q) {
   if (!cmds) return [];
   const cx = cmds.cli === "codex", out = [];
   if (lead === "/") for (const c of cmds.builtins)
-    out.push({ put: "/" + c.name, title: c.description, tag: c.shows === "tab" ? "shows in the tab" : "" });
+    out.push({ put: "/" + c.name, title: T(c.description), tag: c.shows === "tab" ? T("shows in the tab") : "" });
   if (lead === "/" || cx) for (const k of cmds.skills)
     out.push({ put: (cx ? "$" : "/") + k.name, title: k.description, tag: "skill" });
   return out.filter((x) => x.put.slice(1).toLowerCase().includes(q))
@@ -5812,7 +5822,7 @@ async function screenLoad() {
     if (pre.textContent === now) return;
     pre.textContent = now;
     if (end) pre.scrollTop = pre.scrollHeight;
-  } catch (e) { $("scr-p").textContent = e.message; }
+  } catch (e) { $("scr-p").textContent = T(e.message); }
 }
 async function screenUp(tab) {               // the tab's screen is open this moment
   const res = await fetch(`api/tabs/${encodeURIComponent(tab)}/screen`, { cache: "no-store" });
@@ -5919,17 +5929,17 @@ $("stop").onclick = async () => {
 $("wakebtn").onclick = async () => {
   if (!cur || cur.kind !== "chats") return;
   const b = $("wakebtn");
-  b.disabled = true; b.textContent = "Resuming…"; status("");
+  b.disabled = true; b.textContent = T("Resuming…"); status("");
   clearWakeTimer();
   wakeTimer = setTimeout(() => {
     wakeTimer = null;
     if (cur && cur.state === "exited") {
-      b.disabled = false; b.textContent = "Resume tab";
+      b.disabled = false; b.textContent = T("Resume tab");
       status("The tab did not start again.", true);
     }
   }, 30000);
   try { await api(`api/chats/${cur.id}/wake`, {}); }
-  catch (e) { clearWakeTimer(); status(e.message, true); b.disabled = false; b.textContent = "Resume tab"; }
+  catch (e) { clearWakeTimer(); status(e.message, true); b.disabled = false; b.textContent = T("Resume tab"); }
 };
 
 // a file or a photo goes to tabit's uploads folder; its path goes into the message
@@ -6061,6 +6071,7 @@ function sheet(html, cls = "") {
   const box = $("sheetin");
   box.className = cls ? "in " + cls : "in";
   box.innerHTML = html;
+  $("sheet").lang = "en";
   if (!$("sheet").classList.contains("on")) sheetFrom = document.activeElement;
   $("sheet").classList.add("on"); behind(true);
   if (!box.contains(document.activeElement)) box.focus({ preventScroll: true });     // the next Tab lands in it
@@ -6115,7 +6126,7 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
   const freeRgb = free.filter((g) => g.color.startsWith("rgb"));
   const swatchBtn = (g) => {
     const bg = groupColorHex(g.color) || normalizeHex6(g.hex) || "var(--dim)";
-    const tip = g.color.startsWith("rgb") ? (groupColorHex(g.color) || normalizeHex6(g.hex) || g.color).toUpperCase() : g.color;
+    const tip = g.color.startsWith("rgb") ? (groupColorHex(g.color) || normalizeHex6(g.hex) || g.color).toUpperCase() : T(g.color);
     return `<button type="button" data-gc="${esc(g.color)}" title="${esc(tip)}" style="background:${esc(bg)}"></button>`;
   };
   // each AI's logins: more than one, and the form asks which; the last pick comes first
@@ -6125,29 +6136,29 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
     return acctsOf(cli).some((a) => a.name === kept) ? kept : cli === "claude" ? from?.account || "" : ""; };
   const clis = from?.clis || ["claude"];       // Codex, Grok and Antigravity too, when they are installed
   const lastCli = clis.includes(localStorage.getItem(ls("lastcli"))) ? localStorage.getItem(ls("lastcli")) : clis.includes("claude") ? "claude" : clis[0];
-  sheet(`<h2>New chat</h2>
+  sheet(`<h2>${T("New chat")}</h2>
     <div id="n-look"></div>
-    ${able.length ? `<label>On</label><select id="n-pc"><option value="">${esc(pcs.me || "This computer")} (this computer)</option>${able.map((p) => `<option value="${esc(p.id)}"${p.id === pc ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}
-    <label>Name (optional)</label><input id="n-title" maxlength="80" value="${esc(kept?.title || "")}">
-    <label>Group</label>
-    <select id="n-group"><option value="">No group</option>${others.map((g) => `<option value="${esc(g.color)}">${esc(g.name)}</option>`).join("")}${free.length ? `<option value="__new__">＋ New group…</option>` : others.length ? `<option disabled>All group colours in use</option>` : ""}</select>
+    ${able.length ? `<label>${T("On")}</label><select id="n-pc"><option value="">${esc(T(`${pcs.me || T("This computer")} (this computer)`))}</option>${able.map((p) => `<option value="${esc(p.id)}"${p.id === pc ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}
+    <label>${T("Name (optional)")}</label><input id="n-title" maxlength="80" value="${esc(kept?.title || "")}">
+    <label>${T("Group")}</label>
+    <select id="n-group"><option value="">${T("No group")}</option>${others.map((g) => `<option value="${esc(g.color)}">${esc(groupName(g.name))}</option>`).join("")}${free.length ? `<option value="__new__">${T("＋ New group…")}</option>` : others.length ? `<option disabled>${T("All group colours in use")}</option>` : ""}</select>
     <div id="n-newg" hidden>
-      <label>New group name</label><input id="n-gname" maxlength="40" placeholder="Group name">
-      <label>Group colour</label><div id="n-gcol">${freeClassic.length ? `<div class="gswatches">${freeClassic.map(swatchBtn).join("")}</div>` : ""}${freeRgb.length ? `<details class="gmore"${freeClassic.length ? "" : " open"}><summary>More colours (${freeRgb.length})</summary><div class="gswatches">${freeRgb.map(swatchBtn).join("")}</div></details>` : ""}</div>
+      <label>${T("New group name")}</label><input id="n-gname" maxlength="40" placeholder="${T("Group name")}">
+      <label>${T("Group colour")}</label><div id="n-gcol">${freeClassic.length ? `<div class="gswatches">${freeClassic.map(swatchBtn).join("")}</div>` : ""}${freeRgb.length ? `<details class="gmore"${freeClassic.length ? "" : " open"}><summary>${T(`More colours (${freeRgb.length})`)}</summary><div class="gswatches">${freeRgb.map(swatchBtn).join("")}</div></details>` : ""}</div>
     </div>
     ${clis.length > 1 ? `<label>AI</label><select id="n-cli">${clis.map((c) => `<option value="${esc(c)}"${c === lastCli ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select>` : ""}
-    <div id="n-acctbox" hidden><label>Account</label><select id="n-account"></select></div>
+    <div id="n-acctbox" hidden><label>${T("Account")}</label><select id="n-account"></select></div>
     <div id="n-use" hidden></div>
-    <div id="n-modelbox" hidden><label>Model</label><select id="n-model"></select>
-    <label>Thinking effort</label><select id="n-effort"></select></div>
-    <label>Folder on ${there ? esc(there.name) : "this computer"}</label>
+    <div id="n-modelbox" hidden><label>${T("Model")}</label><select id="n-model"></select>
+    <label>${T("Thinking effort")}</label><select id="n-effort"></select></div>
+    <label>${T(there ? `Folder on ${esc(there.name)}` : "Folder on this computer")}</label>
     <input id="n-cwd" value="${esc(last)}" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <div class="chips"><button id="n-browse" type="button">Browse…</button>${recent.map((c) => `<button type="button" data-cwd="${esc(c)}">${esc(tilde(c))}</button>`).join("")}</div>
-    <label>Conversation</label>
-    <select id="n-sess"><option value="">New conversation</option></select>
-    <div class="hint">This opens an AI tab in tabit${there ? ` on ${esc(there.name)}` : ""}, in that group. The chat is that tab.</div>
+    <div class="chips"><button id="n-browse" type="button">${T("Browse…")}</button>${recent.map((c) => `<button type="button" data-cwd="${esc(c)}">${esc(tilde(c))}</button>`).join("")}</div>
+    <label>${T("Conversation")}</label>
+    <select id="n-sess"><option value="">${T("New conversation")}</option></select>
+    <div class="hint">${T(`This opens an AI tab in tabit${there ? ` on ${esc(there.name)}` : ""}, in that group. The chat is that tab.`)}</div>
     <div class="hint" id="n-err" style="color:var(--red)"></div>
-    <div class="acts"><button type="button" id="n-cancel">Cancel</button><button type="button" class="primary" id="n-go">Start</button></div>`);
+    <div class="acts"><button type="button" id="n-cancel">${T("Cancel")}</button><button type="button" class="primary" id="n-go">${T("Start")}</button></div>`);
   const look = picker($("n-look"), { id: String(Math.random()), roll: true, ...kept?.look });
   if ($("n-pc")) $("n-pc").onchange = () => { newChat($("n-pc").value, { title: $("n-title").value, look: { ...look.get(), roll: false } }); $("n-pc")?.focus(); };
   let pickedColor = free[0]?.color || "";
@@ -6180,11 +6191,11 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
   // the models of the AI picked, and the efforts the model picked takes; the
   // last ones picked for that AI come first. Grok's model is set in its tab.
   const modelsOf = (cli) => (cli === "codex" ? from?.codex_models : cli === "agy" ? from?.agy_models
-    : cli === "claude" ? (from?.models || []).map((x) => ({ name: x, label: x || "default", efforts: from?.efforts || [""] })) : null) || [];
+    : cli === "claude" ? (from?.models || []).map((x) => ({ name: x, label: x || T("default"), efforts: from?.efforts || [""] })) : null) || [];
   const effortShown = (first) => {
     const cli = cliOf(), list = (modelsOf(cli).find((x) => x.name === $("n-model").value) || {}).efforts || [""];
     const want = first ? localStorage.getItem(ls("lasteffort-" + cli)) || "" : $("n-effort").value;
-    $("n-effort").innerHTML = opts(list, list.includes(want) ? want : "", (x) => x || "default");
+    $("n-effort").innerHTML = opts(list, list.includes(want) ? want : "", (x) => x || T("default"));
   };
   const modelShown = () => {
     const cli = cliOf(), list = modelsOf(cli), want = localStorage.getItem(ls("lastmodel-" + cli)) || "";
@@ -6196,14 +6207,14 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
   // the folder's past conversations of that AI that no tab holds, newest first
   let sessAsk = 0;
   const sessShown = async () => {
-    const n = ++sessAsk, box = $("n-sess"), fresh = '<option value="">New conversation</option>';
-    box.innerHTML = fresh + "<option disabled>Looking…</option>";
+    const n = ++sessAsk, box = $("n-sess"), fresh = '<option value="">' + T("New conversation") + '</option>';
+    box.innerHTML = fresh + "<option disabled>" + T("Looking…") + "</option>";
     try {
       const { sessions } = await api("api/chats/sessions" + at, { cli: cliOf(), cwd: $("n-cwd").value.trim() || "~" });
       if (n !== sessAsk) return;
       box.innerHTML = fresh + (sessions.length
-        ? sessions.map((x) => `<option value="${esc(x.id)}">${esc(timeAgo(x.ts) === "now" ? "now" : timeAgo(x.ts) + " ago")} · ${esc(x.title)}</option>`).join("")
-        : "<option disabled>No past conversations here</option>");
+        ? sessions.map((x) => `<option value="${esc(x.id)}">${esc(T(Date.now() / 1000 - x.ts < 60 ? "now" : timeAgo(x.ts) + " ago"))} · ${esc(x.title)}</option>`).join("")
+        : "<option disabled>" + T("No past conversations here") + "</option>");
     } catch (e) { if (n === sessAsk) box.innerHTML = fresh; }
   };
   if ($("n-cli")) $("n-cli").onchange = () => { acctShown(); modelShown(); sessShown(); };
@@ -6218,15 +6229,15 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
     const btn = $("n-go");
     if (btn.disabled || newChatBusy) return;     // also a sheet opened again meanwhile
     newChatBusy = true;
-    btn.disabled = true; btn.textContent = "Starting…";     // a tab takes seconds to start: one tap, one chat
+    btn.disabled = true; btn.textContent = T("Starting…");     // a tab takes seconds to start: one tap, one chat
     try {
       const cwd = $("n-cwd").value.trim() || "~";
       const cli = cliOf();
       const isNewGroup = $("n-group").value === "__new__";
       const gname = isNewGroup ? $("n-gname").value.trim() : "";
       if (isNewGroup && !gname) {
-        $("n-err").textContent = "Write a group name first.";
-        btn.disabled = false; btn.textContent = "Start";
+        $("n-err").textContent = T("Write a group name first.");
+        btn.disabled = false; btn.textContent = T("Start");
         $("n-gname").focus(); return;
       }
       const group = isNewGroup ? { group: pickedColor, group_name: gname } : { group: $("n-group").value };
@@ -6240,7 +6251,7 @@ async function newChat(pc = pcPick === PC_HERE ? "" : pcPick, kept = null) {
       if (model.model !== undefined) { localStorage.setItem(ls("lastmodel-" + cli), model.model); localStorage.setItem(ls("lasteffort-" + cli), model.effort); }
       closeSheet(); location.hash = "#c/" + chat.id;
       if (pc) loadComputers();
-    } catch (e) { if (btn.isConnected) { $("n-err").textContent = e.message + (pc && e.status === 502 ? ". The tab may be open there all the same: look in the list first." : ""); btn.disabled = false; btn.textContent = "Start"; } }
+    } catch (e) { if (btn.isConnected) { $("n-err").textContent = T(e.message + (pc && e.status === 502 ? ". The tab may be open there all the same: look in the list first." : "")); btn.disabled = false; btn.textContent = T("Start"); } }
     finally { newChatBusy = false; }
   };
 }
@@ -6252,21 +6263,21 @@ async function browse(start, done, pc = "") {
   async function show(path) {
     try {
       const d = await api("api/dirs?path=" + encodeURIComponent(path || "~") + (pc ? "&pc=" + encodeURIComponent(pc) : ""));
-      box.innerHTML = `<h2>Pick a folder</h2><div class="hint">${esc(d.show)}</div>
-        <div class="chips"><button type="button" id="d-new">＋ New folder</button></div>
-        <div class="chips" id="d-form" hidden><input id="d-name" placeholder="Folder name" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1"><button type="button" class="primary" id="d-make">Create</button></div>
+      box.innerHTML = `<h2>${T("Pick a folder")}</h2><div class="hint">${esc(d.show)}</div>
+        <div class="chips"><button type="button" id="d-new">${T("＋ New folder")}</button></div>
+        <div class="chips" id="d-form" hidden><input id="d-name" placeholder="${T("Folder name")}" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1"><button type="button" class="primary" id="d-make">${T("Create")}</button></div>
         <div class="hint" id="d-err" style="color:var(--red)"></div>
-        <div class="dirs">${d.parent ? '<div data-p="' + esc(d.parent) + '">‹ ..</div>' : ""}${d.dirs.map((x) => `<div data-p="${esc(x.path)}">📁 ${esc(x.name)}</div>`).join("")}${d.more ? '<div class="hint">more folders than shown</div>' : ""}</div>
-        <div class="acts"><button type="button" id="d-cancel">Back</button><button type="button" class="primary" id="d-use">Use this folder</button></div>`;
+        <div class="dirs">${d.parent ? '<div data-p="' + esc(d.parent) + '">‹ ..</div>' : ""}${d.dirs.map((x) => `<div data-p="${esc(x.path)}">📁 ${esc(x.name)}</div>`).join("")}${d.more ? '<div class="hint">' + T("more folders than shown") + '</div>' : ""}</div>
+        <div class="acts"><button type="button" id="d-cancel">${T("Back")}</button><button type="button" class="primary" id="d-use">${T("Use this folder")}</button></div>`;
       box.querySelectorAll(".dirs [data-p]").forEach((el) => { el.onclick = () => show(el.dataset.p); });
       $("d-use").onclick = () => { close(); done(d.path); };
       $("d-new").onclick = () => { $("d-form").hidden = false; $("d-new").hidden = true; $("d-name").focus(); };
       $("d-make").onclick = async () => {
         try { const out = await api("api/dirs/new" + (pc ? "?pc=" + encodeURIComponent(pc) : ""), { parent: d.path, name: $("d-name").value }); show(out.path); }
-        catch (e) { $("d-err").textContent = e.message; }
+        catch (e) { $("d-err").textContent = T(e.message); }
       };
     } catch (e) {
-      box.innerHTML = `<h2>Pick a folder</h2><div class="hint warn">${esc(e.message)}</div><div class="acts"><button id="d-cancel" type="button">Back</button></div>`;
+      box.innerHTML = `<h2>${T("Pick a folder")}</h2><div class="hint warn">${esc(T(e.message))}</div><div class="acts"><button id="d-cancel" type="button">${T("Back")}</button></div>`;
     }
     $("d-cancel").onclick = close;
   }
@@ -6276,21 +6287,21 @@ async function browse(start, done, pc = "") {
 async function newGroup() {
   if (!cfg) await loadList();
   const chats = cfg?.chats || [];
-  if (chats.length < 2) { sheet(`<h2>New group</h2><div class="hint">A group needs two chats or more. Start the chats first.</div><div class="acts"><button type="button" id="g-cancel">OK</button></div>`); $("g-cancel").onclick = closeSheet; return; }
-  sheet(`<h2>New group</h2>
-    <div class="hint">You talk to everyone at once, or to one with @name. A chat can pass a message on by starting a line with @name. After ${8} passes it stops and waits for you.</div>
-    <label>Name</label><input id="g-title" maxlength="80" placeholder="Team">
-    <label>Chats in it</label>
+  if (chats.length < 2) { sheet(`<h2>${T("New group")}</h2><div class="hint">${T("A group needs two chats or more. Start the chats first.")}</div><div class="acts"><button type="button" id="g-cancel">${T("OK")}</button></div>`); $("g-cancel").onclick = closeSheet; return; }
+  sheet(`<h2>${T("New group")}</h2>
+    <div class="hint">${T(`You talk to everyone at once, or to one with @name. A chat can pass a message on by starting a line with @name. After ${8} passes it stops and waits for you.`)}</div>
+    <label>${T("Name")}</label><input id="g-title" maxlength="80" placeholder="${T("Team")}">
+    <label>${T("Chats in it")}</label>
     ${chats.map((c) => `<label class="pick"><input type="checkbox" value="${esc(c.id)}"><span>${esc(c.title)} <span class="badge">${esc(tilde(c.cwd))}</span></span></label>`).join("")}
     <div class="hint" id="g-err" style="color:var(--red)"></div>
-    <div class="acts"><button type="button" id="g-cancel">Cancel</button><button type="button" class="primary" id="g-go">Create</button></div>`);
+    <div class="acts"><button type="button" id="g-cancel">${T("Cancel")}</button><button type="button" class="primary" id="g-go">${T("Create")}</button></div>`);
   $("g-cancel").onclick = closeSheet;
   $("g-go").onclick = async () => {
     const members = [...$("sheetin").querySelectorAll("input[type=checkbox]:checked")].map((x) => x.value);
     try {
       const { group } = await api("api/chat-groups", { title: $("g-title").value, members });
       closeSheet(); kind = "groups"; location.hash = "#g/" + group.id;
-    } catch (e) { $("g-err").textContent = e.message; }
+    } catch (e) { $("g-err").textContent = T(e.message); }
   };
 }
 
@@ -6317,18 +6328,18 @@ async function profile(t = cur) {
         return `<div class="av big ${hv.cls}" style="${hv.style}">${hv.html}</div>`;
       })();
   const actsHtml = metro
-    ? '<div class="acts prof-acts"><button type="button" class="primary" id="p-set">Settings</button><button type="button" id="p-close">Close</button></div>'
-    : '<div class="acts prof-acts"><button type="button" id="p-set">Settings</button><button type="button" class="primary" id="p-close">Close</button></div>';
+    ? '<div class="acts prof-acts"><button type="button" class="primary" id="p-set">' + T("Settings") + '</button><button type="button" id="p-close">' + T("Close") + '</button></div>'
+    : '<div class="acts prof-acts"><button type="button" id="p-set">' + T("Settings") + '</button><button type="button" class="primary" id="p-close">' + T("Close") + '</button></div>';
   if (t.kind === "groups") {
-    sheet(`<div class="prof-top"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${m.members.length} chats in this room</div></div></div>
+    sheet(`<div class="prof-top"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${T(`${m.members.length} chats in this room`)}</div></div></div>
       <div class="prof-scroll"><div class="plist">${m.members.map((x) => `<div class="prow" data-go="${esc(x.id)}"><span class="dot ${esc(x.state)}"></span><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint">${esc(x.title)}</span></div>`).join("")}</div></div>
       ${actsHtml}`, "sheet-flex");
     document.querySelectorAll(".prow").forEach((r) => { r.onclick = () => { closeSheet(); kind = "chats"; location.hash = "#c/" + r.dataset.go; }; });
   } else {
     sheet(`<div class="prof-top" style="--tc:${tc}"><div class="prof">${av}<h2>${esc(m.title)}</h2><div class="hint">${esc(tilde(m.cwd))}</div>
-      <div class="meta">${m.tab ? groupBadge(m.tab) : `<span class="badge m-${esc(m.mode)}">${esc(MODE_NAME[m.mode] || m.mode)}</span><span class="badge">${esc(m.model || "default model")}</span>`}</div></div>
+      <div class="meta">${m.tab ? groupBadge(m.tab) : `<span class="badge m-${esc(m.mode)}">${esc(T(MODE_NAME[m.mode] || m.mode))}</span><span class="badge">${esc(m.model || T("default model"))}</span>`}</div></div>
       <div id="p-stats"></div></div>
-      <div id="p-lib" class="prof-scroll" style="--tc:${tc}"><div class="hint">Loading…</div></div>
+      <div id="p-lib" class="prof-scroll" style="--tc:${tc}"><div class="hint">${T("Loading…")}</div></div>
       ${actsHtml}`, "sheet-flex");
     $("p-close").onclick = closeSheet;
     $("p-set").onclick = () => { closeSheet(); settings(t); };
@@ -6340,36 +6351,36 @@ async function profile(t = cur) {
       ]);
       if (tok !== profileSeq || !$("sheet").classList.contains("on")) return;
       const tasks = bg.tasks || [];
-      const bgHtml = tasks.length ? `<div class="lib"><h3>Background tasks</h3><div class="hint">${tasks.length} running</div>` +
-        tasks.map((task) => `<div class="bgrow"><div><span class="badge${task.server ? " srv" : ""}">${esc(task.server ? "server " + (task.ports || []).map((p) => ":" + p).join(",") : task.type)}</span>` +
+      const bgHtml = tasks.length ? `<div class="lib"><h3>${T("Background tasks")}</h3><div class="hint">${T(`${tasks.length} running`)}</div>` +
+        tasks.map((task) => `<div class="bgrow"><div><span class="badge${task.server ? " srv" : ""}">${esc(task.server ? T("server " + (task.ports || []).map((p) => ":" + p).join(",")) : task.type)}</span>` +
           `<b>${esc(task.description || task.command || task.label)}</b>` +
           `${task.command && task.description ? `<div class="hint">${esc(task.command)}</div>` : ""}</div>` +
-          `${task.stoppable ? `<button type="button" data-tid="${esc(task.id)}">Stop</button>` : ""}</div>`).join("") +
+          `${task.stoppable ? `<button type="button" data-tid="${esc(task.id)}">${T("Stop")}</button>` : ""}</div>`).join("") +
         `</div>` : "";
       const groups = {};
       for (const f of lib.files || []) (groups[ago(f.ts)] ||= []).push(f);
-      const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${k}</div>` +
+      const rows = ["Today", "This week", "Older"].filter((k) => groups[k]).map((k) => `<div class="lh">${T(k)}</div>` +
         groups[k].map((f) => {
           const ic = `<span class="f-ic" aria-hidden="true">${f.action === "Write" ? METRO_ICONS.file : METRO_ICONS.pen}</span>`;
           return `<a class="file" target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f.path)}&amp;render=1${pcOf(t.id) ? "&amp;pc=" + esc(encodeURIComponent(pcOf(t.id))) : ""}">${ic}<div><b>${esc(f.name)}</b><div class="hint">${esc(tilde(f.path))}</div></div></a>`;
         }).join("")).join("");
       const stEl = $("p-stats"), el = $("p-lib");
       if (stEl) {
-        stEl.innerHTML = `<div class="stats"><div><b>${+lib.turns || 0}</b>replies</div><div><b>${(lib.files || []).length}</b>files</div></div>`;
+        stEl.innerHTML = `<div class="stats"><div><b>${+lib.turns || 0}</b>${T("replies")}</div><div><b>${(lib.files || []).length}</b>${T("files")}</div></div>`;
       }
       if (el) {
-        el.innerHTML = bgHtml + `<div class="lib"><h3>Library</h3>${rows || '<div class="hint">Nothing made yet. Files Claude writes show up here.</div>'}</div>`;
+        el.innerHTML = bgHtml + `<div class="lib"><h3>${T("Library")}</h3>${rows || '<div class="hint">' + T("Nothing made yet. Files Claude writes show up here.") + '</div>'}</div>`;
         $("sheetin").querySelectorAll(".bgrow button[data-tid]").forEach((b) => {
           b.onclick = async () => {
-            b.disabled = true; b.textContent = "Stopping…";
+            b.disabled = true; b.textContent = T("Stopping…");
             try {
               await api(`api/chats/${t.id}/bg-stop`, { task_id: b.dataset.tid });
               b.closest(".bgrow").remove();
-            } catch (err) { status(err.message, true); b.disabled = false; b.textContent = "Stop"; }
+            } catch (err) { status(err.message, true); b.disabled = false; b.textContent = T("Stop"); }
           };
         });
       }
-    } catch (_e) { const el = $("p-lib"); if (el) el.textContent = "Could not load the library."; }
+    } catch (_e) { const el = $("p-lib"); if (el) el.textContent = T("Could not load the library."); }
   }
   $("p-close").onclick = closeSheet;
   $("p-set").onclick = () => { closeSheet(); settings(t); };
@@ -6390,24 +6401,26 @@ const settings = async (t = cur) => {
   if (!cfg) { try { cfg = await api("api/chats"); } catch (e) { toast(e.status ? e.message : "No connection to tabit.", true); return; } }   // a chat opened straight from a link
   return settingsSheet(t, m, cfg);
 };
+// its texts go through settings.js's language, as those of tabit's own Settings
 const settingsSheet = async (t, m, cfg) => {
   const done = () => { closeSheet(); loadList(); };
   const gone = () => { closeSheet(); if (cur && cur.id === t.id) location.hash = ""; else loadList(); };
   if (t.kind === "groups") {
-    sheet(`<h2>Group</h2><label>Name</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
-      <label>Members</label><div id="e-members"></div>
+    sheet(`<h2>${T("Group")}</h2><label>${T("Name")}</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
+      <label>${T("Members")}</label><div id="e-members"></div>
       <div class="hint" id="e-err" style="color:var(--red)"></div>
-      <div class="acts"><button type="button" class="danger" id="e-del">Delete group</button><button type="button" id="e-cancel">Cancel</button><button type="button" class="primary" id="e-save">Save</button></div>
-      <div class="hint">Deleting a group keeps its chats.</div>`);
+      <div class="acts"><button type="button" class="danger" id="e-del">${T("Delete group")}</button><button type="button" id="e-cancel">${T("Cancel")}</button><button type="button" class="primary" id="e-save">${T("Save")}</button></div>
+      <div class="hint">${T("Deleting a group keeps its chats.")}</div>`);
+    tabitLang.mark();
     const members = (g) => {
       const inside = new Set(g.members.map((x) => x.id));
       const others = (cfg.chats || []).filter((c) => !inside.has(c.id));
-      $("e-members").innerHTML = g.members.map((x) => `<div class="prow"><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint" style="flex:1">${esc(x.title)}</span><button type="button" data-rm="${esc(x.id)}" title="take out">✕</button></div>`).join("") +
-        (others.length ? `<div class="hint">Add a chat</div><div class="chips">${others.map((c) => `<button type="button" data-add="${esc(c.id)}">＋ ${esc(c.title)}</button>`).join("")}</div>` : "");
+      $("e-members").innerHTML = g.members.map((x) => `<div class="prow"><b style="color:${colorOf(x.alias)}">@${esc(x.alias)}</b><span class="hint" style="flex:1">${esc(x.title)}</span><button type="button" data-rm="${esc(x.id)}" title="${T("take out")}">✕</button></div>`).join("") +
+        (others.length ? `<div class="hint">${T("Add a chat")}</div><div class="chips">${others.map((c) => `<button type="button" data-add="${esc(c.id)}">＋ ${esc(c.title)}</button>`).join("")}</div>` : "");
     };
     const change = async (body) => {
       try { const out = await api(`api/chat-groups/${t.id}/members`, body); t.meta = out.group; members(out.group); $("e-err").textContent = ""; }
-      catch (e) { $("e-err").textContent = e.message; }
+      catch (e) { $("e-err").textContent = T(e.message); }
     };
     cfg = await api("api/chats");                       // the chats a group can take in
     members(m);
@@ -6416,8 +6429,8 @@ const settingsSheet = async (t, m, cfg) => {
       if (b.dataset.rm) change({ remove: [b.dataset.rm] });
       if (b.dataset.add) change({ add: [b.dataset.add] });
     };
-    $("e-save").onclick = async () => { try { await api(`api/chat-groups/${t.id}/edit`, { title: $("e-title").value }); done(); } catch (e) { $("e-err").textContent = e.message; } };
-    $("e-del").onclick = async () => { if (!confirm("Delete this group? Its chats stay.")) return; await api(`api/chat-groups/${t.id}/delete`, {}); gone(); };
+    $("e-save").onclick = async () => { try { await api(`api/chat-groups/${t.id}/edit`, { title: $("e-title").value }); done(); } catch (e) { $("e-err").textContent = T(e.message); } };
+    $("e-del").onclick = async () => { if (!confirm(T("Delete this group? Its chats stay."))) return; await api(`api/chat-groups/${t.id}/delete`, {}); gone(); };
   } else {
     const codex = m.tab && m.tab.cli === "codex";     // Codex's own logins and models
     const grok = m.tab && m.tab.cli === "grok";       // Grok's are set in its tab
@@ -6428,34 +6441,35 @@ const settingsSheet = async (t, m, cfg) => {
     const [agyModel, agyEffort] = agy ? (/^(.+)-(low|medium|high|xhigh|max)$/.exec(m.tab.model || "") || [0, m.tab.model || "", ""]).slice(1) : ["", ""];
     const modelNow = codex ? m.tab.model || "" : agyModel;
     if ((codex || agy) && modelNow && !cmodels.some((x) => x.name === modelNow)) cmodels.push({ name: modelNow, label: modelNow, efforts: ["", ...(agyEffort ? [agyEffort] : [])] });
-    sheet(`<h2>${t.planner ? "Planner" : "Chat"}</h2><div id="e-look"></div><div class="hint">${m.tab ? "Its tab in tabit: the name is the tab’s name" : esc(tilde(m.cwd))}</div>
-      <label>Name</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
-      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${esc(c)}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">Switch</button></div>
-      <div class="hint">The tab runs the AI you pick instead, in the same folder. It gets the recent messages and goes on. Switch back, and the earlier AI goes on with its own conversation.</div>` : ""}
-      <div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>Account</label><select id="e-account">${accts.map((a) => `<option value="${esc(a.name)}"${a.name === (m.account || "") ? " selected" : ""}>${esc(a.label)}</option>`).join("")}</select></div>
-      <div ${m.tab ? "hidden" : ""}><label>When Claude wants to do something</label><select id="e-mode">${opts(cfg.modes, m.mode, (x) => MODE_NAME[x])}</select>
-      <div class="hint warn" id="e-warn" ${m.mode === "bypass" ? "" : "hidden"}>Bypass: no questions asked.</div></div>
-      <label>Model</label><select id="e-model">${codex || agy
+    sheet(`<h2>${t.planner ? "Planner" : T("Chat")}</h2><div id="e-look"></div><div class="hint">${m.tab ? T("Its tab in tabit: the name is the tab’s name") : esc(tilde(m.cwd))}</div>
+      <label>${T("Name")}</label><input id="e-title" value="${esc(m.title)}" maxlength="80">
+      ${m.tab && (cfg.clis || []).length > 1 ? `<label>AI</label><div style="display:flex;gap:8px;align-items:center"><select id="e-cli" style="flex:1">${cfg.clis.map((c) => `<option value="${esc(c)}"${c === (m.tab.cli || "claude") ? " selected" : ""}>${AI_NAMES[c] || "Claude"}</option>`).join("")}</select><button type="button" id="e-switch">${T("Switch")}</button></div>
+      <div class="hint">${T("The tab runs the AI you pick instead, in the same folder. It gets the recent messages and goes on. Switch back, and the earlier AI goes on with its own conversation.")}</div>` : ""}
+      <div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>${T("Account")}</label><select id="e-account">${accts.map((a) => `<option value="${esc(a.name)}"${a.name === (m.account || "") ? " selected" : ""}>${esc(a.name ? a.label : T(a.label))}</option>`).join("")}</select></div>
+      <div ${m.tab ? "hidden" : ""}><label>${T("When Claude wants to do something")}</label><select id="e-mode">${opts(cfg.modes, m.mode, (x) => T(MODE_NAME[x]))}</select>
+      <div class="hint warn" id="e-warn" ${m.mode === "bypass" ? "" : "hidden"}>${T("Bypass: no questions asked.")}</div></div>
+      <label>${T("Model")}</label><select id="e-model">${codex || agy
         ? cmodels.map((x) => `<option value="${esc(x.name)}"${x.name === modelNow ? " selected" : ""}>${esc(x.label)}</option>`).join("")
-        : opts(cfg.models, m.tab ? aliasOf(m.tab.model) : m.model, (x) => x || "default")}</select>
-      <label>Thinking effort</label><select id="e-effort"></select></div>
-      <div class="hint" ${m.tab && m.tab.model ? "" : "hidden"}>${m.tab ? "Answering as " + esc(m.tab.model) + (grok ? ". Its login and model are set in its tab." : (agy ? ". Its login is set in its tab." : "") + " A new model starts with the next message, and only when the tab is not busy.") : ""}</div>
-      <div ${m.tab ? "hidden" : ""}><label>Connectors</label><button type="button" id="e-reload">↻ Reload Claude</button>
-      <div class="hint" id="e-reloaded">Changed a connector (Gmail, Strava…)? Tap this. The chat keeps its history.</div></div>
-      ${t.planner ? `<label>Your name on comments</label><input id="pp-name" maxlength="40" value="${esc(plan.name)}">
-      <label>Done shows the last … days</label><input id="pp-days" type="number" min="1" max="365" inputmode="numeric" value="${plan.done_days}">` : ""}
+        : opts(cfg.models, m.tab ? aliasOf(m.tab.model) : m.model, (x) => x || T("default"))}</select>
+      <label>${T("Thinking effort")}</label><select id="e-effort"></select></div>
+      <div class="hint" ${m.tab && m.tab.model ? "" : "hidden"}>${m.tab ? T("Answering as " + esc(m.tab.model)) + (grok ? T(". Its login and model are set in its tab.") : (agy ? T(". Its login is set in its tab.") : tabitLang.chinese() ? "。" : "") + (tabitLang.chinese() ? "" : " ") + T("A new model starts with the next message, and only when the tab is not busy.")) : ""}</div>
+      <div ${m.tab ? "hidden" : ""}><label>${T("Connectors")}</label><button type="button" id="e-reload">${T("↻ Reload Claude")}</button>
+      <div class="hint" id="e-reloaded">${T("Changed a connector (Gmail, Strava…)? Tap this. The chat keeps its history.")}</div></div>
+      ${t.planner ? `<label>${T("Your name on comments")}</label><input id="pp-name" maxlength="40" value="${esc(plan.name)}">
+      <label>${T("Done shows the last … days")}</label><input id="pp-days" type="number" min="1" max="365" inputmode="numeric" value="${plan.done_days}">` : ""}
       <div class="hint" id="e-err" style="color:var(--red)"></div>
-      <div class="acts">${m.default || t.planner ? "" : '<button type="button" class="danger" id="e-del">Delete</button>'}<button type="button" id="e-cancel">Cancel</button><button type="button" class="primary" id="e-save">Save</button></div>`);
+      <div class="acts">${m.default || t.planner ? "" : '<button type="button" class="danger" id="e-del">' + T("Delete") + "</button>"}<button type="button" id="e-cancel">${T("Cancel")}</button><button type="button" class="primary" id="e-save">${T("Save")}</button></div>`);
+    tabitLang.mark();
     if ($("e-switch")) $("e-switch").onclick = async () => {
       const cli = $("e-cli").value;
-      if (cli === (m.tab.cli || "claude")) { $("e-err").textContent = `It is ${AI_NAMES[cli] || "Claude"} already.`; return; }
+      if (cli === (m.tab.cli || "claude")) { $("e-err").textContent = T(`It is ${AI_NAMES[cli] || "Claude"} already.`); return; }
       $("e-switch").disabled = true;
       try { await api(`api/chats/${t.id}/switch`, { cli }); done(); }
-      catch (e) { $("e-err").textContent = e.message; if ($("e-switch")) $("e-switch").disabled = false; }
+      catch (e) { $("e-err").textContent = T(e.message); if ($("e-switch")) $("e-switch").disabled = false; }
     };
     $("e-reload").onclick = async () => {
-      try { await api(`api/chats/${t.id}/reload`, {}); $("e-err").textContent = ""; $("e-reloaded").textContent = "Done. Your next message starts a fresh Claude."; }
-      catch (e) { $("e-err").textContent = e.message; }
+      try { await api(`api/chats/${t.id}/reload`, {}); $("e-err").textContent = ""; $("e-reloaded").textContent = T("Done. Your next message starts a fresh Claude."); }
+      catch (e) { $("e-err").textContent = T(e.message); }
     };
     const look = picker($("e-look"), m);
     $("e-mode").onchange = () => { $("e-warn").hidden = $("e-mode").value !== "bypass"; };
@@ -6465,7 +6479,7 @@ const settingsSheet = async (t, m, cfg) => {
       const list = codex || agy ? ((cmodels.find((x) => x.name === $("e-model").value) || {}).efforts || [""]) : (cfg.efforts || [""]);
       let want = first ? effortNow : $("e-effort").value;
       if (!first && !list.includes(want)) want = "";      // another model: one it takes
-      $("e-effort").innerHTML = opts(list.includes(want) ? list : [...list, want], want, (x) => x || "default");
+      $("e-effort").innerHTML = opts(list.includes(want) ? list : [...list, want], want, (x) => x || T("default"));
     };
     effortsFill(true);
     $("e-model").onchange = () => effortsFill(false);
@@ -6477,9 +6491,9 @@ const settingsSheet = async (t, m, cfg) => {
         await api(`api/chats/${t.id}/edit`, asked());
         if (t.planner) planTook(await api("api/planner/settings", { done_days: +$("pp-days").value, name: $("pp-name").value }));
         done();
-      } catch (e) { $("e-err").textContent = e.message; }
+      } catch (e) { $("e-err").textContent = T(e.message); }
     };
-    if ($("e-del")) $("e-del").onclick = async () => { if (!confirm(m.tab ? "Delete this chat? Its tab in tabit closes too." : "Delete this chat and its history?")) return; try { await api(`api/chats/${t.id}/delete`, {}); gone(); } catch (e) { $("e-err").textContent = e.message; } };
+    if ($("e-del")) $("e-del").onclick = async () => { if (!confirm(T(m.tab ? "Delete this chat? Its tab in tabit closes too." : "Delete this chat and its history?"))) return; try { await api(`api/chats/${t.id}/delete`, {}); gone(); } catch (e) { $("e-err").textContent = T(e.message); } };
   }
   $("e-cancel").onclick = closeSheet;
 };
@@ -6508,14 +6522,14 @@ async function nearbyOffer(o) {
   nbAsked.add(o.id);
   if (!cfg) cfg = await api("api/chats").catch(() => null);    // the chats to pick from
   const box = $("sheet2in");
-  box.innerHTML = `<h2>📡 ${esc(o.from)}</h2><div class="hint">${esc(o.address)} wants to send you:</div>
+  box.innerHTML = `<h2>📡 ${esc(o.from)}</h2><div class="hint">${T(`${esc(o.address)} wants to send you:`)}</div>
     ${o.text ? `<div class="nb-text">${esc(o.text)}</div>` : ""}
     ${o.files.length ? `<div class="hint">${o.files.map((f) => `📎 ${esc(f.name)} (${sizeOf(f.size)})`).join("<br>")}</div>` : ""}
-    <label>Put it in</label>
-    <select id="nb-into"><option value="">Just keep it (Received in 📡)</option>${(cfg?.chats || []).filter((c) => !c.default).map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")}</select>
-    <div class="hint">A chat gets the text and the files' paths, typed to its AI as if you sent them.</div>
+    <label>${T("Put it in")}</label>
+    <select id="nb-into"><option value="">${T("Just keep it (Received in 📡)")}</option>${(cfg?.chats || []).filter((c) => !c.default).map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("")}</select>
+    <div class="hint">${T("A chat gets the text and the files' paths, typed to its AI as if you sent them.")}</div>
     <div class="hint" id="nb-oerr" style="color:var(--red)"></div>
-    <div class="acts"><button type="button" id="nb-no">Decline</button><button type="button" class="primary" id="nb-yes">Accept</button></div>`;
+    <div class="acts"><button type="button" id="nb-no">${T("Decline")}</button><button type="button" class="primary" id="nb-yes">${T("Accept")}</button></div>`;
   $("sheet2").classList.add("on");
   const close = () => { $("sheet2").classList.remove("on"); box.innerHTML = ""; };
   const done = async (accept) => {
@@ -6527,7 +6541,7 @@ async function nearbyOffer(o) {
       if (into) { close(); location.hash = "#c/" + into; return; }
     } catch (e) {
       if (e.status === 404) { close(); nearbySay("That offer is gone: it waited too long."); return; }
-      $("nb-oerr").textContent = e.message; $("nb-no").disabled = $("nb-yes").disabled = false; return;
+      $("nb-oerr").textContent = T(e.message); $("nb-no").disabled = $("nb-yes").disabled = false; return;
     }
     close();
     if (accept) nearbySheet();
@@ -6538,7 +6552,7 @@ async function nearbyOffer(o) {
 // a word about an offer, in the Nearby sheet: the list view has no status line
 async function nearbySay(text) {
   await nearbySheet();
-  if ($("nb-msg")) $("nb-msg").textContent = text;
+  if ($("nb-msg")) $("nb-msg").textContent = T(text);
 }
 async function sendFile(file) {    // upload one file; gives its path on this computer
   const body = await postUpload(file.name || "file", file);
@@ -6546,58 +6560,58 @@ async function sendFile(file) {    // upload one file; gives its path on this co
 }
 async function nearbySheet() {
   let st;
-  try { st = await api("api/chats/nearby"); } catch (e) { sheet(`<h2>Nearby</h2><div class="hint warn">${esc(e.message)}</div><div class="acts"><button type="button" id="nb-close">Close</button></div>`); $("nb-close").onclick = closeSheet; return; }
+  try { st = await api("api/chats/nearby"); } catch (e) { sheet(`<h2>${T("Nearby")}</h2><div class="hint warn">${esc(T(e.message))}</div><div class="acts"><button type="button" id="nb-close">${T("Close")}</button></div>`); $("nb-close").onclick = closeSheet; return; }
   nearbyWatch(st.on);
-  sheet(`<h2>📡 Nearby</h2>
-    <div class="hint">Send text and files to a tabit on this LAN, and get them from one. You are <b>${esc(st.name)}</b>.</div>
-    <label>Receiving</label>
-    <div><span class="nb-st${st.on ? " on" : ""}">${st.on ? "On until " + nbClock(st.until) : "Off"}</span></div>
-    <div class="chips">${st.times.map((k) => `<button type="button" data-nbon="${k}">${st.on ? "" : "On for "}${NB_TIMES[k] || k}</button>`).join("")}${st.on ? '<button type="button" id="nb-off">Turn off</button>' : ""}</div>
-    <div class="hint">${{
+  sheet(`<h2>${T("📡 Nearby")}</h2>
+    <div class="hint">${T(`Send text and files to a tabit on this LAN, and get them from one. You are <b>${esc(st.name)}</b>.`)}</div>
+    <label>${T("Receiving")}</label>
+    <div><span class="nb-st${st.on ? " on" : ""}">${T(st.on ? "On until " + nbClock(st.until) : "Off")}</span></div>
+    <div class="chips">${st.times.map((k) => `<button type="button" data-nbon="${k}">${T((st.on ? "" : "On for ") + (NB_TIMES[k] || k))}</button>`).join("")}${st.on ? '<button type="button" id="nb-off">' + T("Turn off") + '</button>' : ""}</div>
+    <div class="hint">${T(({
       opened: `tabit opened TCP port ${st.port} in the firewall while receiving, and closes it after.`,
       already: `TCP port ${st.port} is open in the firewall.`,
       manual: `The firewall is on, and tabit may not change it (sudo asks for a password). Run this once: <code>sudo ufw allow ${st.port}/tcp</code>`,
       none: `Others reach you on TCP port ${st.port}.`,
-    }[st.firewall] || `While receiving, others reach you on TCP port ${st.port}; tabit opens it in the firewall if needed.`} Each thing sent asks you first.</div>
-    <label>Send to</label>
-    <div class="chips"><select id="nb-to" style="flex:1"><option value="">Looking…</option></select><button type="button" id="nb-look">↻</button></div>
-    <textarea id="nb-text" rows="3" placeholder="Text (optional)"></textarea>
+    }[st.firewall] || `While receiving, others reach you on TCP port ${st.port}; tabit opens it in the firewall if needed.`))} ${T("Each thing sent asks you first.")}</div>
+    <label>${T("Send to")}</label>
+    <div class="chips"><select id="nb-to" style="flex:1"><option value="">${T("Looking…")}</option></select><button type="button" id="nb-look">↻</button></div>
+    <textarea id="nb-text" rows="3" placeholder="${T("Text (optional)")}"></textarea>
     <input type="file" id="nb-files" multiple>
     <div class="hint" id="nb-msg"></div>
-    <div class="acts"><button type="button" id="nb-close">Close</button><button type="button" class="primary" id="nb-send">Send</button></div>
-    ${st.got.length ? `<label>Received</label>${st.got.map((g) => `<div class="nb-got"><div class="who">${esc(g.from)} · ${timeAgo(g.ts)}</div>${g.text ? `<div class="nb-text">${esc(g.text)}</div>` : ""}<div class="nb-files">${g.files.map((f) => `<a target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f)}&amp;render=1">📎 ${esc(f.split("/").pop())}</a>`).join("")}</div></div>`).join("")}` : ""}`);
+    <div class="acts"><button type="button" id="nb-close">${T("Close")}</button><button type="button" class="primary" id="nb-send">${T("Send")}</button></div>
+    ${st.got.length ? `<label>${T("Received")}</label>${st.got.map((g) => `<div class="nb-got"><div class="who">${esc(g.from)} · ${timeAgo(g.ts)}</div>${g.text ? `<div class="nb-text">${esc(g.text)}</div>` : ""}<div class="nb-files">${g.files.map((f) => `<a target="_blank" rel="noopener" href="api/file?path=${encodeURIComponent(f)}&amp;render=1">📎 ${esc(f.split("/").pop())}</a>`).join("")}</div></div>`).join("")}` : ""}`);
   let peers = [];
   const look = async () => {
     const to = $("nb-to");          // the sheet may close before avahi answers
-    to.innerHTML = '<option value="">Looking…</option>';
+    to.innerHTML = '<option value="">' + T("Looking…") + '</option>';
     try { peers = (await api("api/chats/nearby/peers")).peers; } catch (e) { peers = []; }
     to.innerHTML = peers.length ? peers.map((x, i) => `<option value="${i}">${esc(x.name)} · ${esc(x.address)}</option>`).join("")
-      : '<option value="">No tabit nearby is receiving</option>';
+      : '<option value="">' + T("No tabit nearby is receiving") + '</option>';
   };
   look();
   $("nb-look").onclick = look;
   $("nb-close").onclick = closeSheet;
   $("sheetin").querySelectorAll("[data-nbon]").forEach((b) => { b.onclick = async () => {
-    try { await api("api/chats/nearby/on", { for: b.dataset.nbon }); nearbySheet(); } catch (e) { $("nb-msg").textContent = e.message; }
+    try { await api("api/chats/nearby/on", { for: b.dataset.nbon }); nearbySheet(); } catch (e) { $("nb-msg").textContent = T(e.message); }
   }; });
   if ($("nb-off")) $("nb-off").onclick = async () => { await api("api/chats/nearby/off", {}).catch(() => {}); nearbySheet(); };
   $("nb-send").onclick = async () => {
     // kept, not looked up again: the sheet may be closed when the answer comes
     const to = peers[$("nb-to").value], msg = $("nb-msg"), btn = $("nb-send"), box = $("nb-text"), pick = $("nb-files");
     const text = box.value, files = [...pick.files];
-    if (!to) { msg.textContent = "Pick a tabit to send to."; return; }
-    if (!text.trim() && !files.length) { msg.textContent = "Write something or pick a file."; return; }
+    if (!to) { msg.textContent = T("Pick a tabit to send to."); return; }
+    if (!text.trim() && !files.length) { msg.textContent = T("Write something or pick a file."); return; }
     btn.disabled = true;
     try {
-      msg.textContent = files.length ? "Uploading…" : "";
+      msg.textContent = files.length ? T("Uploading…") : "";
       const paths = [];
       for (const f of files) paths.push(await sendFile(f));
-      msg.textContent = `Waiting for ${to.name} to answer…`;
+      msg.textContent = T(`Waiting for ${to.name} to answer…`);
       const out = await api("api/chats/nearby/send", { to, text, files: paths });
-      msg.textContent = { accepted: "✓ Accepted", declined: "Declined", expired: "No answer", off: "They turned receiving off",
-        failed: "They accepted, but could not save it" }[out.answer] || out.answer;
+      msg.textContent = { accepted: T("✓ Accepted"), declined: T("Declined"), expired: T("No answer"), off: T("They turned receiving off"),
+        failed: T("They accepted, but could not save it") }[out.answer] || out.answer;
       if (out.answer === "accepted") { box.value = ""; pick.value = ""; }
-    } catch (e) { msg.textContent = e.message; }
+    } catch (e) { msg.textContent = T(e.message); }
     btn.disabled = false;
   };
 }
@@ -6635,7 +6649,7 @@ function toast(msg, bad = false) {
   const el = $("ctxtoast");
   if (!el) return;
   clearTimeout(toastTimer);
-  el.textContent = msg || "";
+  el.textContent = T(msg || "");
   el.className = bad ? "on err" : "on";
   toastTimer = setTimeout(() => { el.classList.remove("on"); }, 2200);
 }
@@ -6654,18 +6668,18 @@ async function copyToClipboard(text) {
   if (!ok) throw new Error("Copy failed");
 }
 function quickRename(t) {
-  sheet(`<h2>Rename ${t.kind === "groups" ? "group" : "chat"}</h2>
-    <label>Name</label>
+  sheet(`<h2>${T(t.kind === "groups" ? "Rename group" : "Rename chat")}</h2>
+    <label>${T("Name")}</label>
     <input id="rn-title" maxlength="80" value="${esc(t.title || "")}">
     <div class="hint" id="rn-err" style="color:var(--red)"></div>
-    <div class="acts"><button type="button" id="rn-cancel">Cancel</button><button type="button" class="primary" id="rn-save">Save</button></div>`);
+    <div class="acts"><button type="button" id="rn-cancel">${T("Cancel")}</button><button type="button" class="primary" id="rn-save">${T("Save")}</button></div>`);
   const inp = $("rn-title"), save = $("rn-save");
   inp.focus();
   inp.select();
   $("rn-cancel").onclick = closeSheet;
   const submit = async () => {
     const title = inp.value.trim();
-    if (!title) { $("rn-err").textContent = "Write a name first."; inp.focus(); return; }
+    if (!title) { $("rn-err").textContent = T("Write a name first."); inp.focus(); return; }
     save.disabled = true;
     try {
       await api(`${base(t.kind)}/${t.id}/edit`, { title });
@@ -6674,7 +6688,7 @@ function quickRename(t) {
       await loadList();
       toast("Renamed");
     } catch (e) {
-      if ($("rn-err")) $("rn-err").textContent = e.message;
+      if ($("rn-err")) $("rn-err").textContent = T(e.message);
       if (save.isConnected) save.disabled = false;
     }
   };
@@ -6748,7 +6762,7 @@ function renderCtxMenu(title, statusLabel, bodyHtml, highlightEl, clientX, clien
   closeCtxMenu();
   ctxPrevFocus = document.activeElement;
   const hd = `<div class="ctx-hd"><span class="ctx-hd-t">${esc(title)}</span>` +
-    `${statusLabel ? `<span class="ctx-hd-st">${esc(statusLabel)}</span>` : ""}</div>`;
+    `${statusLabel ? `<span class="ctx-hd-st">${esc(T(statusLabel))}</span>` : ""}</div>`;
   m.innerHTML = hd + bodyHtml;
   m.classList.add("on");
   m.setAttribute("aria-hidden", "false");
@@ -6816,11 +6830,11 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
   if (rowKind === "chats") {
     const mdl = row.tab ? [modelShort(row.tab.model), row.tab.effort].filter(Boolean).join(" · ") : "";
     if (mdl) parts.push(`<div class="ctx-info">${esc(mdl)}</div>`);
-    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: "Stop", icon: CTX_ICONS.stop }));
-    else if (st === "asleep" || st === "exited") parts.push(ctxBtnHtml({ act: "wake", label: st === "asleep" ? "Wake tab" : "Resume tab", icon: CTX_ICONS.wake }));
-    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
-    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
-    parts.push(ctxBtnHtml({ act: "profile", label: "Profile & Library…", icon: CTX_ICONS.profile }));
+    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: T("Stop"), icon: CTX_ICONS.stop }));
+    else if (st === "asleep" || st === "exited") parts.push(ctxBtnHtml({ act: "wake", label: st === "asleep" ? T("Wake tab") : T("Resume tab"), icon: CTX_ICONS.wake }));
+    parts.push(ctxBtnHtml({ act: "rename", label: T("Rename…"), icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: T("Settings…"), icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: T("Profile & Library…"), icon: CTX_ICONS.profile }));
 
     const clis = row.tab && Array.isArray(cfg?.clis) ? cfg.clis : [];
     const cliNow = (row.tab && row.tab.cli) || "claude";
@@ -6828,40 +6842,40 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     const groups = (cfg?.tabgroups && cfg.tabgroups.groups) || [];
     if (clis.length > 1 || accts.length >= 2 || row.tab) parts.push('<div class="ctx-sep"></div>');
     if (clis.length > 1) {
-      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Switch AI", icon: CTX_ICONS.ai, sub: true })}<div class="ctx-sub" role="menu">` +
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: T("Switch AI"), icon: CTX_ICONS.ai, sub: true })}<div class="ctx-sub" role="menu">` +
         clis.map((c) => ctxBtnHtml({ act: "switch", val: c, label: AI_NAMES[c] || c, check: c === cliNow, disabled: c === cliNow })).join("") +
         `</div></div>`);
     }
     if (accts.length >= 2) {
       const acctNow = row.account || "";
-      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Account", icon: CTX_ICONS.account, sub: true })}<div class="ctx-sub" role="menu">` +
-        accts.map((a) => ctxBtnHtml({ act: "account", val: a.name, label: a.label || a.name || "Default", check: a.name === acctNow, disabled: a.name === acctNow })).join("") +
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: T("Account"), icon: CTX_ICONS.account, sub: true })}<div class="ctx-sub" role="menu">` +
+        accts.map((a) => ctxBtnHtml({ act: "account", val: a.name, label: a.label || a.name || T("Default"), check: a.name === acctNow, disabled: a.name === acctNow })).join("") +
         `</div></div>`);
     }
     if (row.tab) {
       const gNow = row.tab.color || "";
-      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: "Group", icon: CTX_ICONS.group, sub: true })}<div class="ctx-sub" role="menu">` +
-        groups.map((g) => ctxBtnHtml({ act: "group", val: g.color, label: g.name, swatch: groupColorHex(g.color) || normalizeHex6(g.hex) || "var(--dim)", check: g.color === gNow })).join("") +
+      parts.push(`<div class="ctx-wrap">${ctxBtnHtml({ label: T("Group"), icon: CTX_ICONS.group, sub: true })}<div class="ctx-sub" role="menu">` +
+        groups.map((g) => ctxBtnHtml({ act: "group", val: g.color, label: groupName(g.name), swatch: groupColorHex(g.color) || normalizeHex6(g.hex) || "var(--dim)", check: g.color === gNow })).join("") +
         (groups.length ? '<div class="ctx-sep"></div>' : "") +
-        ctxBtnHtml({ act: "group", val: "__none__", label: "No group", check: !gNow }) +
+        ctxBtnHtml({ act: "group", val: "__none__", label: T("No group"), check: !gNow }) +
         `</div></div>`);
     }
     if (row.cwd) {
       parts.push('<div class="ctx-sep"></div>');
-      parts.push(ctxBtnHtml({ act: "copy-cwd", label: "Copy folder path", icon: CTX_ICONS.copy }));
+      parts.push(ctxBtnHtml({ act: "copy-cwd", label: T("Copy folder path"), icon: CTX_ICONS.copy }));
     }
     const protect = row.default || (typeof plan !== "undefined" && plan?.manager?.id === row.id);
     if (!protect) {
       parts.push('<div class="ctx-sep"></div>');
-      parts.push(ctxBtnHtml({ act: "delete", label: row.tab ? "Close / Delete tab…" : "Delete chat…", icon: CTX_ICONS.trash, danger: true }));
+      parts.push(ctxBtnHtml({ act: "delete", label: row.tab ? T("Close / Delete tab…") : T("Delete chat…"), icon: CTX_ICONS.trash, danger: true }));
     }
   } else {
-    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: "Stop group", icon: CTX_ICONS.stop }));
-    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
-    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
-    parts.push(ctxBtnHtml({ act: "profile", label: "Members…", icon: CTX_ICONS.profile }));
+    if (st === "working" || st === "waiting") parts.push(ctxBtnHtml({ act: "stop", label: T("Stop group"), icon: CTX_ICONS.stop }));
+    parts.push(ctxBtnHtml({ act: "rename", label: T("Rename…"), icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: T("Settings…"), icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: T("Members…"), icon: CTX_ICONS.profile }));
     parts.push('<div class="ctx-sep"></div>');
-    parts.push(ctxBtnHtml({ act: "delete", label: "Delete group…", icon: CTX_ICONS.trash, danger: true }));
+    parts.push(ctxBtnHtml({ act: "delete", label: T("Delete group…"), icon: CTX_ICONS.trash, danger: true }));
   }
 
   renderCtxMenu(row.title, stLabel, parts.join(""), cardEl, clientX, clientY, async (act, val) => {
@@ -6891,17 +6905,17 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
       const color = val === "__none__" ? "" : val;
       await api(`api/tabs/${encodeURIComponent(row.tab.id)}/group`, { color });
       const gObj = ((cfg?.tabgroups && cfg.tabgroups.groups) || []).find((g) => g.color === color);
-      toast(color ? `Moved to ${gObj ? gObj.name : color}` : "Removed from group");
+      toast(color ? `Moved to ${gObj ? groupName(gObj.name) : color}` : "Removed from group");
       await loadList();
     } else if (act === "copy-cwd") {
       await copyToClipboard(row.cwd);
       toast("Copied folder path");
     } else if (act === "delete") {
       if (rowKind === "groups") {
-        if (!confirm("Delete this group? Its chats stay.")) return;
+        if (!confirm(T("Delete this group? Its chats stay."))) return;
         await api(`api/chat-groups/${row.id}/delete`, {});
       } else {
-        if (!confirm(row.tab ? "Close and delete this AI tab?" : "Delete this chat and its history?")) return;
+        if (!confirm(row.tab ? T("Close and delete this AI tab?") : T("Delete this chat and its history?"))) return;
         await api(`api/chats/${row.id}/delete`, {});
       }
       if (cur && cur.id === row.id) location.hash = "";
@@ -6910,31 +6924,31 @@ function openCardCtxMenu(row, rowKind, cardEl, clientX, clientY) {
     }
   });
 }
-function openAccountColorSheet(k, label = acctLabels.get(k) || k || "Account") {
+function openAccountColorSheet(k, label = acctLabels.get(k) || k || T("Account")) {
   const cliPart = String(k || "").split("/")[0];
   const cliBadge = TILE_CLI[cliPart] || (cliPart ? cliPart.toUpperCase() : "CLAUDE");
   const defHex = defaultAccountColor(k);
   let pickedHex = normalizeHex6(accountColor(k)) || defHex;
   const presetsHtml = ACCOUNT_COLOR_PRESETS.map((p) =>
-    `<button type="button" class="ac-sw" data-hex="${esc(p.hex)}" title="${esc(p.name)}" aria-label="${esc(p.name)}" style="background:${esc(p.hex)}"></button>`
+    `<button type="button" class="ac-sw" data-hex="${esc(p.hex)}" title="${esc(T(p.name))}" aria-label="${esc(T(p.name))}" style="background:${esc(p.hex)}"></button>`
   ).join("");
-  sheet(`<h2>Account color</h2>
+  sheet(`<h2>${T("Account color")}</h2>
     <div id="ac-prev" class="ac-prev" style="--ac:${esc(pickedHex)};--ac-fg:${esc(contrastInk(pickedHex))}">
       <div class="ac-prev-who"><i class="ac-prev-dot" aria-hidden="true"></i><span>${esc(label)}</span></div>
       <span class="ac-prev-badge">${esc(cliBadge)}</span>
     </div>
-    <label>Presets</label>
+    <label>${T("Presets")}</label>
     <div id="ac-grid" class="ac-grid">${presetsHtml}</div>
-    <label>Custom color</label>
+    <label>${T("Custom color")}</label>
     <div class="ac-custom-row">
-      <input id="ac-pick" class="ac-native" type="color" value="${esc(pickedHex)}" aria-label="Pick custom color">
+      <input id="ac-pick" class="ac-native" type="color" value="${esc(pickedHex)}" aria-label="${T("Pick custom color")}">
       <input id="ac-hex" class="ac-hex" maxlength="7" value="${esc(pickedHex.toUpperCase())}" placeholder="#0078D7" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">
     </div>
     <div class="hint" id="ac-err" style="color:var(--red)"></div>
     <div class="acts">
-      <button type="button" id="ac-reset">Reset to default</button>
-      <button type="button" id="ac-cancel">Cancel</button>
-      <button type="button" class="primary" id="ac-save">Apply</button>
+      <button type="button" id="ac-reset">${T("Reset to default")}</button>
+      <button type="button" id="ac-cancel">${T("Cancel")}</button>
+      <button type="button" class="primary" id="ac-save">${T("Apply")}</button>
     </div>`);
   const prev = $("ac-prev"), grid = $("ac-grid"), pick = $("ac-pick"), hexInp = $("ac-hex"), err = $("ac-err");
   const paint = (hex, fromText = false) => {
@@ -6968,7 +6982,7 @@ function openAccountColorSheet(k, label = acctLabels.get(k) || k || "Account") {
     if (raw && !raw.startsWith("#")) raw = "#" + raw;
     const norm = normalizeHex6(raw) || pickedHex;
     if (!normalizeHex6(raw)) {
-      err.textContent = "Enter a 6-digit hex color like #0078D7.";
+      err.textContent = T("Enter a 6-digit hex color like #0078D7.");
       hexInp.focus();
       return;
     }
@@ -6983,27 +6997,27 @@ function openAccountColorSheet(k, label = acctLabels.get(k) || k || "Account") {
 }
 function openUsageCtxMenu(uEl, clientX, clientY) {
   const at = uEl.dataset.use || "", [pc, k] = useSplit(at);
-  const label = acctLabels.get(at) || k || "Account";
+  const label = acctLabels.get(at) || k || T("Account");
   const filtered = only.has(at);
   const curColor = accountColor(k).toLowerCase();
   const defColor = defaultAccountColor(k).toLowerCase();
   const isCustom = hasCustomAccountColor(k);
   const isPreset = ACCOUNT_COLOR_PRESETS.some((p) => p.hex.toLowerCase() === curColor);
   const colorSub = ACCOUNT_COLOR_PRESETS.map((p) =>
-    ctxBtnHtml({ act: "color", val: p.hex, label: p.name, swatch: p.hex, check: curColor === p.hex.toLowerCase() })
+    ctxBtnHtml({ act: "color", val: p.hex, label: T(p.name), swatch: p.hex, check: curColor === p.hex.toLowerCase() })
   ).join("") +
     '<div class="ctx-sep"></div>' +
-    ctxBtnHtml({ act: "color-custom", label: "Custom color…", icon: isPreset ? CTX_ICONS.palette : "", swatch: isPreset ? "" : curColor, check: !isPreset }) +
-    (isCustom ? ctxBtnHtml({ act: "color-reset", label: "Reset to default", swatch: defColor }) : "");
+    ctxBtnHtml({ act: "color-custom", label: T("Custom color…"), icon: isPreset ? CTX_ICONS.palette : "", swatch: isPreset ? "" : curColor, check: !isPreset }) +
+    (isCustom ? ctxBtnHtml({ act: "color-reset", label: T("Reset to default"), swatch: defColor }) : "");
   const parts = [
-    `<div class="ctx-wrap">${ctxBtnHtml({ label: "Change color", swatch: curColor, sub: true })}<div class="ctx-sub" role="menu">${colorSub}</div></div>`,
+    `<div class="ctx-wrap">${ctxBtnHtml({ label: T("Change color"), swatch: curColor, sub: true })}<div class="ctx-sub" role="menu">${colorSub}</div></div>`,
     '<div class="ctx-sep"></div>',
-    ctxBtnHtml({ act: "toggle", label: filtered ? "Remove account filter" : "Filter by this account", icon: CTX_ICONS.filter }),
+    ctxBtnHtml({ act: "toggle", label: filtered ? T("Remove account filter") : T("Filter by this account"), icon: CTX_ICONS.filter }),
   ];
-  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: "Show all accounts", icon: CTX_ICONS.grid }));
+  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: T("Show all accounts"), icon: CTX_ICONS.grid }));
   parts.push('<div class="ctx-sep"></div>');
-  parts.push(ctxBtnHtml({ act: "new-chat", label: "New chat…", icon: CTX_ICONS.plus }));
-  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
+  parts.push(ctxBtnHtml({ act: "new-chat", label: T("New chat…"), icon: CTX_ICONS.plus }));
+  parts.push(ctxBtnHtml({ act: "refresh", label: T("Refresh"), icon: CTX_ICONS.refresh }));
   renderCtxMenu(label, "ACCOUNT", parts.join(""), uEl, clientX, clientY, async (act, val) => {
     if (act === "color") {
       await setAccountColor(k, val);
@@ -7033,22 +7047,22 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
   const unq = bubbleEl.querySelector(".unq[data-key]");
   const sender = bubbleEl.dataset.who || (bubbleEl.classList.contains("me") ? "You" : "AI");
   const parts = [];
-  if (selText) parts.push(ctxBtnHtml({ act: "copy-sel", label: "Copy selection", icon: CTX_ICONS.copy }));
-  parts.push(ctxBtnHtml({ act: "copy-msg", label: "Copy message", icon: CTX_ICONS.copy }));
-  if (pre) parts.push(ctxBtnHtml({ act: "copy-code", label: "Copy code block", icon: CTX_ICONS.code }));
-  if (!$("kbbtn").hidden) parts.push(ctxBtnHtml({ act: "note", label: selText ? "Selection to a new note\u2026" : "To a new note\u2026", icon: CTX_ICONS.note }));
-  if (img && img.src) parts.push(ctxBtnHtml({ act: "open-img", label: "Open image", icon: CTX_ICONS.link }));
+  if (selText) parts.push(ctxBtnHtml({ act: "copy-sel", label: T("Copy selection"), icon: CTX_ICONS.copy }));
+  parts.push(ctxBtnHtml({ act: "copy-msg", label: T("Copy message"), icon: CTX_ICONS.copy }));
+  if (pre) parts.push(ctxBtnHtml({ act: "copy-code", label: T("Copy code block"), icon: CTX_ICONS.code }));
+  if (!$("kbbtn").hidden) parts.push(ctxBtnHtml({ act: "note", label: selText ? T("Selection to a new note\u2026") : T("To a new note\u2026"), icon: CTX_ICONS.note }));
+  if (img && img.src) parts.push(ctxBtnHtml({ act: "open-img", label: T("Open image"), icon: CTX_ICONS.link }));
   if (link) {
-    parts.push(ctxBtnHtml({ act: "open-link", label: "Open link in new tab", icon: CTX_ICONS.link }));
-    parts.push(ctxBtnHtml({ act: "copy-link", label: "Copy link", icon: CTX_ICONS.copy }));
+    parts.push(ctxBtnHtml({ act: "open-link", label: T("Open link in new tab"), icon: CTX_ICONS.link }));
+    parts.push(ctxBtnHtml({ act: "copy-link", label: T("Copy link"), icon: CTX_ICONS.copy }));
   }
-  if (bubbleEl.dataset.seq) parts.push(ctxBtnHtml({ act: "reply", label: "Reply", icon: CTX_ICONS.reply }));
-  if (unq) parts.push(ctxBtnHtml({ act: "unqueue", label: "Take back (unqueue)", icon: CTX_ICONS.stop }));
+  if (bubbleEl.dataset.seq) parts.push(ctxBtnHtml({ act: "reply", label: T("Reply"), icon: CTX_ICONS.reply }));
+  if (unq) parts.push(ctxBtnHtml({ act: "unqueue", label: T("Take back (unqueue)"), icon: CTX_ICONS.stop }));
   parts.push('<div class="ctx-sep"></div>');
-  parts.push(ctxBtnHtml({ act: "bottom", label: "Scroll to bottom", icon: CTX_ICONS.down }));
+  parts.push(ctxBtnHtml({ act: "bottom", label: T("Scroll to bottom"), icon: CTX_ICONS.down }));
   if (cur) {
-    parts.push(ctxBtnHtml({ act: "settings", label: "Chat settings…", icon: CTX_ICONS.settings }));
-    parts.push(ctxBtnHtml({ act: "profile", label: "Profile & Library…", icon: CTX_ICONS.profile }));
+    parts.push(ctxBtnHtml({ act: "settings", label: T("Chat settings…"), icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: T("Profile & Library…"), icon: CTX_ICONS.profile }));
   }
   renderCtxMenu(sender, "MESSAGE", parts.join(""), bubbleEl, clientX, clientY, async (act) => {
     if (act === "copy-sel") {
@@ -7096,26 +7110,26 @@ function openMessageCtxMenu(bubbleEl, targetEl, clientX, clientY) {
 }
 function openTalkCtxMenu(clientX, clientY) {
   const m = (cur && cur.meta) || {};
-  const title = m.title || "Chat";
+  const title = m.title || T("Chat");
   const stLabel = (cur && cur.state ? String(cur.state).toUpperCase() : "CHAT");
   const metro = document.body.classList.contains("metro");
   const msgs = $("msgs");
   const canScrollBottom = msgs && msgs.scrollHeight > msgs.clientHeight + 20;
   const parts = [];
   if (cur && (cur.state === "working" || cur.state === "waiting")) {
-    parts.push(ctxBtnHtml({ act: "stop", label: "Stop", icon: CTX_ICONS.stop }));
+    parts.push(ctxBtnHtml({ act: "stop", label: T("Stop"), icon: CTX_ICONS.stop }));
   }
   if (cur) {
-    parts.push(ctxBtnHtml({ act: "rename", label: "Rename…", icon: CTX_ICONS.rename }));
-    parts.push(ctxBtnHtml({ act: "settings", label: "Settings…", icon: CTX_ICONS.settings }));
-    parts.push(ctxBtnHtml({ act: "profile", label: cur.kind === "groups" ? "Members…" : "Profile & Library…", icon: CTX_ICONS.profile }));
+    parts.push(ctxBtnHtml({ act: "rename", label: T("Rename…"), icon: CTX_ICONS.rename }));
+    parts.push(ctxBtnHtml({ act: "settings", label: T("Settings…"), icon: CTX_ICONS.settings }));
+    parts.push(ctxBtnHtml({ act: "profile", label: cur.kind === "groups" ? T("Members…") : T("Profile & Library…"), icon: CTX_ICONS.profile }));
   }
-  if (canScrollBottom) parts.push(ctxBtnHtml({ act: "bottom", label: "Scroll to bottom", icon: CTX_ICONS.down }));
-  if (m.cwd) parts.push(ctxBtnHtml({ act: "copy-cwd", label: "Copy folder path", icon: CTX_ICONS.copy }));
+  if (canScrollBottom) parts.push(ctxBtnHtml({ act: "bottom", label: T("Scroll to bottom"), icon: CTX_ICONS.down }));
+  if (m.cwd) parts.push(ctxBtnHtml({ act: "copy-cwd", label: T("Copy folder path"), icon: CTX_ICONS.copy }));
   parts.push('<div class="ctx-sep"></div>');
-  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
-  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
-  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  parts.push(ctxBtnHtml({ act: "refresh", label: T("Refresh"), icon: CTX_ICONS.refresh }));
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? T("Switch to Classic style") : T("Switch to Live Tiles"), icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: T("Tabit settings…"), icon: CTX_ICONS.settings }));
   renderCtxMenu(title, stLabel, parts.join(""), null, clientX, clientY, async (act) => {
     if (act === "stop" && cur) {
       await api(`${base(cur.kind)}/${cur.id}/stop`, {});
@@ -7145,14 +7159,14 @@ function openPlannerCtxMenu(clientX, clientY) {
   const metro = document.body.classList.contains("metro");
   const inPlan = location.hash === "#p";
   const parts = [];
-  if (!inPlan) parts.push(ctxBtnHtml({ act: "open-plan", label: "Open Planner", icon: CTX_ICONS.plan }));
-  parts.push(ctxBtnHtml({ act: "plan-chat", label: "Open Planner chat", icon: CTX_ICONS.ai }));
-  if (inPlan && $("pladd") && !$("pladd").hidden) parts.push(ctxBtnHtml({ act: "plan-add", label: "New to-do…", icon: CTX_ICONS.plus }));
-  if (typeof plan !== "undefined" && plan?.manager) parts.push(ctxBtnHtml({ act: "plan-set", label: "Planner settings…", icon: CTX_ICONS.settings }));
+  if (!inPlan) parts.push(ctxBtnHtml({ act: "open-plan", label: T("Open Planner"), icon: CTX_ICONS.plan }));
+  parts.push(ctxBtnHtml({ act: "plan-chat", label: T("Open Planner chat"), icon: CTX_ICONS.ai }));
+  if (inPlan && $("pladd") && !$("pladd").hidden) parts.push(ctxBtnHtml({ act: "plan-add", label: T("New to-do…"), icon: CTX_ICONS.plus }));
+  if (typeof plan !== "undefined" && plan?.manager) parts.push(ctxBtnHtml({ act: "plan-set", label: T("Planner settings…"), icon: CTX_ICONS.settings }));
   parts.push('<div class="ctx-sep"></div>');
-  parts.push(ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }));
-  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
-  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  parts.push(ctxBtnHtml({ act: "refresh", label: T("Refresh"), icon: CTX_ICONS.refresh }));
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? T("Switch to Classic style") : T("Switch to Live Tiles"), icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: T("Tabit settings…"), icon: CTX_ICONS.settings }));
   renderCtxMenu("Planner", "PLAN", parts.join(""), null, clientX, clientY, async (act) => {
     if (act === "open-plan") location.hash = "#p";
     else if (act === "plan-chat") location.hash = "#p/c";
@@ -7166,16 +7180,16 @@ function openPlannerCtxMenu(clientX, clientY) {
 function openGeneralCtxMenu(clientX, clientY) {
   const metro = document.body.classList.contains("metro");
   const parts = [
-    ctxBtnHtml({ act: "new-chat", label: "New chat…", icon: CTX_ICONS.plus }),
-    ctxBtnHtml({ act: "new-group", label: "New group…", icon: CTX_ICONS.group }),
-    ctxBtnHtml({ act: "refresh", label: "Refresh", icon: CTX_ICONS.refresh }),
+    ctxBtnHtml({ act: "new-chat", label: T("New chat…"), icon: CTX_ICONS.plus }),
+    ctxBtnHtml({ act: "new-group", label: T("New group…"), icon: CTX_ICONS.group }),
+    ctxBtnHtml({ act: "refresh", label: T("Refresh"), icon: CTX_ICONS.refresh }),
   ];
-  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: "Clear account filter", icon: CTX_ICONS.filter }));
+  if (only.size > 0) parts.push(ctxBtnHtml({ act: "clear-filter", label: T("Clear account filter"), icon: CTX_ICONS.filter }));
   parts.push('<div class="ctx-sep"></div>');
-  parts.push(ctxBtnHtml({ act: "style", label: metro ? "Switch to Classic style" : "Switch to Live Tiles", icon: CTX_ICONS.grid }));
-  parts.push(ctxBtnHtml({ act: "terminal", label: "Open Terminal view", icon: CTX_ICONS.term }));
-  if (NEARBY_SHOWN) parts.push(ctxBtnHtml({ act: "nearby", label: "Nearby…", icon: CTX_ICONS.nearby }));
-  parts.push(ctxBtnHtml({ act: "tabit-settings", label: "Tabit settings…", icon: CTX_ICONS.settings }));
+  parts.push(ctxBtnHtml({ act: "style", label: metro ? T("Switch to Classic style") : T("Switch to Live Tiles"), icon: CTX_ICONS.grid }));
+  parts.push(ctxBtnHtml({ act: "terminal", label: T("Open Terminal view"), icon: CTX_ICONS.term }));
+  if (NEARBY_SHOWN) parts.push(ctxBtnHtml({ act: "nearby", label: T("Nearby…"), icon: CTX_ICONS.nearby }));
+  parts.push(ctxBtnHtml({ act: "tabit-settings", label: T("Tabit settings…"), icon: CTX_ICONS.settings }));
   renderCtxMenu("Tabit Chat", metro ? "METRO" : "CLASSIC", parts.join(""), null, clientX, clientY, async (act) => {
     if (act === "new-chat") newChat();
     else if (act === "new-group") newGroup();

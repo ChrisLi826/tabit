@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::{Rc, Weak};
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::{connect_drag_data_received, connect_event, connect_int, connect_void, idle_add, timeout_add};
 use tabit_vte::gtk::{
     add_class, container_clear, cstr, drag_dest_set_uri_list, event_button, event_type, file_chooser_filename,
@@ -60,11 +61,11 @@ fn find_status(needle: &str, all: &[(usize, usize)], sel: Option<(usize, usize)>
         return String::new();
     }
     if all.is_empty() {
-        return "No matches".into();
+        return tr("No matches").into();
     }
     match sel.and_then(|s| all.iter().position(|m| *m == s)) {
         Some(i) => format!("{}/{}", i + 1, all.len()),
-        None => format!("{} matches", all.len()),
+        None => trf(format!("{} matches", all.len())),
     }
 }
 
@@ -75,7 +76,7 @@ fn page_find_label(text: &str, out: Option<&str>) -> Option<String> {
     match out {
         None | Some("nohl") => None,
         Some(_) if text.is_empty() => Some(String::new()),
-        Some("0") => Some("No matches".into()),
+        Some("0") => Some(tr("No matches").into()),
         Some(out) => Some(out.to_string()),
     }
 }
@@ -236,25 +237,28 @@ impl NotePane {
         // their keys; the find bar over the editor
         let tools = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4) };
         add_class(tools, "note-tools");
-        let acc = |action: &str| crate::chrome::action_accel_label(action);
         let with_key = |text: &str, action: &str| {
-            let a = acc(action);
+            let a = crate::chrome::action_accel_label(action);
             if a.is_empty() { (text.to_string(), text.to_string()) } else { (format!("{text}  ({a})"), format!("{text} — {a}")) }
         };
-        let tool = |text: &str, action: &str, tip: &str, toggle: bool| {
-            let (label, tip_k) = with_key(text, action);
+        let tool = |text: &'static str, action: &'static str, tip: &'static str, toggle: bool| {
+            let empty = cstr("");
             let b = unsafe {
                 if toggle {
-                    tabit_vte::gtk::gtk_toggle_button_new_with_label(cstr(&label).as_ptr())
+                    tabit_vte::gtk::gtk_toggle_button_new_with_label(empty.as_ptr())
                 } else {
-                    gtk_button_new_with_label(cstr(&label).as_ptr())
+                    gtk_button_new_with_label(empty.as_ptr())
                 }
             };
-            let tip = if tip.is_empty() { tip_k } else { format!("{tip}{}", tip_k.strip_prefix(text).unwrap_or("")) };
-            unsafe {
-                tabit_vte::gtk::gtk_widget_set_tooltip_text(b, cstr(&tip).as_ptr());
-                gtk_box_pack_start(tools, b, 0, 0, 0);
-            }
+            crate::ui_util::in_lang(b, move || {
+                let (label, tip_k) = with_key(tr(text), action);
+                let tip = if tip.is_empty() { tip_k } else { format!("{}{}", tr(tip), tip_k.strip_prefix(tr(text)).unwrap_or("")) };
+                unsafe {
+                    tabit_vte::gtk::gtk_button_set_label(b, cstr(&label).as_ptr());
+                    tabit_vte::gtk::gtk_widget_set_tooltip_text(b, cstr(&tip).as_ptr());
+                }
+            });
+            unsafe { gtk_box_pack_start(tools, b, 0, 0, 0) };
             b
         };
         let has_web = WebKitPreview::is_available();
@@ -264,7 +268,8 @@ impl NotePane {
         let b64d_btn = tool("Base64 Dec", "note_b64_dec", "", false);
         let json_btn = tool("JSON Format", "note_json_fmt", "", false);
         let find_btn = tool("Find", "note_find", "Search the note", false);
-        let tip = unsafe { gtk_label_new(cstr("  (selection, or whole note if none)").as_ptr()) };
+        let tip = unsafe { gtk_label_new(cstr("").as_ptr()) };
+        crate::ui_util::in_lang(tip, move || set_label(tip, &format!("  {}", tr("(selection, or whole note if none)"))));
         add_class(tip, "session-sub");
         unsafe {
             tabit_vte::gtk::gtk_label_set_xalign(tip, 0.0);
@@ -283,7 +288,7 @@ impl NotePane {
         add_class(find_bar, "find-bar");
         let find_entry = unsafe { crate::chrome::ffi::gtk_search_entry_new() };
         unsafe {
-            gtk_entry_set_placeholder_text(find_entry, cstr("Search note...").as_ptr());
+            crate::ui_util::in_lang(find_entry, move || gtk_entry_set_placeholder_text(find_entry, cstr(tr("Search note...")).as_ptr()));
             crate::chrome::ffi::gtk_entry_set_width_chars(find_entry, 30);
             for f in [
                 crate::chrome::ffi::gtk_widget_set_margin_start,
@@ -294,20 +299,15 @@ impl NotePane {
                 f(find_bar, 4);
             }
         }
-        let icon_btn = |name: &std::ffi::CStr, tip: &str| unsafe {
-            let b = crate::chrome::ffi::gtk_button_new_from_icon_name(name.as_ptr(), crate::chrome::ffi::GTK_ICON_SIZE_BUTTON);
-            tabit_vte::gtk::gtk_widget_set_tooltip_text(b, cstr(tip).as_ptr());
-            b
+        let icon_btn = |name: &std::ffi::CStr| unsafe {
+            crate::chrome::ffi::gtk_button_new_from_icon_name(name.as_ptr(), crate::chrome::ffi::GTK_ICON_SIZE_BUTTON)
         };
-        let find_prev_btn = icon_btn(c"go-up-symbolic", "Previous occurrence");
-        let find_next_btn = icon_btn(c"go-down-symbolic", "Next occurrence");
-        let chk = |l: &str| unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr(l).as_ptr()) };
-        let (chk_case, chk_word, chk_hl) = (chk("Match Case"), chk("Whole Word"), chk("Highlight"));
-        unsafe {
-            tabit_vte::gtk::gtk_toggle_button_set_active(chk_hl, 1);
-            tabit_vte::gtk::gtk_widget_set_tooltip_text(chk_hl, cstr("Highlight all matches").as_ptr());
-        }
-        let find_close_btn = icon_btn(c"window-close-symbolic", "Close search");
+        let (find_prev_btn, find_next_btn) = (icon_btn(c"go-up-symbolic"), icon_btn(c"go-down-symbolic"));
+        let chk = || unsafe { tabit_vte::gtk::gtk_check_button_new_with_label(cstr("").as_ptr()) };
+        let (chk_case, chk_word, chk_hl) = (chk(), chk(), chk());
+        unsafe { tabit_vte::gtk::gtk_toggle_button_set_active(chk_hl, 1) };
+        let find_close_btn = icon_btn(c"window-close-symbolic");
+        crate::ui_util::in_lang(find_bar, move || crate::chrome::find_bar_says([find_prev_btn, find_next_btn, chk_case, chk_word, chk_hl, find_close_btn]));
         unsafe { crate::chrome::ffi::gtk_button_set_relief(find_close_btn, crate::chrome::ffi::GTK_RELIEF_NONE) };
         let status_lbl = unsafe { gtk_label_new(cstr("").as_ptr()) };
         add_class(status_lbl, "session-sub");
@@ -407,7 +407,7 @@ impl NotePane {
                         // the note is heavy
                         note.wanted_lang.set(note_guess_language(&p.to_string_lossy()));
                     }
-                    Err(e) => set_label(status_lbl, &format!("open failed: {e}")),
+                    Err(e) => set_label(status_lbl, &trf(format!("open failed: {e}"))),
                 }
             }
             note.set_modified(false);
@@ -687,7 +687,7 @@ impl NotePane {
                 true
             }
             Err(e) => {
-                show_message(parent_win(), GTK_MESSAGE_ERROR, "Could not save", Some(&e.to_string()));
+                show_message(parent_win(), GTK_MESSAGE_ERROR, tr("Could not save"), Some(&e.to_string()));
                 false
             }
         }
@@ -696,7 +696,7 @@ impl NotePane {
     /// Save an untitled note: a non-blocking chooser, then write and tell
     /// the app the tab now belongs to that file.
     fn save_as(&self) {
-        let ch = new_file_chooser(parent_win(), "Save note", GTK_FILE_CHOOSER_ACTION_SAVE, "Save");
+        let ch = new_file_chooser(parent_win(), tr("Save note"), GTK_FILE_CHOOSER_ACTION_SAVE, tr("Save"));
         if ch.is_null() {
             return;
         }
@@ -934,7 +934,7 @@ impl NotePane {
                 case,
                 word,
             ) else {
-                set_label(self.status_lbl, "No matches");
+                set_label(self.status_lbl, tr("No matches"));
                 return;
             };
             // Python `_update_note_search_status`: "2/5"
@@ -1014,7 +1014,7 @@ impl NotePane {
         }
         match b64_decode(&text) {
             Ok(out) => self.replace_range(s, e, &out),
-            Err(msg) => show_message(parent_win(), GTK_MESSAGE_ERROR, "Base64 decode failed", Some(&msg)),
+            Err(msg) => show_message(parent_win(), GTK_MESSAGE_ERROR, tr("Base64 decode failed"), Some(&msg)),
         }
     }
 
@@ -1046,7 +1046,7 @@ impl NotePane {
                     gtk_text_view_scroll_to_iter(self.editor, &mut it, 0.1, 0, 0.0, 0.0);
                     gtk_widget_grab_focus(self.editor);
                 }
-                show_message(parent_win(), GTK_MESSAGE_ERROR, "Invalid JSON", Some(&err.to_string()));
+                show_message(parent_win(), GTK_MESSAGE_ERROR, tr("Invalid JSON"), Some(&err.to_string()));
             }
         }
     }
@@ -1069,12 +1069,12 @@ impl NotePane {
     fn show_menu(self: &Rc<Self>, ev: *mut c_void) {
         let menu = unsafe { gtk_menu_new() };
         let items: [MenuEntry; 4] = [
-            ("Markdown Preview", "note_preview", |n| {
+            (tr("Markdown Preview"), "note_preview", |n| {
                 n.toggle_preview();
             }),
-            ("Base64 Encode", "note_b64_enc", NotePane::b64_encode),
-            ("Base64 Decode", "note_b64_dec", NotePane::b64_decode),
-            ("JSON Format", "note_json_fmt", NotePane::json_format),
+            (tr("Base64 Encode"), "note_b64_enc", NotePane::b64_encode),
+            (tr("Base64 Decode"), "note_b64_dec", NotePane::b64_decode),
+            (tr("JSON Format"), "note_json_fmt", NotePane::json_format),
         ];
         for (label, action, f) in items {
             // each item with its key from the current key map (Python)
@@ -1108,8 +1108,8 @@ impl NotePane {
             show_message(
                 parent_win(),
                 GTK_MESSAGE_WARNING,
-                "Markdown preview needs WebKit2",
-                Some("Install gir1.2-webkit2-4.0 and python3-markdown."),
+                tr("Markdown preview needs WebKit2"),
+                Some(&trf("Install gir1.2-webkit2-4.0 and python3-markdown.")),
             );
             return;
         }
@@ -1118,8 +1118,8 @@ impl NotePane {
             show_message(
                 parent_win(),
                 GTK_MESSAGE_WARNING,
-                "Empty Note Content",
-                Some("Cannot render Markdown preview for an empty note. Please type or paste some Markdown content first."),
+                tr("Empty Note Content"),
+                Some(tr("Cannot render Markdown preview for an empty note. Please type or paste some Markdown content first.")),
             );
             return;
         }
@@ -1154,8 +1154,8 @@ impl NotePane {
             show_message(
                 parent_win(),
                 GTK_MESSAGE_WARNING,
-                "YAML browser needs WebKit2",
-                Some("Install gir1.2-webkit2-4.0."),
+                tr("YAML browser needs WebKit2"),
+                Some(&trf("Install gir1.2-webkit2-4.0.")),
             );
             return false;
         }
@@ -1166,8 +1166,8 @@ impl NotePane {
                 show_message(
                     parent_win(),
                     GTK_MESSAGE_WARNING,
-                    "Empty Note Content",
-                    Some("Cannot render YAML tree for an empty note. Please type or paste YAML content first."),
+                    tr("Empty Note Content"),
+                    Some(tr("Cannot render YAML tree for an empty note. Please type or paste YAML content first.")),
                 );
                 return false;
             }
@@ -1175,10 +1175,10 @@ impl NotePane {
                 show_message(
                     parent_win(),
                     GTK_MESSAGE_WARNING,
-                    "Invalid YAML Syntax Warning",
-                    Some(&format!(
+                    tr("Invalid YAML Syntax Warning"),
+                    Some(&trf(format!(
                         "The note content contains invalid YAML syntax:\n\n{e}\n\nOpening tree browser with syntax error view."
-                    )),
+                    ))),
                 );
             }
         }

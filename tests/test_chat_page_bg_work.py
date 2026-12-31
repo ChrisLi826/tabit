@@ -47,7 +47,7 @@ const b = bgNoteHtml("background", ["shell: npm run dev (b7)"]);
 eq(b.includes("still running") && b.includes('data-tid="b7"'), true, "stop after reply");
 console.log("ok");
 """
-        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        out = subprocess.run(["node", "-e", "const T = (s) => s, groupName = T;\n" + script], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
 
     def test_page_acks_an_unseen_reply_beside_background_work(self):

@@ -10,6 +10,7 @@
 
 use crate::session::{ai_accounts_in, sh_quote};
 use serde_json::{json, Map, Value};
+use tabit_core::lang::{tr, trf};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -557,22 +558,22 @@ pub fn login_tab_argv(run: &str) -> Vec<String> {
 /// What a desktop Settings row shows of one login.
 pub fn account_row_text(prog: &str, name: &str, st: &Value, many_progs: bool) -> String {
     let who = if st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let email = st.get("email").and_then(|v| v.as_str()).filter(|e| !e.is_empty()).unwrap_or("logged in");
+        let email = st.get("email").and_then(|v| v.as_str()).filter(|e| !e.is_empty()).unwrap_or(tr("logged in"));
         let mut who = match st.get("subscriptionType").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
             Some(plan) => format!("{email} · {plan}"),
             None => email.to_string(),
         };
         match st.get("login").and_then(|v| v.as_str()) {
-            Some("expired") => who += " · login expired",
-            Some("unknown") => who += " · not checked",
+            Some("expired") => who += &format!(" · {}", tr("login expired")),
+            Some("unknown") => who += &format!(" · {}", tr("not checked")),
             _ => {}
         }
         who
     } else {
-        "not logged in".to_string()
+        tr("not logged in").to_string()
     };
     let tag = if many_progs { format!("{} · ", capitalize(prog)) } else { String::new() };
-    format!("{tag}{} — {who}", if name.is_empty() { "Default" } else { name })
+    format!("{tag}{} — {who}", if name.is_empty() { tr("Default") } else { name })
 }
 
 fn capitalize(s: &str) -> String {
@@ -606,13 +607,13 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
     };
     let outer = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     let head = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
-    let title = label(if many { "AI accounts" } else { "Claude accounts" });
-    let again = crate::ui_util::flat_icon_button("view-refresh-symbolic", "Check the logins again");
+    let title = label(if many { tr("AI accounts") } else { tr("Claude accounts") });
+    let again = crate::ui_util::flat_icon_button("view-refresh-symbolic", tr("Check the logins again"));
     let rows = unsafe { gtk_box_new(GTK_ORIENTATION_VERTICAL, 4) };
     let add_row = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6) };
     let prog_cb = unsafe { gtk_combo_box_text_new() };
     let new_name = unsafe { gtk_entry_new() };
-    let add = unsafe { gtk_button_new_with_label(cstr("Add").as_ptr()) };
+    let add = unsafe { gtk_button_new_with_label(cstr(tr("Add")).as_ptr()) };
     // Python: a dim note that wraps (an unwrapped one widened Settings)
     let msg = crate::ui_util::hint_label("");
     unsafe {
@@ -620,7 +621,7 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
         crate::ui_util::ffi::gtk_widget_set_margin_top(outer, 8);
         gtk_widget_set_tooltip_text(
             title,
-            cstr("Each account logs in on its own, and +AI picks one per tab. They share settings, instructions, skills and the session list, so a session can go on under another account.").as_ptr(),
+            cstr(tr("Each account logs in on its own, and +AI picks one per tab. They share settings, instructions, skills and the session list, so a session can go on under another account.")).as_ptr(),
         );
         gtk_box_pack_start(head, title, 1, 1, 0);
         gtk_box_pack_start(head, again, 0, 0, 0);
@@ -631,7 +632,7 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
         if many {
             gtk_box_pack_start(add_row, prog_cb, 0, 0, 0);
         }
-        gtk_entry_set_placeholder_text(new_name, cstr("new account name, e.g. work").as_ptr());
+        gtk_entry_set_placeholder_text(new_name, cstr(tr("new account name, e.g. work")).as_ptr());
         gtk_box_pack_start(add_row, new_name, 1, 1, 0);
         gtk_box_pack_start(add_row, add, 0, 0, 0);
         for w in [head, rows, add_row, msg] {
@@ -642,9 +643,9 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
         // in a tab: the browser page opens from there, and a code, if the
         // program asks for one, is typed there
         crate::app::TabitApp::open_login_tab(run, name);
-        let text = format!(
+        let text = trf(format!(
             "A tab to log in to “{name}” is open. Close Settings, finish there (a browser page, maybe a code to paste), then reopen Settings to see it."
-        );
+        ));
         unsafe { gtk_label_set_text(msg, cstr(&text).as_ptr()) };
     };
     let refresh: LateFn = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -662,27 +663,27 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
                 }
                 // always there: whether a login still works cannot always be checked
                 let again = st.get("loggedIn").and_then(|v| v.as_bool()).unwrap_or(false);
-                let b = unsafe { gtk_button_new_with_label(cstr(if again { "Log in again" } else { "Log in" }).as_ptr()) };
-                let shown = if name.is_empty() { "Default".to_string() } else { name.clone() };
+                let b = unsafe { gtk_button_new_with_label(cstr(if again { tr("Log in again") } else { tr("Log in") }).as_ptr()) };
+                let shown = if name.is_empty() { tr("Default").to_string() } else { name.clone() };
                 let run2 = run.clone();
                 connect_void(b, "clicked", move || login(&run2, &shown));
                 unsafe { gtk_box_pack_start(r, b, 0, 0, 0) };
                 if !name.is_empty() {
-                    let b = crate::ui_util::flat_icon_button("user-trash-symbolic", "Remove this account");
+                    let b = crate::ui_util::flat_icon_button("user-trash-symbolic", tr("Remove this account"));
                     unsafe { tabit_vte::gtk::gtk_widget_set_can_focus(b, 1) };
                     let (p2, n2, run2, rf) = (prog.clone(), name.clone(), run.clone(), std::rc::Rc::clone(&refresh));
                     connect_void(b, "clicked", move || {
                         // a tab on it would lose its login under its feet
                         let why = match crate::app::TabitApp::account_users_now(&run2, &format!("{p2}:{n2}")) {
                             Some((tabs, notes)) => remove_blocked(&n2, &tabs, notes),
-                            None => Some("tabit is busy: try again.".to_string()),
+                            None => Some(tr("tabit is busy: try again.").to_string()),
                         };
                         if let Some(t) = why {
-                            unsafe { gtk_label_set_text(msg, cstr(&t).as_ptr()) };
+                            unsafe { gtk_label_set_text(msg, cstr(&trf(&t)).as_ptr()) };
                             return;
                         }
-                        let q = format!("Remove {} account “{n2}”?", capitalize(&p2));
-                        let detail = "This computer forgets its login. Sessions and settings stay: they are shared.";
+                        let q = trf(format!("Remove {} account “{n2}”?", capitalize(&p2)));
+                        let detail = tr("This computer forgets its login. Sessions and settings stay: they are shared.");
                         if confirm_dialog(dialog, &q, detail) {
                             account_remove(&AccountDirs::real(), &p2, &n2);
                             let f = rf.borrow().clone();
@@ -752,7 +753,7 @@ pub fn accounts_box(dialog: *mut libc::c_void) -> *mut libc::c_void {
             let prog = unsafe { ptr_to_string(gtk_combo_box_get_active_id(prog_cb)) };
             let prog = if prog == "codex" { "codex" } else { "claude" };
             match account_add(&AccountDirs::real(), prog, &name) {
-                Err(e) => unsafe { gtk_label_set_text(msg, cstr(&format!("Not added: {e}")).as_ptr()) },
+                Err(e) => unsafe { gtk_label_set_text(msg, cstr(&trf(format!("Not added: {e}"))).as_ptr()) },
                 Ok(run) => {
                     unsafe { gtk_entry_set_text(new_name, cstr("").as_ptr()) };
                     f();
@@ -783,8 +784,8 @@ fn confirm_dialog(parent: *mut libc::c_void, text: &str, detail: &str) -> bool {
             return false;
         }
         gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), cstr(detail).as_ptr());
-        gtk_dialog_add_button(d, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(d, cstr("Remove").as_ptr(), GTK_RESPONSE_OK);
+        gtk_dialog_add_button(d, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(d, cstr(tr("Remove")).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(d, GTK_RESPONSE_CANCEL);
         let go = gtk_dialog_run(d) == GTK_RESPONSE_OK;
         gtk_widget_destroy(d);

@@ -33,7 +33,7 @@ console.log("ok");
 
     def test_the_sheet_sends_only_the_name_for_grok(self):
         src = _page()
-        self.assertIn('<div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>Account</label>', src)
+        self.assertIn('<div ${grok ? "hidden" : ""}><div ${agy ? "hidden" : ""}><label>${T("Account")}</label>', src)
         self.assertIn("const asked = () => grok ? { title: $(\"e-title\").value, ...look.get() }", src)
         # Antigravity: its model and effort, never an account
         self.assertIn('agy ? { title: $("e-title").value, model: $("e-model").value, '

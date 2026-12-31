@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{load_settings, save_settings};
 use tabit_server::tailscale::{self, Outcome, Runner, SetupState, SetupUi, SystemRunner};
 use tabit_vte::events::{idle_add, timeout_add};
@@ -127,14 +128,14 @@ pub fn retry_delay(fails: u32) -> u32 {
 
 /// The setup question's title and text (Python `_tailscale_prepare.consent`).
 pub fn consent_text(steps: &[String]) -> (&'static str, String) {
-    let list: Vec<String> = steps.iter().map(|s| format!("  \u{2022} {s}")).collect();
+    let list: Vec<String> = steps.iter().map(|s| format!("  \u{2022} {}", trf(s))).collect();
     (
-        "Set up Tailscale for tabit Remote?",
-        format!(
+        tr("Set up Tailscale for tabit Remote?"),
+        trf(format!(
             "Remote needs Tailscale ready on this computer. tabit will:\n\n{}\n\n\
              Steps that change the system ask for your password (sudo).",
             list.join("\n")
-        ),
+        )),
     )
 }
 
@@ -179,14 +180,15 @@ pub fn label_markup(state: &str, detail: &str, url: &str, pending: Option<&(Stri
         // the setup waits for the user: say for what, with the page
         text = format!("Remote: {what}");
     }
+    let text = trf(text);
     let host = url.rsplit("//").next().unwrap_or("").split('.').next().unwrap_or("");
     let mut markup = format!("<span foreground=\"{color}\">\u{25cf}</span> {}", markup_escape(&text));
     if !host.is_empty() && state == "online" {
         markup.push_str(&format!(" \u{b7} {}", markup_escape(host)));
     }
-    let mut tip = detail.to_string();
+    let mut tip = trf(detail);
     if let Some((_, page)) = pending {
-        markup.push_str(&format!(" \u{b7} <a href=\"{}\">open</a>", markup_escape(page)));
+        markup.push_str(&format!(" \u{b7} <a href=\"{}\">{}</a>", markup_escape(page), tr("open")));
         tip.push('\n');
         tip.push_str(page);
     }
@@ -634,6 +636,15 @@ impl TabitApp {
             }
             false
         });
+    }
+
+    /// The sidebar's line about Remote, in the language picked just now.
+    pub(crate) fn remote_say_again(&self) {
+        let label = self.remote.label as *mut c_void;
+        if !label.is_null() && unsafe { crate::chrome::ffi::gtk_widget_get_visible(label) } != 0 {
+            let (state, detail) = (*lock(&self.remote.shown), lock(&self.remote.detail).clone());
+            self.remote_show(state, &detail);
+        }
     }
 
     pub(crate) fn remote_show(&self, state: &'static str, detail: &str) {

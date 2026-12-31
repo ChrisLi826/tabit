@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use crate::session::{load_commands, QuickCmd};
 use tabit_core::config::{config_dir, write_json_atomic};
+use tabit_core::lang::{tr, trf};
 use tabit_vte::events::connect_void;
 use tabit_vte::gtk::{
     add_class, cstr, gtk_button_new_with_label, gtk_container_add, gtk_dialog_add_button, gtk_dialog_get_content_area,
@@ -322,15 +323,15 @@ fn accel_of(c: &QuickCmd) -> Option<Accel> {
 /// it is free.
 pub fn key_holder(keys: &KeyMap, cmds: &[QuickCmd], me: usize, a: Accel) -> Option<String> {
     if is_terminals(a) {
-        return Some("the terminal and the programs in it".into());
+        return Some(tr("the terminal and the programs in it").into());
     }
     if is_text_size(a) {
-        return Some("the text size".into());
+        return Some(tr("the text size").into());
     }
     let act = DEFAULT_KEY_ACTIONS.iter().find(|(act, _, _)| keys.parsed.get(*act) == Some(&a));
-    act.map(|(_, label, _)| format!("\u{201c}{label}\u{201d}")).or_else(|| {
+    act.map(|(_, label, _)| if tabit_core::lang::is_chinese() { format!("\u{300c}{}\u{300d}", tr(label)) } else { format!("\u{201c}{label}\u{201d}") }).or_else(|| {
         let other = cmds.iter().enumerate().find(|(i, c)| *i != me && accel_of(c) == Some(a));
-        other.map(|(_, c)| format!("the command \u{201c}{}\u{201d}", c.short()))
+        other.map(|(_, c)| trf(format!("the command \u{201c}{}\u{201d}", c.short())))
     })
 }
 
@@ -365,8 +366,8 @@ impl Held {
 
 /// The keys that more than one action or quick command has, a line for each.
 fn shared_keys(km: &KeyMap, cmds: &[QuickCmd]) -> Vec<String> {
-    let acts = DEFAULT_KEY_ACTIONS.iter().filter_map(|(act, label, _)| Some((*km.parsed.get(*act)?, label.to_string())));
-    let cmds = cmds.iter().filter_map(|c| Some((accel_of(c)?, format!("Quick command \u{201c}{}\u{201d}", c.short()))));
+    let acts = DEFAULT_KEY_ACTIONS.iter().filter_map(|(act, label, _)| Some((*km.parsed.get(*act)?, tr(label).to_string())));
+    let cmds = cmds.iter().filter_map(|c| Some((accel_of(c)?, trf(format!("Quick command \u{201c}{}\u{201d}", c.short())))));
     let mut seen: Vec<(Accel, Vec<String>)> = Vec::new();
     for (a, label) in acts.chain(cmds) {
         match seen.iter_mut().find(|(x, _)| *x == a) {
@@ -454,7 +455,7 @@ pub fn split_key_groups() -> (usize, usize) {
 /// `_accel_label_from_name`.
 pub fn accel_text(name: &str) -> String {
     if name.is_empty() {
-        return "Off".into();
+        return tr("Off").into();
     }
     let Some(a) = parse_accel(name) else {
         return name.to_string();
@@ -477,13 +478,13 @@ where
 
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("Keyboard shortcuts").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("Keyboard shortcuts")).as_ptr());
         gtk_window_set_transient_for(dlg, parent_win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-        gtk_dialog_add_button(dlg, cstr("Reset defaults").as_ptr(), GTK_RESPONSE_APPLY);
-        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(dlg, cstr("Save").as_ptr(), GTK_RESPONSE_OK);
+        gtk_dialog_add_button(dlg, cstr(tr("Reset defaults")).as_ptr(), GTK_RESPONSE_APPLY);
+        gtk_dialog_add_button(dlg, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Save")).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
     }
     let grid = unsafe { uf::gtk_grid_new() };
@@ -506,7 +507,11 @@ where
         let col = (ci * 2) as libc::c_int;
         let mut r: libc::c_int = 0;
         for (name, acts) in &KEY_GROUPS[range] {
-            let header = crate::ui_util::label_left(name);
+            let header = crate::ui_util::label_left(match *name {
+                // "Tab" is a key too, and that keeps its name
+                "Tab" if tabit_core::lang::is_chinese() => tr("Tab (shortcuts)"),
+                n => tr(n),
+            });
             add_class(header, "section");
             unsafe {
                 if col > 0 {
@@ -519,7 +524,7 @@ where
             }
             r += 1;
             for act in *acts {
-                let lbl = crate::ui_util::label_left(label_of(act));
+                let lbl = crate::ui_util::label_left(tr(label_of(act)));
                 let btn = unsafe { gtk_button_new_with_label(cstr(&accel_text(&accels.borrow()[*act])).as_ptr()) };
                 unsafe {
                     uf::gtk_widget_set_margin_start(lbl, if col > 0 { 36 } else { 12 }); // under the group header
@@ -533,7 +538,7 @@ where
                     if capture.get() != 0 {
                         return; // one capture at a time
                     }
-                    unsafe { gtk_button_set_label(btn, c"Press a key\u{2026}".as_ptr()) };
+                    unsafe { gtk_button_set_label(btn, cstr(tr("Press a key\u{2026}")).as_ptr()) };
                     let def = DEFAULT_KEY_ACTIONS.iter().find(|(a, _, _)| *a == act).map(|(_, _, d)| *d).unwrap_or("");
                     let (accels, cap2, act) = (Rc::clone(&accels), Rc::clone(&capture), act.clone());
                     let id = tabit_vte::events::connect_event(dlg, "key-press-event", move |ev| {
@@ -544,7 +549,7 @@ where
                         let new = match pick(kv, state) {
                             Pick::Wait => return true, // wait for the real key
                             Pick::Bare => {
-                                unsafe { gtk_button_set_label(btn, c"Add Ctrl, Alt or an F key\u{2026}".as_ptr()) };
+                                unsafe { gtk_button_set_label(btn, cstr(tr("Add Ctrl, Alt or an F key\u{2026}")).as_ptr()) };
                                 return true; // go on waiting
                             }
                             Pick::Cancel => accels.borrow()[&act].clone(),
@@ -566,12 +571,12 @@ where
             }
         }
     }
-    let hint = crate::ui_util::label_left(
+    let hint = crate::ui_util::label_left(&trf(
         "Click a shortcut, then press the new keys. Backspace turns it off, Delete brings its default back, Esc cancels.\n\
          Always there: Ctrl+plus, Ctrl+minus and Ctrl+0 for the text size. On a group\u{2019}s header F2 renames the group.\n\
          A quick command gets its key in its own window: the pencil at the end of the bar under the terminal.\n\
          Stored in ~/.config/tabit/keys.json",
-    );
+    ));
     unsafe {
         uf::gtk_widget_set_margin_top(hint, 8);
         let area = gtk_dialog_get_content_area(dlg);
@@ -599,8 +604,8 @@ where
         if !dups.is_empty() {
             crate::ui_util::message(
                 dlg,
-                "Two things share one shortcut",
-                &format!("Only one of them would ever run. Change one of these, then save again:\n\n{}", dups.join("\n")),
+                tr("Two things share one shortcut"),
+                &format!("{}\n\n{}", tr("Only one of them would ever run. Change one of these, then save again:"), dups.join("\n")),
             );
             continue;
         }

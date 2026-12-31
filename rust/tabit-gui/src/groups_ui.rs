@@ -9,6 +9,7 @@ use crate::app::{TabEntry, TabitApp};
 use crate::theme::{all_group_colors, group_hex_map, BASE_GROUP_COLORS};
 use std::collections::HashMap;
 use tabit_core::config::save_settings;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::gtk::{add_class, remove_class};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -939,7 +940,7 @@ fn ghost_row(listbox: *mut c_void, key: &RowKey) -> *mut c_void {
     let (color, icon, text) = match key {
         RowKey::Header(c) => {
             let names = m.as_ref().map(|m| Value::Object(m.group_names.clone()));
-            (Some(c.clone()), None, format!("▾ {}", crate::theme::group_label(c, names.as_ref()).to_uppercase()))
+            (Some(c.clone()), None, format!("▾ {}", crate::theme::group_shown(c, names.as_ref()).to_uppercase()))
         }
         RowKey::Tab(id) => {
             let t = m.as_ref().and_then(|m| m.tabs.iter().find(|t| t.id == *id).map(|t| (t.saved.color.clone(), t.saved.icon.clone(), t.saved.label.clone())));
@@ -1033,26 +1034,26 @@ pub fn show_header_menu(collapsed: bool, color: &str, ev: *const c_void) {
     let menu = unsafe { gtk_menu_new() };
     let c = color.to_string();
     let c1 = c.clone();
-    menu_item(menu, if collapsed { "Expand group" } else { "Collapse group" }, move |a| {
+    menu_item(menu, if collapsed { tr("Expand group") } else { tr("Collapse group") }, move |a| {
         if let Ok(mut m) = a.try_borrow_mut() {
             m.toggle_group_collapse(&c1);
         }
     });
     let c2 = c.clone();
-    menu_item(menu, "Rename group…", move |a| rename_group(a, &c2));
+    menu_item(menu, tr("Rename group…"), move |a| rename_group(a, &c2));
     let c3 = c.clone();
-    menu_item(menu, "Move group up", move |a| {
+    menu_item(menu, tr("Move group up"), move |a| {
         if let Ok(mut m) = a.try_borrow_mut() {
             m.move_group_by(&c3, -1);
         }
     });
     let c4 = c.clone();
-    menu_item(menu, "Move group down", move |a| {
+    menu_item(menu, tr("Move group down"), move |a| {
         if let Ok(mut m) = a.try_borrow_mut() {
             m.move_group_by(&c4, 1);
         }
     });
-    menu_item(menu, "Ungroup", move |a| {
+    menu_item(menu, tr("Ungroup"), move |a| {
         if let Ok(mut m) = a.try_borrow_mut() {
             let mut st = m.group_state();
             st.ungroup(&c);
@@ -1137,12 +1138,12 @@ pub fn on_tab_press(id: &str, ev: *const c_void) -> Option<bool> {
         }
         let n = app.try_borrow().ok()?.chrome.picked.len();
         let menu = unsafe { gtk_menu_new() };
-        menu_item(menu, &format!("Add {n} selected tabs to a group"), |a| {
+        menu_item(menu, &trf(format!("Add {n} selected tabs to a group")), |a| {
             if let Ok(mut m) = a.try_borrow_mut() {
                 m.group_marked();
             }
         });
-        menu_item(menu, "Clear selection", |a| {
+        menu_item(menu, tr("Clear selection"), |a| {
             if let Ok(mut m) = a.try_borrow_mut() {
                 m.clear_marks();
             }
@@ -1633,7 +1634,7 @@ pub fn status_glyph(st: &str) -> Option<&'static str> {
 
 /// Python `tips` in `_set_agent_status`.
 pub fn status_tip(st: &str) -> &'static str {
-    match st {
+    tr(match st {
         "working" => "▶ Working",
         "idle" => "⏸ Idle — waiting for prompt",
         "blocked" => "? Needs input / approval",
@@ -1642,7 +1643,7 @@ pub fn status_tip(st: &str) -> &'static str {
         "background-unseen" => "↻✔ Replied (not seen yet) — background work still running",
         "exited" | "done" | "asleep" => "✕ Process exited",
         _ => "Status unknown",
-    }
+    })
 }
 
 /// The red dot of a tab that is recorded, where an AI tab has its status;
@@ -1654,7 +1655,7 @@ pub fn set_rec_dot(glyph: *mut c_void, path: Option<&str>) {
     add_class(glyph, "rec");
     unsafe {
         gtk_label_set_text(glyph, cstr("\u{25cf}").as_ptr());
-        gtk_widget_set_tooltip_text(glyph, cstr(&format!("Recording to {path}")).as_ptr());
+        gtk_widget_set_tooltip_text(glyph, cstr(&trf(format!("Recording to {path}"))).as_ptr());
         gtk_widget_set_no_show_all(glyph, 0);
         gtk_widget_show(glyph);
     }
@@ -1727,12 +1728,20 @@ fn set_row_agent_tip(glyph: *mut c_void, tip: &str) {
         let p = gtk_widget_get_tooltip_text(row);
         let cur = ptr_to_string(p);
         g_free(p as *mut c_void);
-        let base = cur.split(TIP_AGENT).next().unwrap_or("");
-        gtk_widget_set_tooltip_text(row, cstr(&format!("{base}{TIP_AGENT} {tip}")).as_ptr());
+        let base = agent_at(&cur).map_or(cur.as_str(), |i| &cur[..i]);
+        gtk_widget_set_tooltip_text(row, cstr(&format!("{base}{}", agent_line(tip))).as_ptr());
     }
 }
 
-const TIP_AGENT: &str = "\nagent:";
+/// The last line of a row's tooltip: what its AI does.
+fn agent_line(tip: &str) -> String {
+    if tabit_core::lang::is_chinese() { format!("\nAI\u{ff1a}{tip}") } else { format!("\nagent: {tip}") }
+}
+
+/// Where that line begins; the language may have changed since.
+fn agent_at(tip: &str) -> Option<usize> {
+    tip.find("\nagent:").or_else(|| tip.find("\nAI\u{ff1a}"))
+}
 
 /// A tab row's tooltip: its whole name, its folder, and a short command.
 /// An AI's or a tmux tab's command is hundreds of letters and says nothing.
@@ -1759,7 +1768,7 @@ pub fn set_row_tip(row: *mut c_void, tip: &str) {
         let p = gtk_widget_get_tooltip_text(row);
         let cur = ptr_to_string(p);
         g_free(p as *mut c_void);
-        let agent = cur.find(TIP_AGENT).map(|i| &cur[i..]).unwrap_or("");
+        let agent = agent_at(&cur).map(|i| &cur[i..]).unwrap_or("");
         gtk_widget_set_tooltip_text(row, cstr(&format!("{tip}{agent}")).as_ptr());
     }
 }
@@ -1827,11 +1836,12 @@ pub fn group_ai_buckets(tabs: &[(Option<&str>, &str, &str)], collapsed: &HashSet
 /// Python `_fill_group_header_ai_summaries`: the summary tooltip,
 /// "Working×2: a, b · Idle×1: c" (four names per status).
 pub fn group_ai_tip(buckets: &GroupAiBuckets) -> String {
+    let colon = colon();
     buckets
         .iter()
         .map(|(st, names)| {
             let shown: Vec<&str> = names.iter().take(4).map(String::as_str).collect();
-            format!("{}\u{d7}{}: {}", crate::toasts::slot_tip(st), names.len(), shown.join(", "))
+            format!("{}\u{d7}{}{colon}{}", crate::toasts::slot_tip(st), names.len(), shown.join(", "))
         })
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
@@ -1841,7 +1851,12 @@ pub fn group_ai_tip(buckets: &GroupAiBuckets) -> String {
 /// status and up to eight of its tabs ("Working: a, b").
 pub fn group_slot_tip(st: &str, names: &[String]) -> String {
     let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
-    format!("{}: {}", crate::toasts::slot_tip(st), shown.join(", "))
+    format!("{}{}{}", crate::toasts::slot_tip(st), colon(), shown.join(", "))
+}
+
+/// What stands between a word and its list.
+fn colon() -> &'static str {
+    if tabit_core::lang::is_chinese() { "\u{ff1a}" } else { ": " }
 }
 
 impl TabitApp {
@@ -1953,7 +1968,7 @@ pub fn build_group_header(color: &str, name: &str, collapsed: bool, members: usi
         gtk_container_add(row, bx);
         gtk_widget_set_tooltip_text(
             row,
-            cstr(if collapsed { "Click to expand" } else { "Click to collapse" }).as_ptr(),
+            cstr(if collapsed { tr("Click to expand") } else { tr("Click to collapse") }).as_ptr(),
         );
         HEADERS.with(|h| h.borrow_mut().insert(color.to_string(), row as usize));
         row
@@ -2057,7 +2072,7 @@ mod row_look_tests {
 
 /// Python `_group_color_label`: "Teal", or "#68F8C8" for an rgb colour.
 pub fn group_color_label(color: &str) -> String {
-    crate::theme::group_label(color, None)
+    crate::theme::group_shown(color, None)
 }
 
 /// Python's "Group color" submenu: None, the 13 named colours, the rgb
@@ -2077,7 +2092,7 @@ pub fn append_group_color_menu(
     let sub = unsafe { gtk_menu_new() };
     let add = |target: *mut c_void, color: Option<&str>| {
         let label = match color {
-            None => if cur.is_none() { "✓ None".to_string() } else { "None".to_string() },
+            None => if cur.is_none() { format!("✓ {}", tr("None")) } else { tr("None").to_string() },
             Some(c) => {
                 let base = group_color_label(c);
                 let mut l = base.clone();
@@ -2085,7 +2100,7 @@ pub fn append_group_color_menu(
                     l = format!("{base} ({g})");
                 }
                 if used.contains(c) {
-                    l.push_str("  [In use]");
+                    l.push_str(&format!("  {}", tr("[In use]")));
                 }
                 if cur == Some(c) {
                     l = format!("✓ {l}");
@@ -2127,7 +2142,7 @@ pub fn append_group_color_menu(
         }
     }
     if !more.is_empty() {
-        let mi = unsafe { gtk_menu_item_new_with_label(cstr(&format!("More colors ({})", more.len())).as_ptr()) };
+        let mi = unsafe { gtk_menu_item_new_with_label(cstr(&trf(format!("More colors ({})", more.len()))).as_ptr()) };
         let msub = unsafe { gtk_menu_new() };
         for c in more {
             add(msub, Some(c));
@@ -2137,7 +2152,7 @@ pub fn append_group_color_menu(
             gtk_menu_shell_append(sub, mi);
         }
     }
-    let root = unsafe { gtk_menu_item_new_with_label(c"Group color".as_ptr()) };
+    let root = unsafe { gtk_menu_item_new_with_label(cstr(tr("Group color")).as_ptr()) };
     unsafe {
         gtk_menu_item_set_submenu(root, sub);
         gtk_menu_shell_append(menu, root);

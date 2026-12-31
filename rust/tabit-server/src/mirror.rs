@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -454,9 +454,12 @@ impl MirrorPoller {
             if line_bytes.is_empty() {
                 continue;
             }
-            let Ok(raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
+            let Ok(mut raw_val) = serde_json::from_slice::<Value>(line_bytes) else {
                 continue;
             };
+            if cli == "agy" {
+                agy_whole(&mut raw_val, &real_pb);
+            }
             if !queue_step(&mut queue, &raw_val) {
                 model = raw_model(&raw_val).or(model); // the model that answered last
             }
@@ -522,6 +525,47 @@ impl MirrorPoller {
     }
 }
 
+/// Antigravity writes a conversation twice: in the file we follow, a long
+/// message has its middle cut out and the line names the field; the line of the
+/// same number in `transcript_full.jsonl` beside it, written a moment later, has
+/// all of it. Put that text in. Tool output stays cut: the page cuts it anyway.
+fn agy_whole(line: &mut Value, path: &Path) {
+    let cut = line.get("truncated_fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x == "content"));
+    let said = matches!(line.get("type").and_then(Value::as_str), Some("PLANNER_RESPONSE" | "USER_INPUT"));
+    let (true, true, Some(step)) = (cut, said, line.get("step_index").and_then(Value::as_i64)) else { return };
+    let full = path.with_file_name("transcript_full.jsonl");
+    for wait in [0, 20, 50, 100] {
+        thread::sleep(Duration::from_millis(wait));
+        let Ok(size) = fs::metadata(&full).map(|m| m.len()) else { return };
+        // from the end back: what is new stands there
+        for tail in [1 << 20, 8 << 20, u64::MAX] {
+            if let Some(text) = agy_step(&full, size.saturating_sub(tail), step) {
+                line["content"] = json!(text);
+                return;
+            }
+            if tail >= size {
+                break;
+            }
+        }
+    }
+}
+
+/// The text of step `step`, looked for from `from` on.
+fn agy_step(full: &Path, from: u64, step: i64) -> Option<String> {
+    let mut f = File::open(full).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let head = format!("{{\"step_index\":{step},");
+    let mut lines = std::io::BufReader::new(f);
+    let mut buf = Vec::new();
+    while lines.read_until(b'\n', &mut buf).ok()? > 0 {
+        if buf.starts_with(head.as_bytes()) {
+            return serde_json::from_slice::<Value>(&buf).ok()?.get("content")?.as_str().map(str::to_string);
+        }
+        buf.clear();
+    }
+    None
+}
+
 impl Drop for MirrorPoller {
     fn drop(&mut self) {
         self.stop();
@@ -532,6 +576,7 @@ impl Drop for MirrorPoller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::sync::Mutex;
 
     struct BatchBridge {
@@ -610,6 +655,50 @@ mod tests {
         fn planner_conf(&self) -> PathBuf {
             self.share.join("planner.json")
         }
+    }
+
+    #[test]
+    fn a_long_antigravity_answer_is_shown_whole() {
+        let dir = std::env::temp_dir().join(format!("tabit-agy-whole-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (short, full) = (dir.join("transcript.jsonl"), dir.join("transcript_full.jsonl"));
+        let long = format!("begin {} end", "\u{6f0f} ".repeat(9000));
+        let of = |step: i64, kind: &str| json!({ "step_index": step, "type": kind, "content": "begin\n<truncated 9 bytes>\nend", "truncated_fields": ["content"] });
+        let whole = |step: i64| format!("{{\"step_index\":{step},\"type\":\"PLANNER_RESPONSE\",\"content\":{}}}\n", json!(long));
+
+        // no full record (an older Antigravity): as it is
+        let mut line = of(7, "PLANNER_RESPONSE");
+        agy_whole(&mut line, &short);
+        assert_eq!(line, of(7, "PLANNER_RESPONSE"));
+
+        // further back than the first look reaches, and 70 is not 7
+        let later = format!("{{\"step_index\":70,\"content\":\"{}\"}}\n", "x".repeat(3 << 20));
+        fs::write(&full, format!("{}{later}", whole(7))).unwrap();
+        agy_whole(&mut line, &short);
+        assert_eq!(line["content"], json!(long));
+
+        // what a tool printed is cut on the page anyway; a line that is not cut is left alone
+        let mut tool = of(7, "GENERIC");
+        agy_whole(&mut tool, &short);
+        assert_eq!(tool, of(7, "GENERIC"));
+        let mut plain = json!({ "step_index": 7, "type": "PLANNER_RESPONSE", "content": "short" });
+        agy_whole(&mut plain, &short);
+        assert_eq!(plain["content"], "short");
+
+        // the full record gets its line a moment after ours
+        let (path, text) = (full.clone(), whole(8));
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+        });
+        let mut line = of(8, "PLANNER_RESPONSE");
+        agy_whole(&mut line, &short);
+        writer.join().unwrap();
+        assert_eq!(line["content"], json!(long));
+        // and the chat gets all of it
+        assert!(transcript_events(&line, "agy").iter().any(|e| e["text"].as_str().is_some_and(|t| t.ends_with("end") && t.chars().count() > 18_000)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

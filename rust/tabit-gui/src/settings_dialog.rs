@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{config_dir, load_settings, save_settings};
 use tabit_core::version::{
     asset_name_of_url, checksum_name_for, normalize_update_channel, parse_release_version, pick_mac_asset, pick_release_asset,
@@ -96,7 +97,7 @@ pub fn combined_notes(kept: &[ReleaseInfo], current: &str, ch: UpdateChannel) ->
             None => label,
         };
         let line = "=".repeat(40);
-        format!("{line}\n\u{1f4e6} Release {label}\n{line}")
+        format!("{line}\n{}\n{line}", trf(format!("\u{1f4e6} Release {label}")))
     };
     let cur = parse_release_version(current);
     let mut notes: Vec<String> = Vec::new();
@@ -106,12 +107,12 @@ pub fn combined_notes(kept: &[ReleaseInfo], current: &str, ch: UpdateChannel) ->
             if v > cur {
                 notes.push(format!("{}\n\n{}", banner(rel, None), rel.body.trim()));
             } else if v == cur && notes.is_empty() {
-                notes.push(format!("{}\n\n{}", banner(rel, Some("Current")), rel.body.trim()));
+                notes.push(format!("{}\n\n{}", banner(rel, Some(tr("Current"))), rel.body.trim()));
                 break;
             }
         }
     } else {
-        let mark = if parse_release_version(&top.tag_name) == cur { "Current" } else { crate::update_dialog::channel_title(ch) };
+        let mark = if parse_release_version(&top.tag_name) == cur { tr("Current") } else { tr(crate::update_dialog::channel_title(ch)) };
         let body = top.body.trim();
         let head = banner(top, Some(mark));
         notes.push(if body.is_empty() { head } else { format!("{head}\n\n{body}") });
@@ -575,7 +576,8 @@ impl UpdateUi {
     /// GTK thread only.
     fn set_status(&self, msg: &str) {
         if self.alive.load(Ordering::Acquire) {
-            unsafe { gtk_label_set_text(self.status as *mut c_void, cstr(msg).as_ptr()) };
+            // an install's own lines stay English: the web page reads them too
+            unsafe { gtk_label_set_text(self.status as *mut c_void, cstr(&trf(msg)).as_ptr()) };
         }
     }
 
@@ -612,12 +614,12 @@ where
 
     let dlg = unsafe { gtk_dialog_new() };
     unsafe {
-        gtk_window_set_title(dlg, cstr("Settings").as_ptr());
+        gtk_window_set_title(dlg, cstr(tr("Settings")).as_ptr());
         gtk_window_set_transient_for(dlg, parent_win);
         gtk_window_set_modal(dlg, 1);
         gtk_window_set_position(dlg, GTK_WIN_POS_CENTER_ON_PARENT);
-        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
-        let ok = gtk_dialog_add_button(dlg, cstr("Save").as_ptr(), GTK_RESPONSE_OK);
+        gtk_dialog_add_button(dlg, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
+        let ok = gtk_dialog_add_button(dlg, cstr(tr("Save")).as_ptr(), GTK_RESPONSE_OK);
         tabit_vte::gtk::add_class(ok, "suggested-action");
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
     }
@@ -632,10 +634,15 @@ where
     }
     let nb = unsafe { gtk_notebook_new() };
 
-    // ---- Appearance: theme, fonts, font preview, tab list position
+    // ---- Appearance: language, theme, fonts, font preview, tab list position
+    let lang = combo(
+        &[("", tr("Same as this device")), ("en", "English"), ("zh-Hant", "\u{7e41}\u{9ad4}\u{4e2d}\u{6587}")],
+        cur.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""),
+        tr("The language of tabit's own texts. What runs in the terminals and what the AIs say stays as it is."),
+    );
     let demo = unsafe { gtk_entry_new() };
     unsafe {
-        gtk_entry_set_text(demo, cstr("Tabit Font Preview \u{2014} The quick brown fox jumps over 1234567890").as_ptr());
+        gtk_entry_set_text(demo, cstr(tr("Tabit Font Preview \u{2014} The quick brown fox jumps over 1234567890")).as_ptr());
         gtk_editable_set_editable(demo, 0);
         tabit_vte::gtk::gtk_widget_set_can_focus(demo, 0);
     }
@@ -662,11 +669,11 @@ where
         }
     }
     let orig_ui = num("ui_font_size", 10).clamp(6, 24);
-    let preview_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f3a8} Preview Theme").as_ptr()) };
+    let preview_btn = unsafe { gtk_button_new_with_label(cstr(&format!("\u{1f3a8} {}", tr("Preview Theme"))).as_ptr()) };
     unsafe {
         gtk_widget_set_tooltip_text(
             preview_btn,
-            cstr("Temporarily apply theme to terminals, notes, and UI for preview. Click Save to keep changes.").as_ptr(),
+            cstr(tr("Temporarily apply theme to terminals, notes, and UI for preview. Click Save to keep changes.")).as_ptr(),
         )
     };
     {
@@ -680,7 +687,7 @@ where
             crate::settings_extra::preview_theme(&key, orig_ui as i32, &font, sz);
         });
     }
-    let theme_box = hrow("Color theme template:", combo_theme, true);
+    let theme_box = hrow(tr("Color theme template:"), combo_theme, true);
     unsafe { gtk_box_pack_start(theme_box, preview_btn, 0, 0, 0) };
     let (ui_spin, ui_e) = custom_spin(orig_ui, 6, 24, 4, std::rc::Rc::clone(&update_preview));
     let cur_font = cur.get("term_font").and_then(|v| v.as_str()).unwrap_or("Monospace").to_string();
@@ -705,10 +712,10 @@ where
     unsafe {
         gtk_widget_set_tooltip_text(
             ls_spin,
-            cstr("100% is VTE's compact default; 120% adds 20% more vertical space without changing the font size.").as_ptr(),
+            cstr(tr("100% is VTE's compact default; 120% adds 20% more vertical space without changing the font size.")).as_ptr(),
         )
     };
-    let demo_frame = unsafe { gtk_frame_new(cstr("Font Preview").as_ptr()) };
+    let demo_frame = unsafe { gtk_frame_new(cstr(tr("Font Preview")).as_ptr()) };
     unsafe {
         let db = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
         crate::ui_util::set_margin(db, 8);
@@ -718,55 +725,55 @@ where
     // Python's "center" (between its split panes) shows as Left here, and
     // is kept on save unless the user picks another side
     let side_saved = crate::settings_extra::sidebar_position(cur.get("sidebar_position"));
-    let side = combo(&[("left", "Left"), ("right", "Right")], crate::chrome::layout_for(side_saved), "Where the tab list sits.");
+    let side = combo(&[("left", tr("Left")), ("right", tr("Right"))], crate::chrome::layout_for(side_saved), tr("Where the tab list sits."));
 
     // ---- Sessions
-    let chk_wrap = check("Word wrap notes (recommended)", "When off, very long lines may lag. Default is on.", flag("note_wrap", true));
+    let chk_wrap = check(tr("Word wrap notes (recommended)"), tr("When off, very long lines may lag. Default is on."), flag("note_wrap", true));
     let inherit = check(
-        "New terminal / AI tab opens in the current tab's path",
-        "+ Terminal (Ctrl+Shift+T) and + AI start in the focused tab's working directory instead of home. Default is off.",
+        tr("New terminal / AI tab opens in the current tab's path"),
+        tr("+ Terminal (Ctrl+Shift+T) and + AI start in the focused tab's working directory instead of home. Default is off."),
         flag("shell_inherit_cwd", false),
     );
     // ---- AI
     let ai_fresh = check(
-        "New +AI tabs do not resume when tabit reopens",
-        "Default for \u{201c}Resume when tabit reopens\u{201d} in the +AI dialog (ticked here = unticked there). Each tab \
-         keeps its own choice; change one from its rename popover. Default is off (they continue).",
+        tr("New +AI tabs do not resume when tabit reopens"),
+        tr("Default for \u{201c}Resume when tabit reopens\u{201d} in the +AI dialog (ticked here = unticked there). Each tab \
+         keeps its own choice; change one from its rename popover. Default is off (they continue)."),
         flag("ai_fresh_on_restore", false),
     );
     let chk_tmux = check(
-        "+AI run in tmux (default on)",
-        "Pre-ticks \u{201c}Run inside tmux\u{201d} in the +AI dialog. You can still uncheck it there for one session. Default is on.",
+        tr("+AI run in tmux (default on)"),
+        tr("Pre-ticks \u{201c}Run inside tmux\u{201d} in the +AI dialog. You can still uncheck it there for one session. Default is on."),
         flag("ai_use_tmux", true),
     );
     let chk_notify = check(
-        "Notify me when an agent finishes or needs input",
-        "A desktop popup when an AI tab goes from working to done, to needs-input, or to replied with background work \
-         still running, with a button that switches to it. Nothing pops for the tab you are looking at. Default is on.",
+        tr("Notify me when an agent finishes or needs input"),
+        tr("A desktop popup when an AI tab goes from working to done, to needs-input, or to replied with background work \
+         still running, with a button that switches to it. Nothing pops for the tab you are looking at. Default is on."),
         flag("ai_notify", true),
     );
     let urgency = combo(
         &[
-            ("critical", "Stays until you dismiss it"),
-            ("normal", "Goes away on its own"),
-            ("low", "Quiet \u{2014} straight to the tray"),
+            ("critical", tr("Stays until you dismiss it")),
+            ("normal", tr("Goes away on its own")),
+            ("low", tr("Quiet \u{2014} straight to the tray")),
         ],
         crate::settings_extra::urgency_name(cur.get("ai_notify_urgency")),
-        "How hard the popup insists, which is what decides how long it stays.\n\u{2022} Stays until you dismiss it: shows \
+        &trf("How hard the popup insists, which is what decides how long it stays.\n\u{2022} Stays until you dismiss it: shows \
          through Do Not Disturb too. Default \u{2014} an agent blocked on you should not scroll past\n\u{2022} Goes away on \
-         its own: the desktop decides how long (4 seconds on GNOME)\n\u{2022} Quiet: no banner on some desktops, just the tray",
+         its own: the desktop decides how long (4 seconds on GNOME)\n\u{2022} Quiet: no banner on some desktops, just the tray"),
     );
     let chk_psi = check(
-        "Memory low: put idle AI tabs to sleep, longest idle first",
-        "When memory pressure stays high, tabit stops the agent of the AI tab used longest ago, one at a time, before \
+        tr("Memory low: put idle AI tabs to sleep, longest idle first"),
+        tr("When memory pressure stays high, tabit stops the agent of the AI tab used longest ago, one at a time, before \
          the system kills something itself. Only a tab that waits for you, is not on screen, and resumes its \
-         conversation. The tab stays: open it and it goes on with the same conversation. Default is on.",
+         conversation. The tab stays: open it and it goes on with the same conversation. Default is on."),
         flag("ai_sleep_on_pressure", true),
     );
     let ai_bypass = check(
-        "New Claude tabs skip every permission question (bypass)",
-        "Claude then starts with --dangerously-skip-permissions: it runs commands and changes files without asking. Holds for \
-         +AI (unticked there for one tab), for tabs made from the phone, and when Switch AI turns a tab into Claude.",
+        tr("New Claude tabs skip every permission question (bypass)"),
+        tr("Claude then starts with --dangerously-skip-permissions: it runs commands and changes files without asking. Holds for \
+         +AI (unticked there for one tab), for tabs made from the phone, and when Switch AI turns a tab into Claude."),
         flag("ai_claude_bypass", false),
     );
     // Claude and Codex accounts: add, log in, remove (accounts.rs)
@@ -774,30 +781,30 @@ where
 
     // ---- Remote
     let chk_rem = check(
-        "Show tabit in a browser: this computer and my Tailscale devices",
-        "A read-only status page (groups, tabs, AI status) for your phone or another computer. Tailscale Serve \
-         publishes it to your own tailnet only; nothing goes through any cloud. Starts after Save; Connect a phone\u{2026} starts it at once.",
+        tr("Show tabit in a browser: this computer and my Tailscale devices"),
+        tr("A read-only status page (groups, tabs, AI status) for your phone or another computer. Tailscale Serve \
+         publishes it to your own tailnet only; nothing goes through any cloud. Starts after Save; Connect a phone\u{2026} starts it at once."),
         flag("remote_enabled", false),
     );
     let chk_send = check(
-        "Allow typing into tabs from that page (Tabit Chat needs this)",
-        "The page can then show any terminal tab's screen and type into it: text, a keyboard mode and keys (Enter, Esc, \
-         Tab, arrows, Ctrl+C ...). For a shell or a serial console that is a remote shell from your phone. Off by default.",
+        tr("Allow typing into tabs from that page (Tabit Chat needs this)"),
+        tr("The page can then show any terminal tab's screen and type into it: text, a keyboard mode and keys (Enter, Esc, \
+         Tab, arrows, Ctrl+C ...). For a shell or a serial console that is a remote shell from your phone. Off by default."),
         flag("remote_send", false),
     );
     let chk_files = check(
-        "Allow opening files from that page",
-        "Tap a path in an AI screen, or a note tab, to read the file on the phone: Markdown laid out, HTML without \
+        tr("Allow opening files from that page"),
+        tr("Tap a path in an AI screen, or a note tab, to read the file on the phone: Markdown laid out, HTML without \
          scripts, images, text. Only under home and /tmp, at most 8 MB, never key or password folders and files \
-         (.ssh, .gnupg, *.key, .env ...).",
+         (.ssh, .gnupg, *.key, .env ...)."),
         flag("remote_files", false),
     );
     let chk_desk = check(
-        "Allow the desktop view (see and control this screen from Tabit Chat)",
-        "Tabit Chat can then show this computer's whole screen and send it taps, scrolls, text and keys: for when you \
+        tr("Allow the desktop view (see and control this screen from Tabit Chat)"),
+        tr("Tabit Chat can then show this computer's whole screen and send it taps, scrolls, text and keys: for when you \
          must sign in again somewhere while away. It also needs typing into tabs. The page cannot turn this on; but \
          typing into tabs already gives the phone a shell on this computer, so this is no hard wall. X11 sessions \
-         only. Off by default.",
+         only. Off by default."),
         flag("remote_desk", false),
     );
     for w in [chk_send, chk_files, chk_desk] {
@@ -825,9 +832,9 @@ where
     let ts_alive = crate::remote_panel::build(remote_box, dlg, chk_rem, chk_send, remote_note);
     let local_link = crate::settings_extra::local_link_row();
     let chk_login = check(
-        "Start tabit when I log in to this computer",
-        "So the phone finds it again after a restart. It starts with your desktop: a computer that waits at its login \
-         screen has no tabit yet. Off by default.",
+        tr("Start tabit when I log in to this computer"),
+        tr("So the phone finds it again after a restart. It starts with your desktop: a computer that waits at its login \
+         screen has no tabit yet. Off by default."),
         crate::settings_extra::autostart_on(),
     );
     unsafe {
@@ -839,9 +846,9 @@ where
 
     let combo_ch = unsafe { gtk_combo_box_text_new() };
     unsafe {
-        gtk_combo_box_text_append(combo_ch, cstr("stable").as_ptr(), cstr("Stable (official releases)").as_ptr());
-        gtk_combo_box_text_append(combo_ch, cstr("develop").as_ptr(), cstr("Develop (includes pre-releases)").as_ptr());
-        gtk_combo_box_text_append(combo_ch, cstr("python").as_ptr(), cstr("Python (tabit 2, the previous version)").as_ptr());
+        gtk_combo_box_text_append(combo_ch, cstr("stable").as_ptr(), cstr(tr("Stable (official releases)")).as_ptr());
+        gtk_combo_box_text_append(combo_ch, cstr("develop").as_ptr(), cstr(tr("Develop (includes pre-releases)")).as_ptr());
+        gtk_combo_box_text_append(combo_ch, cstr("python").as_ptr(), cstr(tr("Python (tabit 2, the previous version)")).as_ptr());
     }
     let ch_val = cur.get("update_channel").and_then(|v| v.as_str()).unwrap_or("stable");
     let ch_id = match normalize_update_channel(ch_val) {
@@ -853,7 +860,7 @@ where
 
     let ver_lbl = crate::ui_util::label_left("");
     unsafe {
-        uf::gtk_label_set_markup(ver_lbl, cstr(&format!("Version: <b>{}</b>", tabit_core::version::version_label(tabit_core::version::APP_VERSION))).as_ptr());
+        uf::gtk_label_set_markup(ver_lbl, cstr(&trf(format!("Version: <b>{}</b>", tabit_core::version::version_label(tabit_core::version::APP_VERSION)))).as_ptr());
     }
     let status_lbl = crate::ui_util::label_left("");
     // wrapped: a long release name must not push Settings off the screen
@@ -863,13 +870,13 @@ where
         uf::gtk_label_set_max_width_chars(status_lbl, 50);
     }
     const RESP_RESTART: libc::c_int = 100;
-    let check_btn = unsafe { gtk_button_new_with_label(cstr("Check for Updates").as_ptr()) };
-    unsafe { gtk_widget_set_tooltip_text(check_btn, cstr("Check GitHub releases for the latest version").as_ptr()) };
-    let notes_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f4dc} Release Notes").as_ptr()) };
-    let restart_btn = unsafe { gtk_button_new_with_label(cstr("\u{1f680} Restart tabit Now").as_ptr()) };
+    let check_btn = unsafe { gtk_button_new_with_label(cstr(tr("Check for Updates")).as_ptr()) };
+    unsafe { gtk_widget_set_tooltip_text(check_btn, cstr(tr("Check GitHub releases for the latest version")).as_ptr()) };
+    let notes_btn = unsafe { gtk_button_new_with_label(cstr(&format!("\u{1f4dc} {}", tr("Release Notes"))).as_ptr()) };
+    let restart_btn = unsafe { gtk_button_new_with_label(cstr(&format!("\u{1f680} {}", tr("Restart tabit Now"))).as_ptr()) };
     unsafe {
         add_class(restart_btn, "suggested-action");
-        gtk_widget_set_tooltip_text(restart_btn, cstr("Restart tabit to switch to the installed release").as_ptr());
+        gtk_widget_set_tooltip_text(restart_btn, cstr(tr("Restart tabit to switch to the installed release")).as_ptr());
     }
     for b in [notes_btn, restart_btn] {
         unsafe { tabit_vte::gtk::gtk_widget_set_no_show_all(b, 1) };
@@ -902,7 +909,7 @@ where
             return;
         }
         let sel = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_ch)) };
-        ui1.set_status(&format!("Checking {sel} releases on GitHub..."));
+        ui1.set_status(&trf(format!("Checking {sel} releases on GitHub...")));
         ui1.refresh_buttons();
         let (ui, found, ch) = (ui1.clone(), Arc::clone(&f1), sel.clone());
         let notify = move |ev: crate::update_dialog::Event<'_>| match ev {
@@ -953,8 +960,8 @@ where
                 let dlg = dlg_a as *mut c_void;
                 match res {
                     Ok(Some((rel, _))) => crate::settings_extra::show_release_notes(dlg, &rel.tag_name, &rel.body),
-                    Ok(None) => crate::ui_util::message(dlg, "Release Notes", "No releases found for channel"),
-                    Err(e) => crate::ui_util::message(dlg, "Release Notes", &format!("Error: {e}")),
+                    Ok(None) => crate::ui_util::message(dlg, tr("Release Notes"), tr("No releases found for channel")),
+                    Err(e) => crate::ui_util::message(dlg, tr("Release Notes"), &trf(format!("Error: {e}"))),
                 }
             });
         });
@@ -983,12 +990,12 @@ where
     }
 
     let ch_hint = crate::ui_util::hint_label(
-        "Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade.",
+        tr("Stable tracks official releases; Develop includes pre-releases; Python goes back to tabit 2. Switching channels can upgrade or downgrade."),
     );
     unsafe { uf::gtk_label_set_line_wrap(ch_hint, 1) };
     let chk_weekly = check(
-        "Look for a new version once a week",
-        "When tabit starts, at most once a week, it asks GitHub for the newest release. It never installs by itself. Default is on.",
+        tr("Look for a new version once a week"),
+        tr("When tabit starts, at most once a week, it asks GitHub for the newest release. It never installs by itself. Default is on."),
         flag("update_check", true),
     );
     let ver_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8) };
@@ -999,7 +1006,7 @@ where
     }
     let ch_box = unsafe { gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8) };
     unsafe {
-        gtk_box_pack_start(ch_box, crate::ui_util::label_left("Release channel:"), 0, 0, 0);
+        gtk_box_pack_start(ch_box, crate::ui_util::label_left(tr("Release channel:")), 0, 0, 0);
         gtk_box_pack_start(ch_box, combo_ch, 0, 0, 0);
         gtk_box_pack_start(ch_box, restart_btn, 0, 0, 0);
     }
@@ -1009,30 +1016,31 @@ where
     let (kb_page, kb_w) = crate::kb_setup::panel(&cur);
     let pages: [(&str, Vec<*mut c_void>); 6] = [
         (
-            "Appearance",
+            tr("Appearance"),
             vec![
+                hrow(tr("Language:"), lang, false),
                 theme_box,
-                hrow("UI font size (pt):", ui_spin, false),
-                hrow("Terminal font family:", fonts_cb, true),
-                hrow("Terminal font size (pt):", size_spin, false),
-                hrow("Terminal line spacing (%):", ls_spin, false),
+                hrow(tr("UI font size (pt):"), ui_spin, false),
+                hrow(tr("Terminal font family:"), fonts_cb, true),
+                hrow(tr("Terminal font size (pt):"), size_spin, false),
+                hrow(tr("Terminal line spacing (%):"), ls_spin, false),
                 demo_frame,
-                hrow("Tab list position:", side, true),
+                hrow(tr("Tab list position:"), side, true),
             ],
         ),
-        ("Tabs", vec![chk_wrap, inherit]),
+        (tr("Tabs"), vec![chk_wrap, inherit]),
         (
             "AI",
-            vec![ai_fresh, chk_tmux, chk_notify, hrow("Notification urgency:", urgency, true), chk_psi, ai_bypass, acct_box],
+            vec![ai_fresh, chk_tmux, chk_notify, hrow(tr("Notification urgency:"), urgency, true), chk_psi, ai_bypass, acct_box],
         ),
-        ("Remote", {
+        (tr("Remote"), {
             let mut v = vec![chk_rem, chk_send, chk_files, chk_desk, remote_box];
             v.extend(local_link);
             v.extend([remote_note, chk_login, uploads.lbl, uploads.row]);
             v
         }),
-        ("Knowledge", kb_page),
-        ("About", vec![ver_box, ch_box, ch_hint, chk_weekly]),
+        (tr("Knowledge"), kb_page),
+        (tr("About"), vec![ver_box, ch_box, ch_hint, chk_weekly]),
     ];
     // a small screen: the page scrolls, and Save stays in sight
     let room = (crate::settings_extra::screen_room(parent_win) - 230).max(240);
@@ -1047,7 +1055,7 @@ where
         }
     }
     let foot = crate::ui_util::hint_label(
-        "Changes count after Save. The release channel, accounts, Tailscale buttons, Connect a phone (with the typing tick) and the notes\u{2019} setup work at once. Stored in ~/.config/tabit/settings.json",
+        tr("Changes count after Save. The release channel, accounts, Tailscale buttons, Connect a phone (with the typing tick) and the notes\u{2019} setup work at once. Stored in ~/.config/tabit/settings.json"),
     );
     unsafe {
         uf::gtk_label_set_line_wrap(foot, 1);
@@ -1061,7 +1069,7 @@ where
     if install_running() {
         // opened again while an install still runs: its worker reports to
         // the old dialog, so follow it here until it ends
-        ui.set_status("An update is running...");
+        ui.set_status(tr("An update is running..."));
         let ui3 = ui.clone();
         timeout_add(500, move || {
             if !ui3.alive.load(Ordering::Acquire) {
@@ -1072,7 +1080,7 @@ where
             if !line.is_empty() {
                 ui3.set_status(&line);
             } else if !running {
-                ui3.set_status("The update has finished.");
+                ui3.set_status(tr("The update has finished."));
             }
             if !running {
                 ui3.refresh_buttons();
@@ -1084,13 +1092,17 @@ where
         if !line.is_empty() {
             ui.set_status(&line);
         } else {
-            ui.set_status("The update has finished. Restart tabit to switch.");
+            ui.set_status(tr("The update has finished. Restart tabit to switch."));
         }
     }
     ui.refresh_buttons();
     // what the pages say now
     let collect = || {
         let mut patch = Map::new();
+        let l_id = unsafe { ptr_to_string(gtk_combo_box_get_active_id(lang)) };
+        if !l_id.is_empty() || cur.contains_key("ui_lang") {
+            patch.insert("ui_lang".into(), json!(l_id));
+        }
         let t_id = unsafe { ptr_to_string(gtk_combo_box_get_active_id(combo_theme)) };
         if !t_id.is_empty() {
             patch.insert("theme".into(), json!(t_id));
@@ -1150,9 +1162,9 @@ where
             if !same {
                 match crate::ui_util::question(
                     dlg,
-                    "Save your changes?",
-                    "You changed something here that is not saved yet.",
-                    &[("Go back", GTK_RESPONSE_CANCEL), ("Don't save", GTK_RESPONSE_REJECT), ("Save", GTK_RESPONSE_ACCEPT)],
+                    tr("Save your changes?"),
+                    tr("You changed something here that is not saved yet."),
+                    &[(tr("Go back"), GTK_RESPONSE_CANCEL), (tr("Don't save"), GTK_RESPONSE_REJECT), (tr("Save"), GTK_RESPONSE_ACCEPT)],
                     GTK_RESPONSE_ACCEPT,
                 ) {
                     GTK_RESPONSE_ACCEPT => save = true,
@@ -1170,7 +1182,7 @@ where
         let _ = save_settings(&cfg_path, &collect());
         if start_wanted() != crate::settings_extra::autostart_on() {
             if let Err(e) = crate::settings_extra::set_autostart(start_wanted()) {
-                crate::ui_util::message(dlg, "Start at login", &format!("Could not change it: {e}"));
+                crate::ui_util::message(dlg, tr("Start at login"), &trf(format!("Could not change it: {e}")));
             }
         }
         let merged = load_settings(&cfg_path);

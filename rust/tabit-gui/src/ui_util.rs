@@ -1,6 +1,7 @@
 //! Small modal helpers shared by the UI chrome modules.
 
 use libc::c_void;
+use tabit_core::lang::{tr, trf};
 use tabit_vte::gtk::{
     cstr, gtk_box_pack_start, gtk_dialog_add_button, gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run,
     gtk_dialog_set_default_response, gtk_entry_get_text, gtk_entry_new, gtk_entry_set_activates_default,
@@ -26,6 +27,28 @@ pub fn is_entry(w: *mut c_void) -> bool {
         fn gtk_entry_get_type() -> libc::size_t;
     }
     !w.is_null() && unsafe { g_type_check_instance_is_a(w, gtk_entry_get_type()) } != 0
+}
+
+type Says = std::rc::Rc<dyn Fn()>;
+
+thread_local! {
+    static IN_LANG: std::cell::RefCell<Vec<(usize, Says)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The texts of a widget that stays while tabit runs: `say` puts them there,
+/// now and whenever another language is picked in Settings.
+pub fn in_lang(w: *mut c_void, say: impl Fn() + 'static) {
+    say();
+    IN_LANG.with(|l| l.borrow_mut().push((w as usize, std::rc::Rc::new(say))));
+    tabit_vte::events::connect_void(w, "destroy", move || IN_LANG.with(|l| l.borrow_mut().retain(|(x, _)| *x != w as usize)));
+}
+
+/// Go by the language that was picked: the words of the dialogs below, and
+/// the texts of `in_lang`.
+pub fn say_again() {
+    tabit_vte::gtk::set_words(tr("Cancel"), tabit_core::lang::is_chinese().then(|| tr("OK")));
+    let all: Vec<Says> = IN_LANG.with(|l| l.borrow().iter().map(|(_, f)| f.clone()).collect());
+    all.iter().for_each(|f| f());
 }
 
 /// A dialog's own refresh function, kept where its buttons can reach it.
@@ -62,6 +85,7 @@ pub fn message(parent: *mut c_void, title: &str, text: &str) {
         if !text.is_empty() {
             tabit_vte::gtk::gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), cstr(text).as_ptr());
         }
+        tabit_vte::gtk::say_ok(d);
         gtk_dialog_run(d);
         gtk_widget_destroy(d);
     }
@@ -70,11 +94,13 @@ pub fn message(parent: *mut c_void, title: &str, text: &str) {
 /// Ask a question like Python's question dialogs: the first line of
 /// `text` in bold, the rest under it; `ok` names the button that says
 /// yes. Cancel is the default, so a stray Enter does not destroy anything.
+/// `text` is English: it is put into the language of tabit's texts here.
 pub fn confirm(parent: *mut c_void, title: &str, text: &str, ok: &str) -> bool {
+    let text = trf(text);
     let (head, rest) = match text.split_once('\n') {
         Some((h, r)) => (h, r),
         None if text.is_empty() => (title, ""),
-        None => (text, ""),
+        None => (text.as_str(), ""),
     };
     let fmt = cstr("%s");
     unsafe {
@@ -92,7 +118,7 @@ pub fn confirm(parent: *mut c_void, title: &str, text: &str, ok: &str) -> bool {
         if !rest.is_empty() {
             tabit_vte::gtk::gtk_message_dialog_format_secondary_text(d, fmt.as_ptr(), cstr(rest).as_ptr());
         }
-        gtk_dialog_add_button(d, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(d, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
         gtk_dialog_add_button(d, cstr(ok).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(d, GTK_RESPONSE_CANCEL);
         let yes = gtk_dialog_run(d) == GTK_RESPONSE_OK;
@@ -106,7 +132,7 @@ pub fn prompt_text(parent: *mut c_void, title: &str, label: &str, value: &str, o
     let dlg = new_dialog(parent, title);
     let e = unsafe { gtk_entry_new() };
     unsafe {
-        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
         gtk_dialog_add_button(dlg, cstr(ok).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
         gtk_entry_set_activates_default(e, 1);
@@ -251,7 +277,7 @@ pub fn prompt_placeholder(parent: *mut c_void, title: &str, placeholder: &str, o
     let dlg = new_dialog(parent, title);
     let e = unsafe { gtk_entry_new() };
     unsafe {
-        gtk_dialog_add_button(dlg, cstr("Cancel").as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(tr("Cancel")).as_ptr(), GTK_RESPONSE_CANCEL);
         gtk_dialog_add_button(dlg, cstr(ok).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
         gtk_entry_set_activates_default(e, 1);
@@ -333,8 +359,8 @@ pub fn copy_name_button(name: &str) -> *mut c_void {
     use std::rc::Rc;
 
     let wrap = unsafe { tabit_vte::gtk::gtk_box_new(tabit_vte::gtk::GTK_ORIENTATION_HORIZONTAL, 0) };
-    let btn = flat_icon_button("edit-copy-symbolic", "Copy session name");
-    let lab = hint_label("copied");
+    let btn = flat_icon_button("edit-copy-symbolic", tr("Copy session name"));
+    let lab = hint_label(tr("copied"));
     unsafe {
         tabit_vte::gtk::gtk_widget_set_no_show_all(lab, 1);
         gtk_box_pack_start(wrap, btn, 0, 0, 0);

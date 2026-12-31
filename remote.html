@@ -162,7 +162,7 @@
   #sheet .sgrp > .dim { display: flex; align-items: center; font-size: calc(13px * var(--fs, 1)); }
   #sheet .sgrp > :empty { display: none; }
   #sheet .sgrp #supinfo > * { margin: 4px 0; }
-  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; }
+  #sheet .sgrp .pathline label { flex: 1; margin: 0; color: var(--fg); font-size: inherit; text-wrap: balance; }
   #sheet .sgrp .pathline label.check { flex: none; }
   #sheet .sgrp #supchan { flex: 0 1 72%; min-width: 0; }
   #sheet .sgrp .acct i { display: block; font-style: normal; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
@@ -242,7 +242,7 @@
     #detail { position: relative; inset: auto; display: flex; grid-column: 2; grid-row: 1 / -1;
               min-height: 0; min-width: 0;   /* a long line scrolls, never widens the page */ padding: 0 0 4px; z-index: auto; }
     #detail:not(.on) > * { display: none; }
-    #detail:not(.on)::before { content: "Pick a tab"; margin: auto; color: var(--dim); }
+    #detail:not(.on)::before { content: var(--t-pick, "Pick a tab"); margin: auto; color: var(--dim); }
     #back { display: none; }
     /* a file opens over the right side only: the list stays */
     #viewer { left: calc(var(--listw, 340px) + 32px); right: 16px; bottom: 12px; padding: 0 0 4px; }
@@ -262,7 +262,7 @@
   <button id="newbtn" type="button" title="new tab" hidden>＋</button>
   <button id="notify" type="button" title="tell me when an AI tab is done" hidden>🔔</button>
   <button id="setbtn" type="button" title="settings: text size, AI defaults, Claude accounts, update, restart">⚙</button>
-  <button id="refresh" type="button">Refresh</button>
+  <button id="refresh" type="button" style="white-space:nowrap">Refresh</button>
 </header>
 <div id="state">Loading…</div>
 <div id="split" title="drag: list width · double-click: reset"></div>
@@ -321,6 +321,9 @@
 
 <script src="settings.js"></script>
 <script>
+const T = tabitLang.T;           // each text goes through it where it is shown
+tabitLang.page();
+document.documentElement.style.setProperty("--t-pick", JSON.stringify(T("Pick a tab")));      // the style sheet shows it
 const KIND = { ai: "AI", shell: ">_", serial: "⌁", note: "≡", command: "▶", tmux: "▦", connect: "⇄", other: "·" };
 const ORDER = { blocked: 0, ready: 1, background: 2, working: 3, idle: 4, unknown: 5, exited: 6 };
 const $ = (id) => document.getElementById(id);
@@ -375,21 +378,24 @@ function linkify(escaped) {
   return escaped.replace(/\u0000(\d+)\u0000/g, (_m, i) => a(held[i][0], held[i][1]));
 }
 
+// a new note has no name of its own yet
+const newNote = (t) => t.type === "note" && !t.path && t.title === "untitled";
+const tabName = (t) => (newNote(t) ? T("untitled") : t.title || T("(untitled)"));
 function tabRow(t, showGroup) {
   const st = t.type === "ai" ? (t.ai_status || "unknown") : "";
-  const sub = [showGroup && t.groupName, t.sub].filter(Boolean).join(" · ");
+  const sub = [showGroup && t.groupName, newNote(t) && t.sub === "note" ? T("note") : t.sub].filter(Boolean).join(" · ");
   const open = t.type !== "note" || t.path ? " open" : "";
   const menu = lastSnap && lastSnap.send
-    ? `<button class="tmenu" type="button" data-id="${esc(t.id)}" title="rename, group, move, close">⋯</button>` : "";
+    ? `<button class="tmenu" type="button" data-id="${esc(t.id)}" title="${T("rename, group, move, close")}">⋯</button>` : "";
   return `<div class="tab${t.exited ? " exited" : ""}${open}" data-id="${esc(t.id)}">
     <span class="kind">${KIND[t.type] || "·"}</span>
-    <div class="t"><div class="title">${esc(t.title || "(untitled)")}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
-    ${st ? `<span class="badge s-${esc(st)}">${esc(st)}</span>` : ""}${menu}</div>`;
+    <div class="t"><div class="title">${esc(tabName(t))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
+    ${st ? `<span class="badge s-${esc(st)}">${esc(T(st))}</span>` : ""}${menu}</div>`;
 }
 
 function render(snap) {
   const byId = Object.fromEntries(snap.tabs.map((t) => [t.id, t]));
-  for (const g of snap.groups) for (const id of g.tabs) if (byId[id]) byId[id].groupName = g.name;
+  for (const g of snap.groups) for (const id of g.tabs) if (byId[id]) byId[id].groupName = tabitLang.groupName(g.name);
   const ai = snap.tabs.filter((t) => t.type === "ai");
   const counts = {};
   for (const t of ai) counts[t.ai_status || "unknown"] = (counts[t.ai_status || "unknown"] || 0) + 1;
@@ -399,20 +405,19 @@ function render(snap) {
   if (openGroups === null) openGroups = new Set(snap.groups.filter((g) => !g.collapsed).map((g) => g.color));
 
   let html = `<div class="counts">${Object.keys(counts).sort((a, b) => (ORDER[a] ?? 9) - (ORDER[b] ?? 9))
-    .map((s) => `<span class="count"><span class="badge s-${esc(s)}">${esc(s)}</span> ${counts[s]}</span>`).join("")
-    || '<span class="count">No AI tabs</span>'}</div>`;
-  if (!snap.send) html = `<div class="note">You can look, not type. For Tabit Chat and typing: on the computer, tabit's Settings › Remote ›
-    “Allow typing into tabs”.</div>` + html;
-  if (attn.length) html += `<h2>Needs you</h2><details open class="attn"><summary style="display:none"></summary>${attn.map((t) => tabRow(t, true)).join("")}</details>`;
-  html += "<h2>Tabs</h2>";
+    .map((s) => `<span class="count"><span class="badge s-${esc(s)}">${esc(T(s))}</span> ${counts[s]}</span>`).join("")
+    || '<span class="count">' + T("No AI tabs") + '</span>'}</div>`;
+  if (!snap.send) html = `<div class="note">${T(`You can look, not type. For Tabit Chat and typing: on the computer, tabit's Settings › Remote › “Allow typing into tabs”.`)}</div>` + html;
+  if (attn.length) html += `<h2>${T("Needs you")}</h2><details open class="attn"><summary style="display:none"></summary>${attn.map((t) => tabRow(t, true)).join("")}</details>`;
+  html += "<h2>" + T("Tabs") + "</h2>";
   for (const g of snap.groups) {
     const rows = g.tabs.map((id) => byId[id]).filter(Boolean);
     html += `<details data-color="${esc(g.color)}"${openGroups.has(g.color) ? " open" : ""}>
-      <summary><span class="dot" style="background:${colorHex(g.color)}"></span>${esc(g.name)}<span class="n">${rows.length}</span>${snap.send ? `<button class="gmenu" data-color="${esc(g.color)}">⋯</button>` : ""}</summary>
+      <summary><span class="dot" style="background:${colorHex(g.color)}"></span>${esc(tabitLang.groupName(g.name))}<span class="n">${rows.length}</span>${snap.send ? `<button class="gmenu" data-color="${esc(g.color)}">⋯</button>` : ""}</summary>
       ${rows.map((t) => tabRow(t, false)).join("")}</details>`;
   }
   const loose = snap.tabs.filter((t) => !t.group);
-  if (loose.length) html += `<details data-color="" open><summary>No group<span class="n">${loose.length}</span>${snap.send ? `<button class="gmenu" data-color="">⋯</button>` : ""}</summary>${loose.map((t) => tabRow(t, false)).join("")}</details>`;
+  if (loose.length) html += `<details data-color="" open><summary>${T("No group")}<span class="n">${loose.length}</span>${snap.send ? `<button class="gmenu" data-color="">⋯</button>` : ""}</summary>${loose.map((t) => tabRow(t, false)).join("")}</details>`;
   $("out").innerHTML = html;
   $("newbtn").hidden = !snap.send;
   $("chatlink").hidden = !snap.send;
@@ -458,7 +463,7 @@ function notifyChanges(snap) {
     if ((was[t.id] === "working" || was[t.id] === "background")
         && (t.ai_status === "ready" || t.ai_status === "blocked")) {
       try {           // permission taken back: no notice, but the list still updates
-        const n = new Notification(`${t.title || "AI tab"}: ${t.ai_status}`, { body: t.sub || "", tag: `tabit-${t.id}` });
+        const n = new Notification(`${t.title || T("AI tab")}: ${T(t.ai_status)}`, { body: t.sub || "", tag: `tabit-${t.id}` });
         n.onclick = () => { window.focus(); openTab(t.id); n.close(); };
       } catch (e) {}
     }
@@ -470,7 +475,7 @@ $("notify").onclick = async () => {
   let ok = noteOn || Notification.permission === "granted";
   if (!ok) try { ok = await Notification.requestPermission() === "granted"; } catch (e) {}
   if (!ok) {
-    alert("The browser blocks notifications for this page.");
+    alert(T("The browser blocks notifications for this page."));
     return;
   }
   noteOn = !noteOn;
@@ -484,17 +489,17 @@ function checked(how) {
   lastOk = Date.now();
   if (!lastSnap) return;
   setState(how === "live" ? "live" : "polled", how === "live" ? "dot-live" : "dot-wait",
-    `${lastSnap.tabs.length} tabs · tabit ${lastSnap.version} · ${new Date().toLocaleTimeString()}`);
+    `${T(`${lastSnap.tabs.length} tabs`)} · tabit ${lastSnap.version} · ${new Date().toLocaleTimeString()}`);
 }
 
 function setState(label, dot, rest) {
   const el = $("state");
   el.className = dot === "dot-err" ? "err" : "";
-  el.innerHTML = `<span class="${dot}">●</span> ${esc(label)}${rest ? " · " + esc(rest) : ""}`;
+  el.innerHTML = `<span class="${dot}">●</span> ${esc(T(label))}${rest ? " · " + esc(rest) : ""}`;
 }
 
 function failed(e) {
-  const age = lastOk ? `last good ${Math.round((Date.now() - lastOk) / 1000)} s ago` : "";
+  const age = lastOk ? T(`last good ${Math.round((Date.now() - lastOk) / 1000)} s ago`) : "";
   setState(String(e), "dot-err", age);
 }
 
@@ -529,17 +534,17 @@ const BACK_STEP = 200, BACK_MAX = 3000;
 
 function tabById(id) { return lastSnap && lastSnap.tabs.find((t) => t.id === id); }
 
-function dmsg(text, err) { $("dmsg").textContent = text || ""; $("dmsg").className = err ? "err" : ""; }
+function dmsg(text, err) { $("dmsg").textContent = T(text || ""); $("dmsg").className = err ? "err" : ""; }
 
 function updateDetail() {
   const t = tabById(current);
   if (!t) { dmsg("that tab is gone", true); return; }
-  $("dname").textContent = t.title || "(untitled)";
+  $("dname").textContent = tabName(t);
   $("dbadge").innerHTML = t.type === "ai"
-    ? `<span class="badge s-${esc(t.ai_status || "unknown")}">${esc(t.ai_status || "unknown")}</span>`
-    : `<span class="badge s-idle">${esc(t.type)}</span>`;
-  const why = !lastSnap.send ? "Typing from the phone is off (tabit Settings > Remote)."
-    : t.can_send ? "" : "This tab has exited.";
+    ? `<span class="badge s-${esc(t.ai_status || "unknown")}">${esc(T(t.ai_status || "unknown"))}</span>`
+    : `<span class="badge s-idle">${esc(T(t.type))}</span>`;
+  const why = !lastSnap.send ? T("Typing from the phone is off (tabit Settings > Remote).")
+    : t.can_send ? "" : T("This tab has exited.");
   if (why && kbdOn) setKbd(false, false);
   // Latest only scrolls the screen: it works with typing off too
   for (const b of $("controls").querySelectorAll("button:not(#latest), textarea")) b.disabled = !!why;
@@ -744,7 +749,7 @@ async function loadScreen() {
     if (atEnd && !back) pre.scrollTop = pre.scrollHeight;
     else pre.scrollTop = pre.scrollHeight - fromBottom;
     lastTop = pre.scrollTop;          // our own move: not the user scrolling up
-    $("histinfo").textContent = back ? `+${back} lines above` : "";
+    $("histinfo").textContent = back ? T(`+${back} lines above`) : "";
     $("latest").disabled = !back;
     // nohist: a plain tab whose scrollback ends here
     moreAbove = body.ansi !== undefined && !body.nohist && back < BACK_MAX;
@@ -875,7 +880,7 @@ async function manage(path, body) {
     if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
     await refresh(true);
     return out;
-  } catch (e) { alert(e.message || String(e)); return null; }
+  } catch (e) { alert(T(e.message || String(e))); return null; }
 }
 // group colours: classic CSS names use theme variables; 6-bit RGB keys resolve to hex
 const RGB_LVL = [0x68, 0x98, 0xc8, 0xf8];
@@ -890,23 +895,23 @@ const rgbChipsHtml = (list, cur) => {
   const classic = list.filter((c) => !c.startsWith("rgb"));
   const rgb = list.filter((c) => c.startsWith("rgb"));
   const btn = (c) => {
-    const tip = c.startsWith("rgb") ? colorHex(c).toUpperCase() : c;
+    const tip = c.startsWith("rgb") ? colorHex(c).toUpperCase() : T(c);
     return `<button class="chip${c === cur ? " sel" : ""}" data-c="${esc(c)}" title="${esc(tip)}" style="background:${colorHex(c)}"></button>`;
   };
   return classic.map(btn).join("")
-    + (rgb.length ? `<details class="morec"${classic.length ? "" : " open"}><summary>More colours (${rgb.length})</summary><div class="chips">${rgb.map(btn).join("")}</div></details>` : "");
+    + (rgb.length ? `<details class="morec"${classic.length ? "" : " open"}><summary>${T(`More colours (${rgb.length})`)}</summary><div class="chips">${rgb.map(btn).join("")}</div></details>` : "");
 };
 // groups in use by name (their colour as a dot), then the free colours
 // as plain chips for a new group
 const colorChips = (cur) => {
-  const used = new Map(lastSnap.groups.map((g) => [g.color, g.name]));
+  const used = new Map(lastSnap.groups.map((g) => [g.color, tabitLang.groupName(g.name)]));
   const sel = (c) => (c === cur ? " sel" : "");
   const pill = (c, dot, name) => `<button class="chip pill${sel(c)}" data-c="${esc(c)}"><span class="dot"
     style="background:${dot}"></span>${esc(name)}</button>`;
   const free = lastSnap.colors.filter((c) => !used.has(c));
-  return pill("", "transparent", "No group")
+  return pill("", "transparent", T("No group"))
     + lastSnap.colors.filter((c) => used.has(c)).map((c) => pill(c, colorHex(c), used.get(c))).join("")
-    + (free.length ? `<div class="newg">New group</div>` : "")
+    + (free.length ? `<div class="newg">${T("New group")}</div>` : "")
     + rgbChipsHtml(free, cur);
 };
 
@@ -919,67 +924,67 @@ function newTab(group) {
   let serialReady = false, connectReady = false;
   nameTag = "";
   nameBare = null;
-  const connectBtn = lastSnap.connect ? `<button data-k="connect">Connect</button>` : "";
-  sheet(`<h3>New tab</h3>
-    <div class="row seg"><button data-k="shell" class="sel">Terminal</button><button data-k="ai">AI</button><button data-k="serial">Serial</button>${connectBtn}</div>
-    <label for="nname">Name</label>
-    <input id="nname" maxlength="80" placeholder="optional" autocapitalize="off" autocorrect="off">
+  const connectBtn = lastSnap.connect ? `<button data-k="connect">${T("Connect")}</button>` : "";
+  sheet(`<h3>${T("New tab")}</h3>
+    <div class="row seg"><button data-k="shell" class="sel">${T("Terminal")}</button><button data-k="ai">AI</button><button data-k="serial">${T("Serial")}</button>${connectBtn}</div>
+    <label for="nname">${T("Name")}</label>
+    <input id="nname" maxlength="80" placeholder="${T("optional")}" autocapitalize="off" autocorrect="off">
     <label for="ncli" class="forai" hidden>AI</label>
     <select id="ncli" class="forai" hidden>${lastSnap.clis.map((c) => `<option>${esc(c)}</option>`).join("")}</select>
-    <label for="nacct" class="foracct" hidden>Account</label>
-    <select id="nacct" class="foracct" hidden><option value="">Default</option>${(lastSnap.accounts || []).map((a) => `<option>${esc(a)}</option>`).join("")}</select>
-    <label id="nser-target-lab" class="forser" for="ndevpath" hidden>Device</label>
+    <label for="nacct" class="foracct" hidden>${T("Account")}</label>
+    <select id="nacct" class="foracct" hidden><option value="">${T("Default")}</option>${(lastSnap.accounts || []).map((a) => `<option>${esc(a)}</option>`).join("")}</select>
+    <label id="nser-target-lab" class="forser" for="ndevpath" hidden>${T("Device")}</label>
     <select id="ndev" class="forser" hidden></select>
     <input id="ndevpath" class="forser" hidden placeholder="/dev/ttyUSB0" autocapitalize="off" autocorrect="off" spellcheck="false">
     <input id="nhost" class="forser" hidden placeholder="user@host" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <label id="nser-rate-lab" class="forser" for="nbaud" hidden>Baud</label>
+    <label id="nser-rate-lab" class="forser" for="nbaud" hidden>${T("Baud")}</label>
     <input id="nbaud" class="forser" hidden value="115200" inputmode="numeric" autocapitalize="off" autocorrect="off">
-    <input id="nport" class="forser" hidden placeholder="port (optional)" inputmode="numeric" autocapitalize="off" autocorrect="off">
-    <label for="ntool" class="forser" hidden>Tool</label>
+    <input id="nport" class="forser" hidden placeholder="${T("port (optional)")}" inputmode="numeric" autocapitalize="off" autocorrect="off">
+    <label for="ntool" class="forser" hidden>${T("Tool")}</label>
     <select id="ntool" class="forser" hidden><option>screen</option><option>kermit</option><option>picocom</option><option>ssh</option><option>telnet</option></select>
     <div id="ntoolhint" class="note forser" hidden></div>
-    <label for="nsn" class="forconn" hidden>Serial Number</label>
-    <input id="nsn" class="forconn" hidden placeholder="e.g. 2340X421DCGQ" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <label for="nenv" class="forconn" hidden>Environment</label>
+    <label for="nsn" class="forconn" hidden>${T("Serial Number")}</label>
+    <input id="nsn" class="forconn" hidden placeholder="${T("e.g. 2340X421DCGQ")}" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label for="nenv" class="forconn" hidden>${T("Environment")}</label>
     <select id="nenv" class="forconn" hidden><option>prod</option></select>
-    <label for="nemail" class="forconn" hidden>Email</label>
-    <input id="nemail" class="forconn" hidden placeholder="Email" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <label for="npwd" class="forconn" hidden>Password</label>
-    <input id="npwd" class="forconn" hidden type="password" placeholder="Password" autocomplete="off">
-    <label for="ndtype" class="forconn" hidden>Device Type</label>
+    <label for="nemail" class="forconn" hidden>${T("Email")}</label>
+    <input id="nemail" class="forconn" hidden placeholder="${T("Email")}" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label for="npwd" class="forconn" hidden>${T("Password")}</label>
+    <input id="npwd" class="forconn" hidden type="password" placeholder="${T("Password")}" autocomplete="off">
+    <label for="ndtype" class="forconn" hidden>${T("Device Type")}</label>
     <select id="ndtype" class="forconn" hidden><option>auto</option><option>ap</option><option>gateway</option><option>camera</option></select>
-    <label class="check forconn" hidden><input id="ntmux" type="checkbox" checked> Use tmux</label>
+    <label class="check forconn" hidden><input id="ntmux" type="checkbox" checked> ${T("Use tmux")}</label>
     <details class="forconn" hidden>
-      <summary>More</summary>
-      <label for="nticket">Passcode</label>
-      <input id="nticket" type="password" placeholder="Passcode (optional)" autocomplete="off">
-      <label for="norg">Organization</label>
-      <input id="norg" placeholder="Org name or ID (optional)" autocapitalize="off" autocorrect="off">
-      <label for="nnet">Network</label>
-      <input id="nnet" placeholder="Network name or ID (optional)" autocapitalize="off" autocorrect="off">
-      <label for="ngw">Gateway Pass</label>
-      <input id="ngw" type="password" placeholder="Gateway root password" autocomplete="off">
+      <summary>${T("More")}</summary>
+      <label for="nticket">${T("Passcode")}</label>
+      <input id="nticket" type="password" placeholder="${T("Passcode (optional)")}" autocomplete="off">
+      <label for="norg">${T("Organization")}</label>
+      <input id="norg" placeholder="${T("Org name or ID (optional)")}" autocapitalize="off" autocorrect="off">
+      <label for="nnet">${T("Network")}</label>
+      <input id="nnet" placeholder="${T("Network name or ID (optional)")}" autocapitalize="off" autocorrect="off">
+      <label for="ngw">${T("Gateway Pass")}</label>
+      <input id="ngw" type="password" placeholder="${T("Gateway root password")}" autocomplete="off">
       <label for="nmagic">Magic Words</label>
       <input id="nmagic" placeholder="word1,word2" autocapitalize="off" autocorrect="off">
       <label for="nagent">EHR Agent</label>
-      <input id="nagent" placeholder="agent SN, MAC, IP or auto" autocapitalize="off" autocorrect="off">
-      <label class="check"><input id="nnocache" type="checkbox"> Bypass cache</label>
-      <label class="check"><input id="nreconnect" type="checkbox"> Force reconnect</label>
+      <input id="nagent" placeholder="${T("agent SN, MAC, IP or auto")}" autocapitalize="off" autocorrect="off">
+      <label class="check"><input id="nnocache" type="checkbox"> ${T("Bypass cache")}</label>
+      <label class="check"><input id="nreconnect" type="checkbox"> ${T("Force reconnect")}</label>
     </details>
     <div class="forfolder">
       <div class="labline">
-        <label for="ncwd">Folder</label>
-        <label class="check" for="nhid"><input id="nhid" type="checkbox"> Show hidden</label>
+        <label for="ncwd">${T("Folder")}</label>
+        <label class="check" for="nhid"><input id="nhid" type="checkbox"> ${T("Show hidden")}</label>
       </div>
       <div class="pathline">
-        <button id="nup" type="button" title="parent folder">↑</button>
+        <button id="nup" type="button" title="${T("parent folder")}">↑</button>
         <input id="ncwd" value="~" autocapitalize="off" autocorrect="off" spellcheck="false">
-        <button id="njump" type="button">Go</button>
+        <button id="njump" type="button">${T("Go")}</button>
       </div>
       <div id="ndirs" class="dirs"></div>
     </div>
-    <label>Group</label><div class="chips" id="ngrp">${colorChips(group || "")}</div>
-    <div class="row"><button id="ncancel">Cancel</button><button id="ngo" class="go">Open</button></div>`);
+    <label>${T("Group")}</label><div class="chips" id="ngrp">${colorChips(group || "")}</div>
+    <div class="row"><button id="ncancel">${T("Cancel")}</button><button id="ngo" class="go">${T("Open")}</button></div>`);
   const card = $("sheetcard");
   function serialFields() {
     const tool = ($("ntool") && $("ntool").value) || "screen";
@@ -992,8 +997,8 @@ function newTab(group) {
     if ($("nport")) $("nport").hidden = !net;
     const tl = $("nser-target-lab");
     const rl = $("nser-rate-lab");
-    if (tl) { tl.textContent = net ? "Host" : "Device"; tl.htmlFor = net ? "nhost" : "ndevpath"; }
-    if (rl) { rl.textContent = net ? "Port" : "Baud"; rl.htmlFor = net ? "nport" : "nbaud"; }
+    if (tl) { tl.textContent = net ? T("Host") : T("Device"); tl.htmlFor = net ? "nhost" : "ndevpath"; }
+    if (rl) { rl.textContent = net ? T("Port") : T("Baud"); rl.htmlFor = net ? "nport" : "nbaud"; }
     if ($("ntoolhint")) $("ntoolhint").hidden = kind !== "serial" || !$("ntoolhint").textContent;
   }
   function armOpen() {
@@ -1094,7 +1099,7 @@ function newTab(group) {
       $("ntool").innerHTML = opt.tools.map((t) => `<option>${esc(t)}</option>`).join("");
       if (opt.tools.includes(cur)) $("ntool").value = cur;
     }
-    if ($("ntoolhint")) $("ntoolhint").textContent = opt.tools_missing || "";
+    if ($("ntoolhint")) $("ntoolhint").textContent = T(opt.tools_missing || "");
     if ($("nbaud") && !$("nbaud").value) $("nbaud").value = opt.baud || "115200";
     if (kind === "serial") serialFields();
   }
@@ -1105,15 +1110,15 @@ function newTab(group) {
     $("nenv").innerHTML = envs.map((e) => `<option>${esc(e)}</option>`).join("");
     if (envs.includes(form.env)) $("nenv").value = form.env;
     if (!$("nemail").value) $("nemail").value = form.email || "";
-    $("npwd").placeholder = form.saved_password ? "saved" : "Password";
+    $("npwd").placeholder = T(form.saved_password ? "saved" : "Password");
     const types = form.types && form.types.length ? form.types : ["auto", "ap", "gateway", "camera"];
     $("ndtype").innerHTML = types.map((t) => `<option>${esc(t)}</option>`).join("");
     if (types.includes(form.device_type)) $("ndtype").value = form.device_type;
     $("ntmux").checked = form.use_tmux !== false;
-    $("nticket").placeholder = form.saved_ticket ? "saved" : "Passcode (optional)";
+    $("nticket").placeholder = T(form.saved_ticket ? "saved" : "Passcode (optional)");
     if (!$("norg").value) $("norg").value = form.org || "";
     if (!$("nnet").value) $("nnet").value = form.network || "";
-    $("ngw").placeholder = form.saved_gateway_pass ? "saved" : "Gateway root password";
+    $("ngw").placeholder = T(form.saved_gateway_pass ? "saved" : "Gateway root password");
     if (!$("nmagic").value) $("nmagic").value = form.magic_words || "";
     $("nnocache").checked = !!form.no_cache;
   }
@@ -1222,8 +1227,8 @@ function paintDirs(prefix) {
   });
   const html = rows.map((d) =>
     `<button type="button" data-path="${esc(d.path)}">${esc(d.name)}</button>`).join("");
-  box.innerHTML = html || `<div class="newg">${prefix ? "No match" : "No folders here"}</div>`;
-  if (shownMore) box.insertAdjacentHTML("beforeend", `<div class="newg">and more</div>`);
+  box.innerHTML = html || `<div class="newg">${prefix ? T("No match") : T("No folders here")}</div>`;
+  if (shownMore) box.insertAdjacentHTML("beforeend", `<div class="newg">${T("and more")}</div>`);
   for (const b of box.querySelectorAll("button")) b.onclick = () => loadDirs(b.dataset.path);
 }
 
@@ -1263,24 +1268,24 @@ async function loadDirs(path, keep) {
     paintDirs(prefix);
   } catch (e) {
     if (gen !== dirGen || !$("ndirs")) return;
-    box.textContent = e.message || String(e);
+    box.textContent = T(e.message || String(e));
   }
 }
 
 function tabMenu(id) {
   const t = tabById(id || current);
   if (!t) return;
-  sheet(`<h3>${esc(t.title || "(untitled)")}</h3>
-    <label for="tname">Name</label><input id="tname" value="${esc(t.title || "")}" maxlength="80">
-    <div class="row"><button id="tsave" class="go">Rename</button></div>
-    <label>Group</label><div class="chips" id="tgrp">${colorChips(t.group)}</div>
-    <div class="row"><button id="tup">↑ Move up</button><button id="tdown">↓ Move down</button></div>
-    ${"account" in t && (lastSnap.accounts || []).length ? `<label for="tacct">Account (goes on with this conversation)</label>
-    <div class="pathline"><select id="tacct"><option value="">Default</option>${lastSnap.accounts.map((a) =>
+  sheet(`<h3>${esc(tabName(t))}</h3>
+    <label for="tname">${T("Name")}</label><input id="tname" value="${esc(t.title || "")}" maxlength="80">
+    <div class="row"><button id="tsave" class="go">${T("Rename")}</button></div>
+    <label>${T("Group")}</label><div class="chips" id="tgrp">${colorChips(t.group)}</div>
+    <div class="row"><button id="tup">${T("↑ Move up")}</button><button id="tdown">${T("↓ Move down")}</button></div>
+    ${"account" in t && (lastSnap.accounts || []).length ? `<label for="tacct">${T("Account (goes on with this conversation)")}</label>
+    <div class="pathline"><select id="tacct"><option value="">${T("Default")}</option>${lastSnap.accounts.map((a) =>
       `<option${a === t.account ? " selected" : ""}>${esc(a)}</option>`).join("")}</select>
-    <button id="tacctgo">Switch</button></div>` : ""}
-    <div class="row"><button id="tclose" class="danger">Close tab</button></div>
-    <div class="row"><button id="tdone">Done</button></div>`);
+    <button id="tacctgo">${T("Switch")}</button></div>` : ""}
+    <div class="row"><button id="tclose" class="danger">${T("Close tab")}</button></div>
+    <div class="row"><button id="tdone">${T("Done")}</button></div>`);
   for (const b of $("sheetcard").querySelectorAll("#tgrp .chip")) b.onclick = async () => {
     await manage(`api/tabs/${encodeURIComponent(t.id)}/group`, { color: b.dataset.c || null });
     tabMenu(t.id);
@@ -1300,7 +1305,7 @@ function tabMenu(id) {
   $("tdone").onclick = unsheet;
   $("tclose").onclick = async () => {
     const warn = t.type === "ai" ? "\n\nThe agent and its tmux session stop, as with × in tabit." : "";
-    if (!confirm(`Close "${t.title}"?${warn}`)) return;
+    if (!confirm(T(`Close "${t.title}"?${warn}`))) return;
     const path = `api/tabs/${encodeURIComponent(t.id)}/close`;
     let body = {};
     // an unsaved note: tabit asks first, then keeps a copy of the text
@@ -1308,12 +1313,12 @@ function tabMenu(id) {
     const out = res ? await res.json().catch(() => ({})) : {};
     if (res && res.ok) out.closed = true;
     else if (out.unsaved) {
-      if (!confirm(`"${t.title}" has unsaved changes.\n\nClose it without saving? tabit keeps a copy of the text in ~/.local/share/tabit/closed-notes.`)) return;
+      if (!confirm(T(`"${t.title}" has unsaved changes.\n\nClose it without saving? tabit keeps a copy of the text in ~/.local/share/tabit/closed-notes.`))) return;
       body = { discard: true };
-    } else { alert((out && out.error) || (res ? `HTTP ${res.status}` : "tabit did not answer")); return; }
+    } else { alert(T((out && out.error) || (res ? `HTTP ${res.status}` : "tabit did not answer"))); return; }
     const done = out.closed ? (await refresh(true), out) : await manage(path, body);
     if (done) {
-      if (done.kept) alert("Closed. Its text is kept in " + done.kept);
+      if (done.kept) alert(T("Closed. Its text is kept in " + done.kept));
       unsheet();
       if (t.id === current) closeTab();
       rememberDraft(t.id, "");    // closed: its unsent message goes too
@@ -1324,10 +1329,10 @@ function tabMenu(id) {
 // a group's ⋯: open a tab here, or change the group
 function groupAsk(g) {
   if (!g) return;
-  sheet(`<h3><span class="dot" style="display:inline-block;background:${colorHex(g.color)}"></span> ${esc(g.name)}</h3>
-    <div class="row"><button id="gnew" class="go">New tab here</button></div>
-    <div class="row"><button id="gset">Group settings</button></div>
-    <div class="row"><button id="gdone">Cancel</button></div>`);
+  sheet(`<h3><span class="dot" style="display:inline-block;background:${colorHex(g.color)}"></span> ${esc(tabitLang.groupName(g.name))}</h3>
+    <div class="row"><button id="gnew" class="go">${T("New tab here")}</button></div>
+    <div class="row"><button id="gset">${T("Group settings")}</button></div>
+    <div class="row"><button id="gdone">${T("Cancel")}</button></div>`);
   $("gnew").onclick = () => newTab(g.color);
   $("gset").onclick = () => groupMenu(g);
   $("gdone").onclick = unsheet;
@@ -1342,14 +1347,14 @@ const freeChips = (cur) => {
 function groupMenu(g) {
   if (!g) return;
   const gp = `api/groups/${encodeURIComponent(g.color)}`;
-  sheet(`<h3><span class="dot" style="display:inline-block;background:${colorHex(g.color)}"></span> ${esc(g.name)}</h3>
-    <label for="gname">Name</label><input id="gname" value="${esc(g.name)}" maxlength="40">
-    <div class="row"><button id="gsave" class="go">Rename</button></div>
-    <label>Colour</label><div class="chips" id="gcol">${freeChips(g.color)}</div>
-    <div class="row"><button id="gfold">${g.collapsed ? "Expand in tabit" : "Collapse in tabit"}</button></div>
-    <div class="row"><button id="gup">↑ Move group</button><button id="gdown">↓ Move group</button></div>
-    <div class="row"><button id="gdrop" class="danger">Remove group (keep tabs)</button></div>
-    <div class="row"><button id="gdone">Done</button></div>`);
+  sheet(`<h3><span class="dot" style="display:inline-block;background:${colorHex(g.color)}"></span> ${esc(tabitLang.groupName(g.name))}</h3>
+    <label for="gname">${T("Name")}</label><input id="gname" value="${esc(g.name)}" maxlength="40">
+    <div class="row"><button id="gsave" class="go">${T("Rename")}</button></div>
+    <label>${T("Colour")}</label><div class="chips" id="gcol">${freeChips(g.color)}</div>
+    <div class="row"><button id="gfold">${g.collapsed ? T("Expand in tabit") : T("Collapse in tabit")}</button></div>
+    <div class="row"><button id="gup">${T("↑ Move group")}</button><button id="gdown">${T("↓ Move group")}</button></div>
+    <div class="row"><button id="gdrop" class="danger">${T("Remove group (keep tabs)")}</button></div>
+    <div class="row"><button id="gdone">${T("Done")}</button></div>`);
   $("gsave").onclick = async () => { if (await manage(gp, { name: $("gname").value })) unsheet(); };
   for (const b of $("gcol").querySelectorAll(".chip")) b.onclick = async () => {
     if (b.dataset.c === g.color) return;
@@ -1361,27 +1366,27 @@ function groupMenu(g) {
   $("gdown").onclick = () => manage(gp, { delta: 1 });
   $("gdone").onclick = unsheet;
   $("gdrop").onclick = async () => {
-    if (confirm(`Remove the group "${g.name}"? Its tabs stay, without a group.`) && await manage(gp, { ungroup: true })) unsheet();
+    if (confirm(T(`Remove the group "${tabitLang.groupName(g.name)}"? Its tabs stay, without a group.`)) && await manage(gp, { ungroup: true })) unsheet();
   };
 }
 
 // "No group": a new tab with no group, or turn these tabs into a group
 function looseAsk() {
-  sheet(`<h3>No group</h3>
-    <div class="row"><button id="lnew" class="go">New tab here</button></div>
-    <div class="row"><button id="lset">Make a group</button></div>
-    <div class="row"><button id="ldone">Cancel</button></div>`);
+  sheet(`<h3>${T("No group")}</h3>
+    <div class="row"><button id="lnew" class="go">${T("New tab here")}</button></div>
+    <div class="row"><button id="lset">${T("Make a group")}</button></div>
+    <div class="row"><button id="ldone">${T("Cancel")}</button></div>`);
   $("lnew").onclick = () => newTab("");
   $("lset").onclick = looseMenu;
   $("ldone").onclick = unsheet;
 }
 
 function looseMenu() {
-  sheet(`<h3>No group</h3>
-    <label for="lname">Name</label><input id="lname" maxlength="40" placeholder="New group">
-    <label>Colour</label><div class="chips" id="lcol">${freeChips("")}</div>
-    <div class="row"><button id="lgo" class="go" disabled>Make a group</button></div>
-    <div class="row"><button id="ldone">Done</button></div>`);
+  sheet(`<h3>${T("No group")}</h3>
+    <label for="lname">${T("Name")}</label><input id="lname" maxlength="40" placeholder="${T("New group")}">
+    <label>${T("Colour")}</label><div class="chips" id="lcol">${freeChips("")}</div>
+    <div class="row"><button id="lgo" class="go" disabled>${T("Make a group")}</button></div>
+    <div class="row"><button id="ldone">${T("Done")}</button></div>`);
   let pick = "";
   for (const b of $("lcol").querySelectorAll(".chip")) b.onclick = () => {
     pick = b.dataset.c;
@@ -1713,7 +1718,7 @@ let viewing = null, rawView = false;
 function openFile(path, raw) {
   viewing = path;
   rawView = !!raw;
-  $("vraw").textContent = rawView ? "doc" : "txt";       // what the next tap shows
+  $("vraw").textContent = T(rawView ? "doc" : "txt"); $("vraw").title = T(rawView ? "formatted" : "as plain text");       // what the next tap shows
   $("vname").textContent = path.split("/").pop();
   $("vname").title = path;
   $("vframe").src = `api/file?path=${encodeURIComponent(path)}${raw ? "" : "&render=1"}`;
@@ -1836,8 +1841,8 @@ for (const b of document.querySelectorAll(".keys button[data-key]")) b.onclick =
 // sends. Never while an input method is still choosing a word.
 const TOUCH = matchMedia("(pointer: coarse)").matches;
 $("text").title = TOUCH
-  ? "Send sends; Enter is a new line; 📎 attaches a file"
-  : "Enter sends, Shift+Enter is a new line; drop or paste a file to attach";
+  ? T("Send sends; Enter is a new line; 📎 attaches a file")
+  : T("Enter sends, Shift+Enter is a new line; drop or paste a file to attach");
 // Putting a draft into the box. For a few beats after a tab change, a
 // phone may put the old text back, or show nothing, because the write
 // happened while the box was hidden or the keyboard was closing. A later
@@ -1898,7 +1903,7 @@ setInterval(() => {
   if (!live) refresh();
   // live but silent for 25 s: say so (yellow) instead of a frozen green
   else if (Date.now() - lastOk > 25000)
-    setState("waiting", "dot-wait", `no word from tabit for ${Math.round((Date.now() - lastOk) / 1000)} s`);
+    setState("waiting", "dot-wait", T(`no word from tabit for ${Math.round((Date.now() - lastOk) / 1000)} s`));
 }, 10000);
 // Nothing runs while the page is hidden: a locked phone costs nothing.
 // Notices on (a laptop only) keep the events coming.
