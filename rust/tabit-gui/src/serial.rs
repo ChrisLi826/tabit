@@ -655,7 +655,7 @@ pub fn tab_facts(app: &TabitApp) -> Vec<TabFacts<'_>> {
                 .saved
                 .color
                 .as_deref()
-                .map(|c| crate::theme::group_label(c, Some(&names)))
+                .map(|c| crate::theme::group_shown(c, Some(&names)))
                 .unwrap_or_default();
             TabFacts { argv: &t.saved.argv, exited: t.exited, title: tab_title(&group, &t.saved.label) }
         })

@@ -1293,7 +1293,7 @@ pub fn swatch_grid(current: Option<&str>, used: &HashSet<String>, names: &Map<St
         let tip = match c {
             None => tr("None (Ungrouped)").to_string(),
             Some(c) => {
-                let n = crate::theme::group_label(c, Some(&Value::Object(names.clone())));
+                let n = crate::theme::group_shown(c, Some(&Value::Object(names.clone())));
                 if used.contains(c) { trf(format!("{n} (In use)")) } else { n }
             }
         };

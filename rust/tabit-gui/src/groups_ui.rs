@@ -940,7 +940,7 @@ fn ghost_row(listbox: *mut c_void, key: &RowKey) -> *mut c_void {
     let (color, icon, text) = match key {
         RowKey::Header(c) => {
             let names = m.as_ref().map(|m| Value::Object(m.group_names.clone()));
-            (Some(c.clone()), None, format!("▾ {}", crate::theme::group_label(c, names.as_ref()).to_uppercase()))
+            (Some(c.clone()), None, format!("▾ {}", crate::theme::group_shown(c, names.as_ref()).to_uppercase()))
         }
         RowKey::Tab(id) => {
             let t = m.as_ref().and_then(|m| m.tabs.iter().find(|t| t.id == *id).map(|t| (t.saved.color.clone(), t.saved.icon.clone(), t.saved.label.clone())));
@@ -2072,7 +2072,7 @@ mod row_look_tests {
 
 /// Python `_group_color_label`: "Teal", or "#68F8C8" for an rgb colour.
 pub fn group_color_label(color: &str) -> String {
-    crate::theme::group_label(color, None)
+    crate::theme::group_shown(color, None)
 }
 
 /// Python's "Group color" submenu: None, the 13 named colours, the rgb

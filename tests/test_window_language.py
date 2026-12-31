@@ -31,6 +31,8 @@ TABLES = [
     ("rust/tabit-gui/src/shortcuts.rs", r'pub const KEY_GROUPS.*?\n\];', r'^\s*(?:\()?"([A-Z][^"]*)",', 6),
     ("rust/tabit-gui/src/chrome.rs", r'let mut items: Vec<\(&\'static str, &str, Act, &str\)>.*?\]\);', r'\("(\+ [^"]+)"', 6),
     ("rust/tabit-gui/src/chrome.rs", r'let sys_items: \[.*?\n    \];', r'\("([^"]+\u2026)"', 4),
+    ("rust/tabit-gui/src/note_tools.rs", r'fn yaml_page\(\).*?\n\}', r'"([^"{}\n(]{4,})"[,\]]', 9),
+    ("rust/tabit-gui/src/theme.rs", r'pub const BASE_GROUP_COLORS.*?\n\];', r'\("(\w+)"', 13),
     ("rust/tabit-gui/src/app.rs", r'const EXITED_NOTE.*?const ASLEEP_NOTE[^\n]*', r'&str = "([^"]+)"', 2),
 ]
 SAME = {"+ AI", "+ tmux", "Tab"}
@@ -68,6 +70,8 @@ class TestWindowLanguage(unittest.TestCase):
             part = re.search(table, read(p), re.S)
             texts = re.findall(one, re.sub(r"\\u\{([0-9a-f]+)\}", lambda m: chr(int(m.group(1), 16)), part.group(0)), re.M)
             self.assertGreaterEqual(len(texts), least, p + ": " + table)
+            if p.endswith("theme.rs"):
+                texts = [t.capitalize() for t in texts]
             asked += [(p, 0, t) for t in texts if t not in SAME]
         self.assertGreater(len(asked), 600)
         left = [(p, ln, t, zh) for (p, ln, t), zh in zip(asked, self.chinese([t for _, _, t in asked]))

@@ -722,7 +722,7 @@ impl TabitApp {
                     .saved
                     .color
                     .as_deref()
-                    .map(|c| crate::theme::group_label(c, Some(&names)).to_uppercase())
+                    .map(|c| crate::theme::group_shown(c, Some(&names)).to_uppercase())
                     .unwrap_or_default();
                 crate::serial::tab_title(&g, &t.saved.label)
             })
@@ -823,7 +823,7 @@ impl TabitApp {
         let t = self.tabs.iter().find(|t| t.id == n.id);
         let names = serde_json::Value::Object(self.group_names.clone());
         let color = t.and_then(|t| t.saved.color.clone());
-        let group = color.as_deref().map(|c| crate::theme::group_label(c, Some(&names)).to_uppercase()).unwrap_or_default();
+        let group = color.as_deref().map(|c| crate::theme::group_shown(c, Some(&names)).to_uppercase()).unwrap_or_default();
         let title = t.map(|t| t.saved.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| tr("AI session").into());
         let css = if n.status == "background" { "subagents" } else { n.status.as_str() };
         unsafe {

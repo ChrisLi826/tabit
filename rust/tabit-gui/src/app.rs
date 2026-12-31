@@ -1312,7 +1312,7 @@ impl TabitApp {
             if let Some(ref color) = t.saved.color {
                 if seen_groups.insert(color.clone()) {
                     let collapsed = self.collapsed_groups.contains(color);
-                    let name = group_label(color, Some(&Value::Object(self.group_names.clone())));
+                    let name = crate::theme::group_shown(color, Some(&Value::Object(self.group_names.clone())));
                     let cnt = counts.get(color).copied().unwrap_or(0);
                     // Python `_make_group_header` (groups_ui.rs)
                     let hdr_row = crate::groups_ui::build_group_header(color, &name, collapsed, cnt);

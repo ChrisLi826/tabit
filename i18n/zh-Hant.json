@@ -1834,7 +1834,7 @@
   "Folder on this computer": "這台電腦上的資料夾",
   "{n} chat": "{n} 個聊天",
   "{command} → plain": "{command} → 直接啟動",
-  "CLI, e.g. claude": "CLI，例如 claude",
+  "CLI, e.g. claude": "例如 claude",
   "Unticked: it starts a new one.": "不勾選：開始新對話。",
   "In tmux, a still-running agent is always reattached.": "在 tmux 裡，還在執行的 AI 一定會重新接上。",
   "runs “{command}”": "執行「{command}」",
@@ -1919,5 +1919,15 @@
   "teal": "藍綠",
   "blue": "藍",
   "purple": "紫",
-  "pink": "粉紅"
+  "pink": "粉紅",
+  "Red": "紅色",
+  "Orange": "橘色",
+  "Yellow": "黃色",
+  "Green": "綠色",
+  "Blue": "藍色",
+  "Purple": "紫色",
+  "Pink": "粉紅色",
+  "Gray": "灰色",
+  "White": "白色",
+  "Brown": "棕色"
 }

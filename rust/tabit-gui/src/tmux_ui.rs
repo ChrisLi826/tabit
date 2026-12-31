@@ -256,7 +256,7 @@ pub(crate) fn held_now(app: &Rc<RefCell<TabitApp>>) -> Option<Vec<(String, Strin
         .tabs
         .iter()
         .map(|t| {
-            let g = t.saved.color.as_deref().map(|c| crate::theme::group_label(c, Some(&names))).unwrap_or_default();
+            let g = t.saved.color.as_deref().map(|c| crate::theme::group_shown(c, Some(&names))).unwrap_or_default();
             (&t.saved, t.exited || t.saved.asleep, tab_title(&g, &t.saved.label))
         })
         .collect();

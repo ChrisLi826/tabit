@@ -640,8 +640,9 @@ impl TabitApp {
 
     /// The sidebar's line about Remote, in the language picked just now.
     pub(crate) fn remote_say_again(&self) {
-        let (state, detail) = (*lock(&self.remote.shown), lock(&self.remote.detail).clone());
-        if !state.is_empty() {
+        let label = self.remote.label as *mut c_void;
+        if !label.is_null() && unsafe { crate::chrome::ffi::gtk_widget_get_visible(label) } != 0 {
+            let (state, detail) = (*lock(&self.remote.shown), lock(&self.remote.detail).clone());
             self.remote_show(state, &detail);
         }
     }

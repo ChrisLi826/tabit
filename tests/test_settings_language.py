@@ -2,6 +2,7 @@
 """The settings in Traditional Chinese: the web page follows the same rules as
 the program (rust/tabit-core/src/lang.rs, the same cases), every text that is
 asked for has its translation, and every translation has its text."""
+import glob
 import json
 import os
 import re
@@ -10,21 +11,41 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUI = "rust/tabit-gui/src/"
-WINDOWS = [GUI + f + ".rs" for f in ("accounts", "app", "kb_setup", "phone_setup", "remote_panel", "remote_setup",
-                                     "settings_dialog", "settings_extra", "ui_util", "update_dialog")]
-SERVER = [GUI + "bridge_impl.rs"] + ["rust/tabit-server/src/" + f + ".rs" for f in ("chat_service", "kb_curator", "kb_git", "kb_github", "kb_tidy", "routes", "tailscale")]
+WINDOWS = sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, GUI, "*.rs"))) + ["rust/sudo_askpass/src/main.rs"]
+SERVER = [GUI + "bridge_impl.rs"] + ["rust/tabit-server/src/" + f + ".rs" for f in ("chat_service", "desk", "kb_curator", "kb_git", "kb_github", "kb_tidy", "routes", "tailscale")]
 
 # not in the code as they are: put together there from parts
 MADE = {"Update to {version}?", "Scan the code to get the app. Then log in there with the same account as here.",
         "Scan the code to get the app. Then log in there with the same account: {name}.",
         "{n} note · {place}", "{n} notes · {place}", "It holds {n} files already. Everything in it goes there, not only the notes.",
-        "It holds {n} file already. Everything in it goes there, not only the notes."}
+        "It holds {n} file already. Everything in it goes there, not only the notes.",
+        "“{name}” is still working. Close it?", "“{name}” waits for your answer. Close it?", "“{name}” still has work in the background. Close it?",
+        "The note editor would freeze on it. Open it in {editor} (terminal) instead?", "The note editor would freeze on it. Open it in {editor} (terminal), or decode it?",
+        "Tab (shortcuts)", "runs “{command}”", "types “{command}”",
+        # a colour's name in the code, with a capital
+        "Red", "Orange", "Yellow", "Green", "Purple", "Pink", "Gray", "Brown"}
 
 CHINA = """默認 缺省 設置 信息 軟件 硬件 程序 登錄 登陸 註銷 賬號 賬戶 用戶 視頻 音頻 屏幕 鼠標 光標 窗口 彈窗 菜單 文檔 文件夾 剪切
 粘貼 網絡 互聯網 聯網 在線 離線 服務器 服務端 客戶端 端口 接口 界面 內存 硬盤 磁盤 U盤 閃存 存儲 緩存 數據 字節 字符 源代碼 源碼 注釋
 變量 函數 線程 進程 列表 鏈接 主頁 主屏 二維碼 掃碼 短信 激活 禁用 卸載 加載 重載 刷新 運行 運維 調試 日誌 報錯 崩潰 卡頓 死機 重啟
 質量 優化 智能 兼容 自定義 高級 全局 批量 搜索 保存 發送 反饋 打印 攝像頭 圖標 滾動 單擊 雙擊 拖拽 後台 前台 當前 渠道 群聊 小程序
 局域網 帶寬 寬帶 倉庫 鏡像 補丁 固件 芯片 分辨率 項目 模塊 組件 插件 創建 新建 添加 校驗 密鑰 秘鑰 令牌 代碼 緊湊 點擊 輸入框 電腦端 手機端 您""".split()
+
+# China's word in it, and right in Taiwan too
+FINE = {
+    "登入項目": "Apple's own name for Login Items",
+    "子項目": "an item, not a project",
+    "符合的項目": "items, not projects",
+}
+# what a translation calls by an English name, in 「」, because the screen does
+NAMES = {
+    "AI", "+ AI", "+ tmux", "IME", "tabit", "brew install tailscale",
+    "系統設定", "隱私權與安全性", "登入項目", "一般",  # macOS
+    "分享", "加入主畫面",  # iOS
+    ">", "- [ ]", "Assigned:", "Priority:",  # the signs of the planner's file
+}
+# still the English names: batch 13 of the translation changes them
+TODO = {"+ Terminal", "Resume when tabit reopens", "Run inside tmux", "Switch AI", "Knowledge…", "Sync", "Done", "Stop"}
 
 
 def read(p):
@@ -117,8 +138,27 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
 
     def test_the_words_are_those_of_taiwan(self):
         # the owner's rule: no word that only China uses
-        found = [(w, v) for v in self.table.values() for w in CHINA if w in v]
+        found = []
+        for v in self.table.values():
+            left = v
+            for ok in FINE:
+                left = left.replace(ok, "")
+            found += [(w, v) for w in CHINA if w in left]
         self.assertEqual(found, [])
+
+    def test_a_button_is_called_by_the_name_it_has(self):
+        # "press 「同步」": a button of that name must be there
+        known = {re.sub(r"[…。：]$", "", v) for v in self.table.values()} | NAMES | TODO
+
+        def begins(name, but):  # a long label is called by its beginning, or its main words
+            return any(name in v and v != but and "「" + name not in v for v in self.table.values())
+        lost = []
+        for v in self.table.values():
+            for name in re.findall(r"「([^「」]*)」", v):
+                for part in re.split(r" (?:›|→) ", name):
+                    if re.sub(r"[…。：]$", "", part) not in known and not re.fullmatch(r"\{\w+\}", part) and not begins(part, v):
+                        lost.append((part, v))
+        self.assertEqual(lost, [])
 
     def test_the_words_agree(self):
         bad = [(k, v) for k, v in self.table.items()
