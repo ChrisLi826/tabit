@@ -10,6 +10,7 @@ use serde_json::{json, Map};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{config_dir, load_settings, save_settings};
 use tabit_core::version::{
     normalize_update_channel, parse_release_version, version_label, ReleaseInfo, UpdateChannel,
@@ -96,10 +97,10 @@ pub fn release_label(rel: &ReleaseInfo) -> String {
 pub fn status_text(o: Outcome, ch: UpdateChannel, label: &str) -> String {
     let ch = channel_title(ch);
     match o {
-        Outcome::Newer => format!("New {ch} version {label} available!"),
-        Outcome::Switch => format!("{ch} version {label} available (switch/downgrade)."),
-        Outcome::Latest => format!("\u{2713} You are using the latest {ch} version."),
-        Outcome::NoRelease => format!("No {ch} release found."),
+        Outcome::Newer => trf(format!("New {ch} version {label} available!")),
+        Outcome::Switch => trf(format!("{ch} version {label} available (switch/downgrade).")),
+        Outcome::Latest => trf(format!("\u{2713} You are using the latest {ch} version.")),
+        Outcome::NoRelease => trf(format!("No {ch} release found.")),
     }
 }
 
@@ -108,7 +109,7 @@ pub fn status_text(o: Outcome, ch: UpdateChannel, label: &str) -> String {
 pub struct DialogText {
     pub title: String,
     pub heading: String,
-    pub button: &'static str,
+    pub button: String,
 }
 
 /// Python `_show_update_dialog`'s texts for `new_label` over `cur_label`.
@@ -116,19 +117,23 @@ pub fn dialog_text(ch: UpdateChannel, new_label: &str, cur_label: &str, switch: 
     let (new_e, cur_e, ch) = (markup_escape(new_label), markup_escape(cur_label), channel_title(ch));
     if switch {
         DialogText {
-            title: format!("Switch Version \u{2014} {new_label}"),
+            title: trf(format!("Switch Version \u{2014} {new_label}")),
             heading: format!(
-                "<big><b>Switch tabit to the {ch} channel?</b></big>\nTarget version: <b>{new_e}</b> (Current: {cur_e})"
+                "<big><b>{}</b></big>\n{}",
+                trf(format!("Switch tabit to the {ch} channel?")),
+                trf(format!("Target version: <b>{new_e}</b> (Current: {cur_e})"))
             ),
-            button: "\u{1f504} Switch Now",
+            button: format!("\u{1f504} {}", tr("Switch Now")),
         }
     } else {
         DialogText {
-            title: format!("Update Available \u{2014} {new_label}"),
+            title: trf(format!("Update Available \u{2014} {new_label}")),
             heading: format!(
-                "<big><b>A new {ch} version of tabit is available!</b></big>\nNew version: <b>{new_e}</b> (Current: {cur_e})"
+                "<big><b>{}</b></big>\n{}",
+                trf(format!("A new {ch} version of tabit is available!")),
+                trf(format!("New version: <b>{new_e}</b> (Current: {cur_e})"))
             ),
-            button: "\u{1f680} Update Now",
+            button: format!("\u{1f680} {}", tr("Update Now")),
         }
     }
 }
@@ -147,18 +152,18 @@ pub fn progress_view(line: &str) -> (f64, String, String) {
         return (
             0.75,
             "75% - ./install.sh".to_string(),
-            "<b>Step 2/2:</b> Installing\u{2026} (a password dialog may appear for apt)".to_string(),
+            tr("<b>Step 2/2:</b> Installing\u{2026} (a password dialog may appear for apt)").to_string(),
         );
     }
     let (frac, short): (f64, &str) = if line.starts_with("Checking") {
-        (0.5, "Checking")
+        (0.5, tr("Checking"))
     } else if line.starts_with("Unpacking") {
-        (0.6, "Unpacking")
+        (0.6, tr("Unpacking"))
     } else {
-        (0.35, "Downloading")
+        (0.35, tr("Downloading"))
     };
     let pct = (frac * 100.0).round() as i32;
-    (frac, format!("{pct}% - {short}"), format!("<b>Step 1/2:</b> {}", markup_escape(line)))
+    (frac, trf(format!("{pct}% - {short}")), trf(format!("<b>Step 1/2:</b> {}", markup_escape(line))))
 }
 
 /// What the dialogs tell the window that started them (GTK thread).
@@ -226,9 +231,9 @@ pub fn check(owner: Owner, channel: String, manual: bool) {
             let found = match res {
                 Ok(f) => f,
                 Err(e) => {
-                    (owner.notify)(Event::Checked { status: "Check failed (network error).", found: None });
+                    (owner.notify)(Event::Checked { status: tr("Check failed (network error)."), found: None });
                     if manual {
-                        show_message(owner.parent(), GTK_MESSAGE_ERROR, "Update Check Failed", Some(&e));
+                        show_message(owner.parent(), GTK_MESSAGE_ERROR, tr("Update Check Failed"), Some(&trf(&e)));
                     }
                     return;
                 }
@@ -245,11 +250,11 @@ pub fn check(owner: Owner, channel: String, manual: bool) {
                 (Show::UpToDate, _) => show_message(
                     owner.parent(),
                     GTK_MESSAGE_INFO,
-                    "Already Up to Date",
-                    Some(&format!(
+                    tr("Already Up to Date"),
+                    Some(&trf(format!(
                         "You are currently using {cur_label}, which matches the latest {} release.",
                         channel_title(ch)
-                    )),
+                    ))),
                 ),
                 _ => {}
             }
@@ -319,14 +324,14 @@ fn show_update_dialog(owner: Owner, rel: ReleaseInfo, asset: Option<String>, ch:
     let text = dialog_text(ch, &release_label(&rel), &version_label(tabit_core::version::APP_VERSION), switch);
     unsafe {
         let (dlg, area) = new_dialog(&owner, &text.title, 620, 450);
-        gtk_dialog_add_button(dlg, cstr("Later").as_ptr(), GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(dlg, cstr(text.button).as_ptr(), GTK_RESPONSE_OK);
+        gtk_dialog_add_button(dlg, cstr(tr("Later")).as_ptr(), GTK_RESPONSE_CANCEL);
+        gtk_dialog_add_button(dlg, cstr(&text.button).as_ptr(), GTK_RESPONSE_OK);
         gtk_dialog_set_default_response(dlg, GTK_RESPONSE_OK);
         let head = crate::ui_util::label_left("");
         uf::gtk_label_set_markup(head, cstr(&text.heading).as_ptr());
         gtk_box_pack_start(area, head, 0, 0, 0);
         if !rel.body.trim().is_empty() {
-            gtk_box_pack_start(area, notes_frame("Release Notes", &rel.body, 260), 1, 1, 0);
+            gtk_box_pack_start(area, notes_frame(tr("Release Notes"), &rel.body, 260), 1, 1, 0);
         }
         let mut job = Some((owner, rel, asset));
         connect_int(dlg, "response", move |r| {
@@ -396,14 +401,14 @@ impl ProgressUi {
         }
         match res {
             Ok(msg) => {
-                self.show(1.0, "100% - Done", &format!("<span color='{}'><b>\u{2713} Update Completed Successfully!</b></span>", crate::theme::ink("#9ece6a")));
+                self.show(1.0, &trf("100% - Done"), &format!("<span color='{}'><b>{}</b></span>", crate::theme::ink("#9ece6a"), tr("\u{2713} Update Completed Successfully!")));
                 self.log(msg);
-                self.log("\n>>> Success! tabit has been updated to the latest version.");
+                self.log(&format!("\n>>> {}", tr("Success! tabit has been updated to the latest version.")));
             }
             Err(e) => {
-                let markup = format!("<span color='{}'><b>\u{274c} Update Failed:</b> {}</span>", crate::theme::ink("#f7768e"), markup_escape(e));
+                let markup = format!("<span color='{}'><b>\u{274c} {}</b> {}</span>", crate::theme::ink("#f7768e"), tr("Update Failed:"), markup_escape(&trf(e)));
                 unsafe { uf::gtk_label_set_markup(self.status as *mut c_void, cstr(&markup).as_ptr()) };
-                self.log(&format!("\n[ERROR] {e}"));
+                self.log(&format!("\n[ERROR] {}", trf(e)));
             }
         }
         unsafe {
@@ -419,24 +424,24 @@ impl ProgressUi {
 /// install path (`install_with_status`) runs on a worker thread.
 fn perform_update(owner: Owner, rel: ReleaseInfo, asset: Option<String>, ch: UpdateChannel) {
     let Some(guard) = InstallGuard::try_start() else {
-        show_message(owner.parent(), GTK_MESSAGE_INFO, "An update is already running.", None);
+        show_message(owner.parent(), GTK_MESSAGE_INFO, tr("An update is already running."), None);
         return;
     };
     let ui = unsafe {
-        let (dlg, area) = new_dialog(&owner, "Updating tabit...", 540, 340);
+        let (dlg, area) = new_dialog(&owner, tr("Updating tabit..."), 540, 340);
         let head = crate::ui_util::label_left("");
-        uf::gtk_label_set_markup(head, cstr("<big><b>Updating tabit...</b></big>").as_ptr());
+        uf::gtk_label_set_markup(head, cstr(&format!("<big><b>{}</b></big>", tr("Updating tabit..."))).as_ptr());
         gtk_box_pack_start(area, head, 0, 0, 0);
-        let status = crate::ui_util::label_left("Initializing update...");
+        let status = crate::ui_util::label_left(tr("Initializing update..."));
         uf::gtk_label_set_line_wrap(status, 1);
         gtk_label_set_line_wrap_mode(status, PANGO_WRAP_WORD_CHAR);
         gtk_box_pack_start(area, status, 0, 0, 0);
         let bar = gtk_progress_bar_new();
         gtk_progress_bar_set_fraction(bar, 0.1);
         gtk_progress_bar_set_show_text(bar, 1);
-        gtk_progress_bar_set_text(bar, cstr("10% - Initializing").as_ptr());
+        gtk_progress_bar_set_text(bar, cstr(&trf("10% - Initializing")).as_ptr());
         gtk_box_pack_start(area, bar, 0, 0, 0);
-        let frame = gtk_frame_new(cstr("Output Log").as_ptr());
+        let frame = gtk_frame_new(cstr(tr("Output Log")).as_ptr());
         let sc = gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut());
         gtk_scrolled_window_set_policy(sc, GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
         uf::gtk_scrolled_window_set_min_content_height(sc, 150);
@@ -448,10 +453,10 @@ fn perform_update(owner: Owner, rel: ReleaseInfo, asset: Option<String>, ch: Upd
         gtk_container_add(sc, view);
         gtk_container_add(frame, sc);
         gtk_box_pack_start(area, frame, 1, 1, 0);
-        let restart = gtk_button_new_with_label(cstr("\u{1f680} Restart tabit Now").as_ptr());
+        let restart = gtk_button_new_with_label(cstr(&format!("\u{1f680} {}", tr("Restart tabit Now"))).as_ptr());
         add_class(restart, "suggested-action");
         gtk_widget_set_no_show_all(restart, 1);
-        let close = gtk_button_new_with_label(cstr("Close").as_ptr());
+        let close = gtk_button_new_with_label(cstr(tr("Close")).as_ptr());
         gtk_widget_set_sensitive(close, 0);
         gtk_dialog_add_action_widget(dlg, restart, GTK_RESPONSE_OK);
         gtk_dialog_add_action_widget(dlg, close, GTK_RESPONSE_CLOSE);
@@ -498,7 +503,7 @@ fn perform_update(owner: Owner, rel: ReleaseInfo, asset: Option<String>, ch: Upd
             ui.finish(&res);
             let line = match &res {
                 Ok(m) => m.clone(),
-                Err(e) => format!("Install failed: {e}"),
+                Err(e) => trf(format!("Install failed: {e}")),
             };
             (owner.notify)(Event::Installed(&line));
         });

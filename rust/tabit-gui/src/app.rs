@@ -317,6 +317,7 @@ impl TabitApp {
         let cfg_dir = config_dir();
         let data_dir = resolve_data_dir();
         let settings = load_settings(&cfg_dir.join("settings.json"));
+        tabit_core::lang::follow(settings.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""));
         let theme_key = settings
             .get("theme")
             .and_then(|v| v.as_str())
@@ -610,7 +611,9 @@ impl TabitApp {
         let a_cb = Rc::clone(app);
         let turned_on = Rc::new(std::cell::Cell::new(false));
         let on_now = Rc::clone(&turned_on);
+        let was_chinese = tabit_core::lang::is_chinese();
         show_settings_dialog(win_ptr, move |updated| {
+            tabit_core::lang::follow(updated.get("ui_lang").and_then(|v| v.as_str()).unwrap_or(""));
             if let Ok(mut app_m) = a_cb.try_borrow_mut() {
                 let was = app_m.setting_on("remote_enabled");
                 on_now.set(!was && updated.get("remote_enabled").and_then(|v| v.as_bool()).unwrap_or(false) && !app_m.no_remote);
@@ -625,6 +628,8 @@ impl TabitApp {
         // Save just turned Remote on: show the rest of the way to the phone
         if turned_on.get() {
             crate::phone_setup::open();
+        } else if tabit_core::lang::is_chinese() != was_chinese {
+            Self::settings_clicked(app); // once more, in the language just picked
         }
     }
 

@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tabit_core::lang::{tr, trf};
 use tabit_core::config::{load_settings, save_settings};
 use tabit_server::tailscale::{self, Outcome, Runner, SetupState, SetupUi, SystemRunner};
 use tabit_vte::events::{idle_add, timeout_add};
@@ -127,14 +128,14 @@ pub fn retry_delay(fails: u32) -> u32 {
 
 /// The setup question's title and text (Python `_tailscale_prepare.consent`).
 pub fn consent_text(steps: &[String]) -> (&'static str, String) {
-    let list: Vec<String> = steps.iter().map(|s| format!("  \u{2022} {s}")).collect();
+    let list: Vec<String> = steps.iter().map(|s| format!("  \u{2022} {}", trf(s))).collect();
     (
-        "Set up Tailscale for tabit Remote?",
-        format!(
+        tr("Set up Tailscale for tabit Remote?"),
+        trf(format!(
             "Remote needs Tailscale ready on this computer. tabit will:\n\n{}\n\n\
              Steps that change the system ask for your password (sudo).",
             list.join("\n")
-        ),
+        )),
     )
 }
 

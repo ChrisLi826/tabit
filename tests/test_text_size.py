@@ -41,7 +41,7 @@ if (props["--fs"] !== "1.3") { console.error("load", props); process.exit(1); }
 // the sheet: tap XXL, then M
 const btns = [];
 els.sfs = { querySelectorAll: () => btns };
-els.sclose = {};
+els.sclose = {}; els.slang = {};
 let html = "";
 window.openTabitSettings((h) => { html = h; const re = /data-fs="([\d.]+)"/g; let m;
   while ((m = re.exec(h))) btns.push({ dataset: { fs: m[1] }, classList: { toggle() {} } }); }, () => {});

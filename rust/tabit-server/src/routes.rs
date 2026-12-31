@@ -240,6 +240,8 @@ impl AppRouter {
                 self.send_page(req, "chat.html", "text/html; charset=utf-8", &mut writer);
             }
             "/settings.js" => self.send_page(req, "settings.js", "text/javascript; charset=utf-8", &mut writer),
+            // the settings' texts in Traditional Chinese; an older tabit has none (404)
+            "/zh-hant.json" => writer.send_bytes(200, "application/json", tabit_core::lang::ZH_HANT.as_bytes()),
             "/terminal" => self.send_page(req, "remote.html", "text/html; charset=utf-8", &mut writer),
             "/kb" => self.send_page(req, "kb.html", "text/html; charset=utf-8", &mut writer),
             "/kb.js" => self.send_page(req, "kb.js", "text/javascript; charset=utf-8", &mut writer),

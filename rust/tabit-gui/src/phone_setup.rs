@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use tabit_server::tailscale::{self, Look, SystemRunner};
 use tabit_vte::events::{connect_event, connect_void, idle_add, timeout_add};
+use tabit_core::lang::{tr, trf};
 use tabit_vte::gtk::{
     gtk_widget_grab_focus,
     add_class, cstr, gtk_box_new, gtk_box_pack_end, gtk_box_pack_start, gtk_button_new_with_label,
@@ -88,25 +89,25 @@ pub fn steps(v: &View) -> [Step; 5] {
     let mut out = [
         step(
             there,
-            "Tailscale on this computer",
-            "Installed and running.".into(),
+            tr("Tailscale on this computer"),
+            tr("Installed and running.").into(),
             match st {
-                "" => "Looking\u{2026}".into(),
-                "missing" => "Not installed yet. tabit installs it for you, and asks for your password.".into(),
-                _ => "Installed, but not running. tabit starts it for you.".into(),
+                "" => tr("Looking\u{2026}").into(),
+                "missing" => tr("Not installed yet. tabit installs it for you, and asks for your password.").into(),
+                _ => tr("Installed, but not running. tabit starts it for you.").into(),
             },
         ),
         step(
             logged,
-            "Log in to Tailscale",
-            if who.is_empty() { "Logged in.".into() } else { format!("Logged in as {who}.") },
+            tr("Log in to Tailscale"),
+            if who.is_empty() { tr("Logged in.").into() } else { trf(format!("Logged in as {who}.")) },
             match st {
-                "off" => "Tailscale is turned off here. tabit turns it on.".into(),
-                "approve" => "This computer waits for approval in the Tailscale admin console.".into(),
-                _ => "tabit opens the login page for you. A free account is enough.".into(),
+                "off" => tr("Tailscale is turned off here. tabit turns it on.").into(),
+                "approve" => tr("This computer waits for approval in the Tailscale admin console.").into(),
+                _ => tr("tabit opens the login page for you. A free account is enough.").into(),
             },
         ),
-        step(online, "tabit's own address", v.url.clone(), "tabit gets one for you. Only your own login can open it.".into()),
+        step(online, tr("tabit's own address"), v.url.clone(), tr("tabit gets one for you. Only your own login can open it.").into()),
         phone_step(v, &who),
         opened_step(v, online),
     ];
@@ -116,22 +117,22 @@ pub fn steps(v: &View) -> [Step; 5] {
         match v.state.as_str() {
             _ if v.blocked => {
                 s.mark = Mark::Stop;
-                s.text = "tabit was started with --no-remote. Start it without that to use this.".into();
+                s.text = tr("tabit was started with --no-remote. Start it without that to use this.").into();
             }
             "connecting" => {
                 s.mark = Mark::Now;
                 if !news.is_empty() {
-                    s.text = capital(news);
+                    s.text = capital(&trf(news));
                 }
             }
             "failed" if v.on => {
                 s.mark = if v.pending.is_some() { Mark::Now } else { Mark::Stop };
-                s.text = capital(news);
+                s.text = capital(&trf(news));
             }
             _ => {}
         }
         if let Some((what, page)) = v.pending.as_ref().filter(|_| v.on && !v.blocked) {
-            s.text = format!("Your turn: {what}.");
+            s.text = trf(format!("Your turn: {what}."));
             s.page = Some(page.clone());
         }
     }
@@ -148,24 +149,24 @@ fn phone_step(v: &View, who: &str) -> Step {
     let on: Vec<&str> = phones.iter().filter(|p| p.online).map(|p| p.name.as_str()).collect();
     let account = if who.is_empty() { "the same account as here".to_string() } else { format!("the same account: {who}") };
     let (mark, text) = if !on.is_empty() {
-        (Mark::Done, format!("Connected: {}.", on.join(", ")))
+        (Mark::Done, trf(format!("Connected: {}.", on.join(", "))))
     } else if let Some(p) = phones.first() {
-        (Mark::Todo, format!("{} is not connected now. Open the Tailscale app there and turn it on, or scan the code to get the app on another phone.", p.name))
+        (Mark::Todo, trf(format!("{} is not connected now. Open the Tailscale app there and turn it on, or scan the code to get the app on another phone.", p.name)))
     } else {
-        (Mark::Todo, format!("Scan the code to get the app. Then log in there with {account}."))
+        (Mark::Todo, trf(format!("Scan the code to get the app. Then log in there with {account}.")))
     };
-    Step { mark, title: "Tailscale app on the phone", text, page: None }
+    Step { mark, title: tr("Tailscale app on the phone"), text, page: None }
 }
 
 fn opened_step(v: &View, online: bool) -> Step {
     let phones = v.look.as_ref().map(|l| l.phones.as_slice()).unwrap_or_default();
     let by = phones.iter().find(|p| p.ips.iter().any(|ip| v.openers.contains(ip)));
     let (mark, text) = match by {
-        Some(p) => (Mark::Done, format!("Opened on {}. To keep it as an app there: Share, then Add to Home Screen.", p.name)),
-        None if online => (Mark::Todo, "Scan the code with the phone's camera.".to_string()),
-        None => (Mark::Todo, "Comes when the steps above are done.".to_string()),
+        Some(p) => (Mark::Done, trf(format!("Opened on {}. To keep it as an app there: Share, then Add to Home Screen.", p.name))),
+        None if online => (Mark::Todo, tr("Scan the code with the phone's camera.").to_string()),
+        None => (Mark::Todo, tr("Comes when the steps above are done.").to_string()),
     };
-    Step { mark, title: "Open tabit on the phone", text, page: None }
+    Step { mark, title: tr("Open tabit on the phone"), text, page: None }
 }
 
 /// Which code to show: tabit's address once it exists and a phone could
@@ -181,9 +182,9 @@ pub fn main_button(v: &View) -> Option<&'static str> {
         return None;
     }
     match v.state.as_str() {
-        _ if !v.on => Some("Turn on"),
+        _ if !v.on => Some(tr("Turn on")),
         "online" | "connecting" => None,
-        _ => Some("Try again"),
+        _ => Some(tr("Try again")),
     }
 }
 
@@ -277,7 +278,7 @@ fn build(parent: *mut c_void) {
     use crate::ui_util::{ffi as uf, hint_label, label_left, set_margin};
     unsafe {
         let win = gtk_window_new(0);
-        gtk_window_set_title(win, cstr("Connect your phone").as_ptr());
+        gtk_window_set_title(win, cstr(tr("Connect your phone")).as_ptr());
         gtk_window_set_transient_for(win, parent);
         // a group of its own: Settings, +AI or a question that is open (or
         // opens later) blocks the windows of its own group only, never this
@@ -297,7 +298,7 @@ fn build(parent: *mut c_void) {
         // as wide with the copy button as without: the window keeps its size
         tabit_vte::gtk::gtk_widget_set_size_request(left, 350, -1);
         let (mut marks, mut texts) = ([std::ptr::null_mut(); 5], [std::ptr::null_mut(); 5]);
-        let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", "Copy the address");
+        let copy = crate::ui_util::flat_icon_button("edit-copy-symbolic", tr("Copy the address"));
         for (i, s) in steps(&View::default()).iter().enumerate() {
             let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
             marks[i] = gtk_label_new(cstr("").as_ptr());
@@ -330,9 +331,9 @@ fn build(parent: *mut c_void) {
         uf::gtk_label_set_line_wrap(ask_text, 1);
         uf::gtk_label_set_max_width_chars(ask_text, 48);
         let ask_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let yes = gtk_button_new_with_label(cstr("Go on").as_ptr());
+        let yes = gtk_button_new_with_label(cstr(tr("Go on")).as_ptr());
         add_class(yes, "suggested-action");
-        let no = gtk_button_new_with_label(cstr("Not now").as_ptr());
+        let no = gtk_button_new_with_label(cstr(tr("Not now")).as_ptr());
         gtk_box_pack_start(ask_row, yes, 0, 0, 0);
         gtk_box_pack_start(ask_row, no, 0, 0, 0);
         gtk_box_pack_start(ask_box, ask_text, 0, 0, 0);
@@ -345,7 +346,7 @@ fn build(parent: *mut c_void) {
         gtk_box_pack_start(left, ask_box, 0, 0, 0);
 
         let go_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        let go = gtk_button_new_with_label(cstr("Turn on").as_ptr());
+        let go = gtk_button_new_with_label(cstr(tr("Turn on")).as_ptr());
         add_class(go, "suggested-action");
         gtk_widget_set_no_show_all(go, 1);
         connect_void(go, "clicked", || crate::remote_setup::on_app(|app| app.remote_try_again()));
@@ -357,8 +358,8 @@ fn build(parent: *mut c_void) {
         let tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         add_class(tab_row, "linked");
         let tabs = [
-            gtk_toggle_button_new_with_label(cstr("1. Get Tailscale").as_ptr()),
-            gtk_toggle_button_new_with_label(cstr("2. Open tabit").as_ptr()),
+            gtk_toggle_button_new_with_label(cstr(tr("1. Get Tailscale")).as_ptr()),
+            gtk_toggle_button_new_with_label(cstr(tr("2. Open tabit")).as_ptr()),
         ];
         for (i, t) in tabs.into_iter().enumerate() {
             gtk_box_pack_start(tab_row, t, 1, 1, 0);
@@ -378,11 +379,11 @@ fn build(parent: *mut c_void) {
         gtk_box_pack_start(cols, right, 0, 0, 0);
         gtk_box_pack_start(all, cols, 1, 1, 0);
 
-        let send = gtk_check_button_new_with_label(cstr("Let the phone type into tabs (Tabit Chat needs this)").as_ptr());
+        let send = gtk_check_button_new_with_label(cstr(tr("Let the phone type into tabs (Tabit Chat needs this)")).as_ptr());
         gtk_widget_set_tooltip_text(
             send,
-            cstr("Without it the phone only shows your tabs. With it the phone can chat with the AI tabs and type into any terminal: \
-                  that is a remote shell on this computer, for your own Tailscale login only.")
+            cstr(tr("Without it the phone only shows your tabs. With it the phone can chat with the AI tabs and type into any terminal: \
+                  that is a remote shell on this computer, for your own Tailscale login only."))
             .as_ptr(),
         );
         connect_void(send, "toggled", move || {
@@ -394,7 +395,7 @@ fn build(parent: *mut c_void) {
             crate::remote_panel::tick_send(on);
         });
         let foot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        let close = gtk_button_new_with_label(cstr("Close").as_ptr());
+        let close = gtk_button_new_with_label(cstr(tr("Close")).as_ptr());
         connect_void(close, "clicked", close_window);
         gtk_box_pack_start(foot, send, 1, 1, 0);
         gtk_box_pack_end(foot, close, 0, 0, 0);
@@ -544,7 +545,7 @@ impl Win {
         let mut all = steps(v);
         if self.ask.is_some() {
             if let Some(s) = all.iter_mut().find(|s| s.mark != Mark::Done) {
-                s.text = "Your turn: answer the question below.".into();
+                s.text = tr("Your turn: answer the question below.").into();
             }
         }
         for (i, s) in all.iter().enumerate() {
@@ -561,7 +562,7 @@ impl Win {
                 text = format!("<a href=\"{0}\">{0}</a>", esc(&s.text));
             }
             if let Some(p) = &s.page {
-                text.push_str(&format!(" <a href=\"{}\">Open the page</a>", esc(p)));
+                text.push_str(&format!(" <a href=\"{}\">{}</a>", esc(p), tr("Open the page")));
             }
             uf::gtk_label_set_markup(self.texts[i], cstr(&text).as_ptr());
         }
@@ -584,9 +585,9 @@ impl Win {
         let has = v.state == "online" && !v.url.is_empty();
         tabit_vte::gtk::gtk_widget_set_sensitive(self.tabs[1], i32::from(has));
         let (code, say) = if address {
-            (v.url.as_str(), "Point the phone's camera here to open tabit. Tailscale must be on there.")
+            (v.url.as_str(), tr("Point the phone's camera here to open tabit. Tailscale must be on there."))
         } else {
-            (APP_URL, "Point the phone's camera here to get the free Tailscale app. This changes by itself when the phone is in.")
+            (APP_URL, tr("Point the phone's camera here to get the free Tailscale app. This changes by itself when the phone is in."))
         };
         if self.qr_of != code {
             self.qr_of = code.to_string();
