@@ -318,7 +318,11 @@ const CLAUDE_SESSION_ENV: [&str; 15] = [
 /// Remove the claude session variables from this process, so no tab,
 /// tmux server or helper started later inherits them.
 fn drop_claude_session_env() {
-    for name in CLAUDE_SESSION_ENV {
+    drop_env(&CLAUDE_SESSION_ENV);
+}
+
+fn drop_env(names: &[&str]) {
+    for name in names {
         std::env::remove_var(name);
     }
 }
@@ -805,18 +809,30 @@ mod tests {
 
     #[test]
     fn drop_claude_session_env_removes_session_vars_only() {
-        std::env::set_var("CLAUDE_CODE_SESSION_ID", "x");
-        std::env::set_var("CODEX_COMPANION_SESSION_ID", "y");
-        std::env::set_var("TMUX", "/tmp/tmux-1000/default,1,0");
-        std::env::set_var("TMUX_PANE", "%1");
-        std::env::set_var("CLAUDE_CONFIG_DIR", "/tmp/keep");
-        drop_claude_session_env();
-        assert!(std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none());
-        assert!(std::env::var_os("CODEX_COMPANION_SESSION_ID").is_none());
-        assert!(std::env::var_os("TMUX").is_none());
-        assert!(std::env::var_os("TMUX_PANE").is_none());
-        assert_eq!(std::env::var("CLAUDE_CONFIG_DIR").as_deref(), Ok("/tmp/keep"));
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        // names of its own: the other tests run beside this one, and TMUX set to
+        // the user's server for a moment sent one of them there
+        std::env::set_var("TABIT_TEST_GONE", "x");
+        std::env::set_var("TABIT_TEST_KEPT", "y");
+        drop_env(&["TABIT_TEST_GONE", "TABIT_TEST_NEVER"]);
+        assert!(std::env::var_os("TABIT_TEST_GONE").is_none());
+        assert_eq!(std::env::var("TABIT_TEST_KEPT").as_deref(), Ok("y"));
+        std::env::remove_var("TABIT_TEST_KEPT");
+        for name in ["CLAUDE_CODE_SESSION_ID", "CODEX_COMPANION_SESSION_ID", "TMUX", "TMUX_PANE"] {
+            assert!(CLAUDE_SESSION_ENV.contains(&name), "{name}");
+        }
+        assert!(!CLAUDE_SESSION_ENV.contains(&"CLAUDE_CONFIG_DIR"));
+    }
+
+    /// tmux 3.2a ends, with all that runs in it, when `display-message` asks
+    /// for `session_created` of a session that is not there.
+    #[test]
+    fn nothing_asks_tmux_the_question_that_ends_it() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for f in fs::read_dir(src).unwrap().flatten() {
+            let text = fs::read_to_string(f.path()).unwrap_or_default();
+            let bad = text.lines().find(|l| !l.trim_start().starts_with("//") && l.contains("\"display-message\"") && l.contains("session_created"));
+            assert!(bad.is_none(), "{:?}: {bad:?}", f.path());
+        }
     }
 
     fn temp(label: &str) -> PathBuf {
