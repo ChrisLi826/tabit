@@ -46,7 +46,7 @@ FINE = {
 # what a translation calls by an English name, in 「」, because the screen does
 NAMES = {
     "AI", "+ AI", "+ tmux", "IME", "tabit", "brew install tailscale",
-    "系統設定", "隱私權與安全性", "登入項目", "一般",  # macOS
+    "系統設定", "隱私權與安全性", "登入項目", "一般", "輔助使用",  # macOS
     "分享", "加入主畫面",  # iOS
     ">", "- [ ]", "Assigned:", "Priority:",  # the signs of the planner's file
 }
@@ -126,7 +126,7 @@ console.log(JSON.stringify(cases.map(([en]) => [en, T(en)])));""", ["zh-TW", "en
 
     def test_every_translation_has_its_text(self):
         # a text that was changed in the code would silently show in English
-        src = "\n".join(read(p) for p in WINDOWS + SERVER + ["settings.js", "chat.html", "remote.html", "kb.html", "kb.js", "rust/tabit-chat/src/planner.rs", "rust/tabit-chat/src/translate.rs", "rust/tabit-chat/src/manager.rs"])
+        src = "\n".join(read(p) for p in WINDOWS + SERVER + ["settings.js", "chat.html", "remote.html", "kb.html", "kb.js", "rust/tabit-chat/src/planner.rs", "rust/tabit-chat/src/translate.rs", "rust/tabit-chat/src/manager.rs", "rust/tabit-chat/src/screen_menu.rs", "rust/tabit-chat/src/ask_about.rs", "rust/tabit-gui/src/desk_mac.rs"])
         src = re.sub(r"\\\n\s*", "", src).replace("\\n", "\n").replace('\\"', '"')
         src = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m.group(1), 16)), src)
         src = html.unescape(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), src))

@@ -5365,6 +5365,9 @@ $("msgs").addEventListener("keydown", (e) => {
 
 // A command to say yes or no to: what it is for, why it is asked, the lines
 // that matter; all of the command is one tap away (tabit-chat's ask_about.rs)
+// a line that tabit itself put into a command or a screen: only that one is changed
+const ownLines = (t) => String(t).split("\n").map((l) => (/^… (\(|and \d|not every)/.test(l) ? T(l) : l)).join("\n");
+const ownWords = (t) => (t === "The tab asks you to choose" || t === "It wants to run outside the sandbox." ? T(t) : t);
 function askAbout(ev, open) {
   const a = ev.about, all = a.cmd || ev.detail || "", n = a.cmd ? a.lines : 0;
   const empty = a.why.match(/when (\$\w+) is empty this removes ([^\s)]+)/);
@@ -5373,12 +5376,12 @@ function askAbout(ev, open) {
     : /possibly-empty variable/.test(a.why) ? T("It deletes files, and a name in the path may be empty. Then it deletes the wrong ones" +
       (empty ? `: ${empty[2]}.` : /empty variable can remove everything|filesystem root/.test(a.why) ? ", up to everything." : "."))
     : /can't (tell what that would remove|follow the directory)|statically-unresolvable/.test(a.why) ? T("It deletes files, and Claude Code could not tell for sure which ones.") : "";
-  const why = plain || a.why;
+  const why = plain || ownWords(a.why);
   const end = open && ev.left && ev.ts ? new Date((ev.ts + ev.left) * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   return `<div class="af"><small>${a.for ? T("What it is for, in its own words") : a.cmd ? T("It did not say what it is for") : T("What it is for is not on the tab's screen")}</small>${esc(a.for)}</div>` +
     (why ? `<div class="aw"><b>${T("Why you are asked")}</b> ${esc(why)}</div>` : "") +
-    (a.look.length ? `<div class="hint">${T("What deletes in it, as far as tabit can see")}</div><pre class="prompt">${a.look.map(esc).join("\n")}</pre>` : "") +
-    `<details${a.look.length ? "" : " open"}><summary>${n > 1 ? T(`The whole command (${n} lines)`) : a.cmd ? T("The whole command") : T("What the tab shows")}</summary><pre>${esc(all)}</pre>` +
+    (a.look.length ? `<div class="hint">${T("What deletes in it, as far as tabit can see")}</div><pre class="prompt">${esc(ownLines(a.look.join("\n")))}</pre>` : "") +
+    `<details${a.look.length ? "" : " open"}><summary>${n > 1 ? T(`The whole command (${n} lines)`) : a.cmd ? T("The whole command") : T("What the tab shows")}</summary><pre>${esc(ownLines(all))}</pre>` +
     `${plain ? `<div class="hint">${T(`Claude Code says: ${esc(a.why)}`)}</div>` : ""}</details>` +
     (end ? `<div class="hint">${T(`With no answer, Claude Code says No at ${esc(end)}.`)}</div>` : "");
 }
@@ -5418,7 +5421,7 @@ function paintAsks(me) {
     let body = "";
     if (ev.questions) {
       // a menu read off a tab's screen brings the whole prompt: a long command is what you say yes to
-      body = (ev.about ? askAbout(ev, open) : ev.detail ? `<pre class="prompt">${esc(ev.detail)}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${ev.about ? T("Let it run?") : esc(q.question)}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
+      body = (ev.about ? askAbout(ev, open) : ev.detail ? `<pre class="prompt">${esc(ownLines(ev.detail))}</pre>` : "") + ev.questions.map((q, i) => `<div class="q">${ev.about ? T("Let it run?") : esc(ownWords(q.question))}</div><div class="opts" data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ""}>${(q.options || []).map((o) =>
         `<button type="button" data-l="${esc(o.label)}"${!open && optPicked(q, ev.answers, o.label) ? ' class="on"' : ""}>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</button>`).join("")}</div>${pvOf(q, open, ev.answers)}`).join("");
       body += open ? '<div class="row"><button class="primary" data-act="answerq" disabled>' + T("Answer") + '</button><button data-act="deny">' + T("Skip") + '</button></div>' : "";
     } else {

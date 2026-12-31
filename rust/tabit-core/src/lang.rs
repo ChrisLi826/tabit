@@ -236,6 +236,13 @@ pub fn trf(s: impl AsRef<str>) -> String {
     }
 }
 
+/// The same for a reader whose language is not the window's: a page that tabit
+/// writes whole, for the browser's `Accept-Language`.
+pub fn for_reader(accept: &str, s: &str) -> String {
+    let langs: Vec<String> = accept.split(',').map(|l| l.split(';').next().unwrap_or("").trim().to_string()).collect();
+    if wants_chinese("", &langs) { chinese(s) } else { s.to_string() }
+}
+
 /// Whether tabit shows in Chinese. `choice` is the setting `ui_lang`:
 /// "en", "zh-Hant", or nothing for the computer's own language, of which
 /// `langs` are the wishes, first one first ("zh_TW", "zh-Hant-TW", "en_US").
@@ -303,6 +310,9 @@ mod tests {
         assert!(!wants_chinese("", &l("en_US.UTF-8")));
         assert!(!wants_chinese("", &l("en-US:zh-Hant-TW")));
         assert!(!wants_chinese("", &[]));
+        assert_eq!(for_reader("zh-TW,zh;q=0.9,en;q=0.8", "Close"), "關閉");
+        assert_eq!(for_reader("en-US,en;q=0.9,zh-TW;q=0.8", "Close"), "Close");
+        assert_eq!(for_reader("", "Close"), "Close");
         assert!(!wants_chinese("en", &l("zh_TW")));
         assert!(wants_chinese("zh-Hant", &l("en_US")));
     }

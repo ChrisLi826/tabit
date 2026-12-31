@@ -1217,7 +1217,7 @@ impl AppRouter {
     fn send_file_err(writer: &mut StreamWriter, code: u16, msg: &str) {
         let html = format!(
             "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{DOC_CSS}</style><p style='color:#f7768e'>{}</p>",
-            html_escape(msg)
+            html_escape(&writer.say(msg))
         );
         writer.send_with_meta(ResponseMeta {
             status: code,
